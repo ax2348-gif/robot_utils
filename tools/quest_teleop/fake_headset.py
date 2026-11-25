@@ -403,8 +403,31 @@ def two_hands_scenario(lead: float = 10.0) -> list:
             (t + 8.0, rl_move), (t + 8.01, l_only), (t + 9.0, l_only), (t + 9.01, none), (t + 40.0, none)]
 
 
+def hands_close_scenario(lead: float = 10.0) -> list:
+    """Two hands brought close (a bimanual robot: the arm-proximity term, the elbows' swivel): idle for ``lead`` s,
+    Y arms, both grips engage; the hands meet in front (each 16 cm in, 5 cm forward: a handover), hold; the left
+    reaches across under the right arm (8 cm back, 26 cm in, 10 cm up) while the right reaches forward and in, hold;
+    both return, hold, release; idle until 40 s after the lead."""
+    idle = HeadsetState()
+    y = replace(idle, left=replace(idle.left, secondary=True))
+    lp, rp = idle.left.pos, idle.right.pos
+
+    def at(dl, dr, grip=1.0):
+        return replace(idle, left=replace(idle.left, grip=grip, pos=tuple(a + b for a, b in zip(lp, dl))),
+                       right=replace(idle.right, grip=grip, pos=tuple(a + b for a, b in zip(rp, dr))))
+    both = at((0, 0, 0), (0, 0, 0))
+    meet = at((0.05, -0.16, 0.0), (0.05, 0.16, 0.0))
+    across = at((-0.08, -0.26, 0.10), (0.10, 0.16, 0.08))
+    none = at((0, 0, 0), (0, 0, 0), grip=0.0)
+    t = lead
+    return [(0.0, idle), (t, idle), (t + 0.01, y), (t + 0.2, y), (t + 0.21, idle), (t + 1.0, idle), (t + 1.01, both),
+            (t + 2.0, both), (t + 5.0, meet), (t + 8.0, meet), (t + 11.0, across), (t + 14.0, across),
+            (t + 17.0, both), (t + 19.0, both), (t + 19.01, none), (t + 40.0, none)]
+
+
 SCENARIOS: dict[str, Callable[[], list]] = {"demo": demo_scenario, "record": record_scenario,
-                                            "idle": lambda: [(0.0, HeadsetState())], "two_hands": two_hands_scenario}
+                                            "idle": lambda: [(0.0, HeadsetState())], "two_hands": two_hands_scenario,
+                                            "hands_close": hands_close_scenario}
 
 
 # -- the server ------------------------------------------------------------------------------------

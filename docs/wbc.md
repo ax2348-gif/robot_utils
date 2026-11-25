@@ -300,13 +300,15 @@ released together at enable / disable. Every check (stale state, the arm's bye, 
 and e-stop covers every arm; the armed latch, the session and the base are shared, so one arm's fault holds both
 and one arm's e-stop goes to the base and the other arms. Datagrams carry each EE under `ees` as before; the stream
 has each EE's `<ee>_*` columns; `arm_age` is the oldest arm state's. `/state` keeps `arm` (the first arm) and adds
-`arms` (the same block per EE). The QP has no arm-arm collision term (decided). docs/plans/bimanual_and_robot_swap.md.
+`arms` (the same block per EE). The QP has no arm-arm collision constraint (decided); a redundant arm pair may have the soft, short-range
+arm-proximity term ("Null-space posture" below). The robot profile's `wbc:` block gives the config's defaults for
+that robot (the node's `--config` overrides them). docs/plans/bimanual_and_robot_swap.md.
 
 ## The controller
 
 `controller.Controller` is the swap point (QP now, MPC later): `step(Snapshot) -> Output` (base twist, arm joint
 steps, status, `limited_by`, diagnostics, an optional plan). The QP (`QPController`, pinocchio + qpsolvers/daqp)
-solves for the velocity of `[x, y, yaw (world), 6 arm joints]` every tick:
+solves for the velocity of `[x, y, yaw (world), the arms' joints]` every tick (6 per reBot arm, 7 per OpenArm):
 
 - **Costs:** EE tracking `|W (J q' - (v_ff + K e))|²` (`k_pos`, `k_rot` 4/s, errors clipped at `max_err_pos` /
   `max_err_rot`; orientation rows in the TCP's axes with the mask; Levenberg–Marquardt `lm |W e|²` plus adaptive
@@ -333,6 +335,65 @@ solves for the velocity of `[x, y, yaw (world), 6 arm joints]` every tick:
 Arm output: integrated from the previous **commanded** joints; resynced to the measured ones only past `resync`
 (0.25 rad, an event; with the lead bound a last-resort net) and held within the lead bound of them; q' is sent as
 the velocity feedforward. Gripper: `gripper × 49.6 mm` as the gap goal.
+
+### Null-space posture (a redundant arm: 7 DOF)
+
+An arm with more joints than the EE task's 6 rows (the OpenArm, `openarm_bimanual`; the DOF comes from the model)
+has one free angle per hand pose: the elbow's **swivel** about the shoulder-wrist line. Its posture terms live in the
+EE task's **null space**: the cost `½ Σ wᵢ |P (q' - vᵢ)|²`, P the null-space projector of the EE task's weighted rows
+over that arm's joints (damped pseudo-inverse), each term a joint-velocity attractor `vᵢ` with a weight `wᵢ`. P is a
+symmetric projector, so this is `H += (Σ w) P`, `c -= P Σ wᵢ vᵢ`, in the one QP: the joint box, the lead bound, the
+reach and the base coupling stay hard rows. Why not a lexicographic (second) QP: it would double the solves per tick
+and repeat every hard row; the projection gives the same priority for the unconstrained part. **Saturation**: a joint
+within `null_limit_margin` (0.1 rad) of a limit that the projected motion would push further in is taken out of the
+projector and the projection redone (otherwise the joint box refuses that motion and the rest of it moves the EE: a
+10 mm steady error with OpenArm joint 6 at its limit, before). The summed attractor is capped at
+`null_posture_speed` (0.3 rad/s). A 6-joint arm keeps the weighted posture tie-breaker above (no null space).
+
+`null_mode` picks the terms (`wbc/humanlike.py`):
+
+- **`humanlike`** (the default), modelled on human arms: one natural elbow placement per hand pose, settled into
+  unless something forces another. Priorities, by weight: EE task ≫ arm proximity > swivel > effort > centering.
+  - **Swivel model** (`w_swivel` 1, `k_swivel` 1/s): a target swivel ψ* from the hand pose, manipulability based
+    (Kim & Rosen's human-arm redundancy model): with the shoulder S and the wrist W fixed, the elbow lies on a
+    circle; on a 4-joint arm model (a spherical shoulder and the elbow) the wrist's velocity transmission along a
+    direction u is `|(W-S) × u|² + (u · n × (W-E))²` (n the elbow's axis); ψ* is its soft argmax over
+    `swivel_range` (−20..100°; 0 = elbow straight down, + out; `swivel_beta` 10), continuous in the hand pose (no
+    flips), low-passed (`swivel_tau` 0.3 s). ψ is measured numerically (the elbow off the S-W line against the
+    world's down; OpenArm's joint origins 2 / 4 / 6 as S / E / W, the arm type's `geometry`), so no spherical-joint
+    assumption. The attractor moves along the arm's self-motion only (`v = N (Nᵀ∇ψ) k (ψ*-ψ) / |Nᵀ∇ψ|²`, N the
+    TCP Jacobian's null space). `swivel_dir`: **`head`** (default; u from the wrist to a head point `swivel_head`,
+    base_link (0.12, 0, 1.0): the "bring the hand toward the face / look at the hand" direction of the human studies;
+    gives a moderate elbow-out swivel, ~30-40° at the nominal hand poses), **`torso`** (u to the torso centre
+    `swivel_torso`: elbows further out, ~70°, for pulling toward the body), **`motion`** (u along the hand's wanted
+    velocity, blended in above 5 cm/s, the head direction while slow: the elbow turns to move the hand easily where
+    it is going).
+  - **Effort** (`w_effort` 0.3, `k_effort` 1): down the self-motion gradient of `log Σ (τ_g,i / τ_max,i)²`, the
+    gravity torque the arm holds relative to each joint's torque limit (pinocchio's gravity derivatives): the "lazy"
+    elbow-down-and-slightly-out posture (alone: ψ ≈ 15° at the nominal hand pose).
+  - **Joint centering** (`w_center` 0.1, `k_center` 0.1 rad/s): toward mid-range on the shoulder and wrist joints
+    (the arm type's `geometry.centering`; not the elbow), a light RULA-like comfort term.
+  - **Arm proximity** (`w_arm_proximity`, 0 = off; per robot profile: the OpenArm's `wbc:` block sets 30; off with
+    one arm): a soft term, **never a hard collision constraint**, between two arms' **upper-arm and forearm
+    capsules only** (the arm type's `geometry.capsules`: shoulder→elbow r 0.05 m, elbow→wrist r 0.045 m ending
+    4 cm short of the wrist centre). The wrists and grippers are left out so the hands come together freely
+    (handovers, two-hand grasps). **Strictly short range**: with clearance d below `proximity_clearance` c0 (0.05 m)
+    and `s = (c0 - d)/c0`, the weight is `w s²` and the wanted separation speed `proximity_speed s` (0.2 m/s at
+    contact), i.e. a push growing as s³ (C² at c0), exactly zero (value and gradient) at and beyond c0, so in the
+    natural posture it is dormant and the posture is identical with it on or off (tested tick for tick). Per pair it
+    moves each arm along its self-motion (the closest point's Jacobian along the pair's normal, the other arm held).
+    At weight 30 over the swivel's 1 it wins near contact and lets go as the arms part; the elbow then drifts back.
+- **`nominal`**: attract the fixed nominal posture (the profile's `posture`, the hint's `posture`) at
+  `w_null_posture`; kept for comparison.
+
+Tests (`tests/test_openarm.py`): the EE error history with every null-space term on matches the one with none,
+within 2 mm on 0.07 m reaches (the transient; the reach itself to < 1 mm); the elbow settles on ψ* within 2° (swivel
+alone) / 6° (with effort and centering) for three hand poses; ψ* and ψ change by < 0.5° per 10 ms tick as the hands
+sweep (and the model is continuous along a dense line of hand poses); an elbow pushed ±0.4 (scaled) along the
+self-motion returns within 1.5°, the hand within 1 mm; effort alone holds less gravity torque than the nominal
+posture at four hand poses (mean ratio < 0.95); with targets drawing the left forearm onto the right elbow the
+proximity term keeps the smallest upper-arm / forearm clearance larger (6 → 14 mm minimum, 11 → 41 mm settled) with
+the hands still on target; far apart it changes nothing (identical joints tick for tick).
 
 Known limits of v1 (measured in the tests): a velocity-level QP can end in a local minimum with the arm at a joint
 limit (a target behind and below the base): the error stays, reported (`limited_by` joint_limit), no yank. With

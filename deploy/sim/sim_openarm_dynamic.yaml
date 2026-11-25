@@ -1,0 +1,16 @@
+# Sim config: the OpenArm v2.0 bimanual robot's two dynamic 7-DOF arms (robots/openarm_bimanual.yaml,
+# robots/openarm/README.md; docs/plans/bimanual_and_robot_swap.md "How the OpenArm torso slots in"), merged over
+# default_sim.yaml and the profile's own `sim:` (start poses, per-joint motor estimates):
+#   ROBOT_SIM_CONFIG=deploy/sim/sim_openarm_dynamic.yaml python -m robot_utils.nodes.sim.stack --robot openarm_bimanual
+# Each arm: its Damiao motors (the MIT law as joint torque, clamped at the arm type's torque limits: DM8009 40 N m on
+# joints 1-2, DM4340 27 N m on 3-4, DM4310 7 N m on 5-7; robots/openarm/arm_type.yaml), its own gravity fit (to its
+# arm node's model: OpenArm's URDF with the reBot gripper) and its own watchdog. The tabletop is the default scene.
+#
+# The rings scene with this robot: deploy/sim/sim_rings_dynamic.yaml with --robot openarm_bimanual. The rings centre
+# on the right arm's mount (y = -0.03 m; World.ring_mount_y, from the robot profile). Both arms reach the outer ring and
+# onto the inner one from the start pose (sampled: fingertips 0-5 cm above the ring top, tool within 45 deg of down:
+# right 112 / 21 hits on the outer / inner ring in 60k samples, left 71 / 17; the reBot bimanual's 169 / 83), the
+# inner ring's far side with the base driving in (the WBC's base coupling).
+components:
+  arm:
+    fidelity: dynamic

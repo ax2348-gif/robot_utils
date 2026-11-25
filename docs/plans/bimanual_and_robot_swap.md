@@ -70,10 +70,11 @@ A **robot profile** (`src/robot_utils/robots/<name>.yaml`, built) is what change
 | key | what |
 |---|---|
 | `description` | the description YAML the description node starts from: `file: <pkg>:<path>`, or `extends: <profile>` + `overlay` (deep merge, `null` deletes). It holds the frames, components (URDF / procedural), cameras, **and the arms**. |
-| `description.arms` | `{name: {component, joints, ee_link, gripper, tcp, base_link}}`; reBot defaults. Absent: the one arm `arm` if there is an `arm` URDF component (the robot as it was). |
+| `description.arms` | `{name: {component, joints, ee_link, gripper, tcp, base_link, side, type, posture}}`; reBot defaults. Absent: the one arm `arm` if there is an `arm` URDF component (the robot as it was). `side`: left / right (the hand that drives it); `type`: the arm type (`robots/arm_types.py`: `rebot`, `openarm_v2`); `posture`: the nominal posture (rad: the start pose, the WBC's "ready" and `null_mode: nominal`). |
 | `sim` | merged over `default_sim.yaml` (per-arm `components.arms.<name>`, cameras, ...). |
 | `stack` | `without`: registry instances that cannot run this robot yet. |
 | `sim_only` | nodes refuse hardware. |
+| `wbc` | the WBC's config defaults for this robot (`wbc/spec.py` Config keys; the node's `--config` overrides them), e.g. the OpenArm's arm-proximity weight. |
 
 Decisions in the prototype (flagged for the user below):
 - **One name per arm, everywhere**: the arm's name is its arm node instance, its description component (links and
@@ -143,19 +144,43 @@ them.
 5. **The real bimanual robot**: its profile, `frontend/nodes.yaml` instances, per-arm hardware config (serial
    bridge / CAN channel per arm node: the `--channel` already exists).
 
-## How the OpenArm torso slots in
+## How the OpenArm torso slots in (built, sim only: `openarm_bimanual`)
 
-- A profile `openarm_torso.yaml` with its own description file: the torso as the root (or on the swerve base), two
-  OpenArm URDF components (`arm_left`, `arm_right`, probably the vendor's own left / right URDFs, so `mirror: false`),
-  `arms:` entries with its joint names (7 joints), `ee_link`, `gripper`, `tcp`, `base_link`.
-- What is reBot-only and must become per-arm-type (assumed from reading, not verified against OpenArm): the arm
-  node's bus / gains / gripper geometry (`arm/config.py`, `N = 6`, rebot_ctl), the sim's arm model (`Arm`,
-  gripper constants, 6-vectors, `limits.py` from `arm/config.py`), `ARM_BOXES`, the WBC's 6-joint postures /
-  `KP_FALLBACK` / `lead_torque` length and stream columns `q_cmd1..6`. The clean cut: an **arm type** registry
-  (reBot, OpenArm) giving the driver, the gripper model and the limits, chosen by the arm entry (`type:`), with
-  the node and sim code looping over `len(joints)` instead of `N`.
-- Base: the torso may be fixed or on the swerve base; `Options.base` (fixed / planar / swerve) and the sim's
-  swerve backend already handle "no swerve modules" for the model; the WBC needs a base-less mode (lock base joints).
+Branch `feat/openarm-7dof`. The robot profile `robots/openarm_bimanual.yaml`: the swerve base, a procedural torso
+(column + shoulder block) and two **OpenArm v2.0** 7-DOF arms, each with the **reBot parallel gripper** on its wrist
+flange instead of OpenArm's pinch gripper.
+
+- **URDFs**: vendored from enactic/openarm_description (commit `c710e19`, Apache-2.0) in `robots/openarm/` with a
+  README (source, licence, what was changed) and the generator `build_urdf.py` (upstream's xacro-expanded example
+  URDF, no xacro needed). Upstream's own left and right models (no mirroring), their inertias and joint limits
+  (efforts 40/40/27/27/7/7/7 N m), collision STLs as visuals (the visual meshes are COLLADA).
+- **Mounting**: each arm's `base_link` at x 0.12, y ±0.03 (OpenArm's body places its arms 0.03 m off its centre
+  line), **0.70 m** above the floor. OpenArm's own body would put them at 0.92 m on our base: too high for a 0.30 m
+  tabletop or the rings. Reach was checked by sampling the arm's kinematics within its limits (fingertips 0.30-0.36 m
+  above the floor, the tool within 60° of down): out to x 0.62 m, 95 % within 0.54 m in line with the shoulder; on
+  the rings (fingertips 0-5 cm above the ring top, tool within 45° of down, 60k samples per arm): right arm 112 / 21
+  hits on the outer / inner ring, left 71 / 17 (the reBot bimanual: 169 / 83). The rings now centre on the robot
+  profile's right arm mount (`World.ring_mount_y`, from the model's `frames_in_base`): the reBot's −0.146 m as
+  before, the OpenArm's −0.03 m.
+- **Arm type seam** (`robots/arm_types.py`, `robots/openarm/arm_type.yaml`): DOF, MIT gains (OpenArm's), torque
+  limits (the Damiao motors: DM8009 joints 1-2, DM4340 3-4, DM4310 5-7), the arm node's speed / acceleration caps,
+  jam bands, the gripper (the reBot's), the WBC's human-like geometry. `rebot` keeps every existing path. The arm
+  node puts the type in its environment before importing `arm/config.py` (`N`, gains, limits), so its spawned
+  control process agrees; the sim and the WBC load it per arm. The joint channel's packets carry n joints (the size
+  gives n; the reBot's 88 / 136-byte packets unchanged).
+- **Sim**: both arms dynamic (MIT law per joint, clamped at the type's torque limits; gravity fit per arm to its
+  URDF; watchdog per arm): `deploy/sim/sim_openarm_dynamic.yaml`; rings: `deploy/sim/sim_rings_dynamic.yaml` with
+  `--robot openarm_bimanual`. Friction / armature per joint: estimates (the profile's `sim:`).
+- **WBC**: the DOF comes from the model; a redundant arm gets its null-space terms (docs/wbc.md "Null-space
+  posture"): by default the human-like posture (a manipulability swivel model, effort, joint centering) and, for this
+  robot, the strictly short-range arm-proximity term (the profile's `wbc:` block); the fixed nominal posture is kept
+  as `null_mode: nominal` for comparison.
+- **Teleop**: unchanged (hands by `side:`); the fake headset has a `hands_close` scenario (hands meet, the left
+  reaches across, back).
+
+Not done: OpenArm hardware (no CAN driver here: the arm node refuses it), the arm page's drawing (reBot boxes and 6
+joints), the OpenArm torso's own mesh, measured friction / armature, the arm-proximity term for the 6-DOF reBot (no
+null space: it could only act by trading EE accuracy, or with a masked orientation; not built).
 
 ## Other simulators and benchmarks
 
