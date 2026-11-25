@@ -379,3 +379,157 @@ def test_wbc_qp_drives_two_end_effectors_on_the_bimanual_model():
     for e in m.ees:
         err = np.linalg.norm(m.fk(m.config(base, q), e).translation - goals[e])
         assert err < 0.003, (e, err)
+
+
+# -- the WBC node with two arms (lockstep on a fake clock; tests/wbc_fakes.py's FakeArm per arm) -------------------
+
+@pytest.fixture
+def wbc2():
+    import json
+    import socket
+    import tempfile
+
+    from helpers import Clock, serve, stop
+    from wbc_fakes import FakeArm
+
+    from robot_utils.nodes.wbc.model import WbcModel, ee_specs, fetch_urdf
+    from robot_utils.nodes.wbc.node import WbcNode
+    urdf, _ = fetch_urdf("local", "rebot_bimanual")
+    model = WbcModel(urdf, ee_specs("rebot_bimanual"))
+    d = tempfile.mkdtemp(prefix="wbc2")
+    arms, urls, srvs = {}, {}, []
+    for e in ("arm_left", "arm_right"):
+        arms[e] = FakeArm(f"{d}/{e}.joint.sock")
+        url, srv, th = serve(arms[e].app)
+        urls[e] = url
+        srvs.append((srv, th))
+    clock = Clock(time.monotonic())
+    node = WbcNode(model, arms=urls, arm_sockets={e: f"{d}/{e}.joint.sock" for e in arms}, swerve=None,
+                   estimator=None, clock=clock, udp_host="127.0.0.1", udp_port=0, unix_socket=d + "/wbc.target.sock")
+    node.receiver.start()
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    class R:
+        seq = 0
+
+        def step(self, n=1):
+            for _ in range(n):
+                clock.t += 0.01
+                node.step()
+                time.sleep(0.0015)
+
+        def row(self):
+            return dict(zip(node.fields, node.hub.recent(1, "tick")[0]))
+
+        def send(self, ees):
+            self.seq += 1
+            m = {"session": self.session, "seq": self.seq, "armed": True, "arm_seq": self.aseq, "type": "target",
+                 "t": None, "ees": ees}
+            udp.sendto(json.dumps(m).encode(), ("127.0.0.1", node.receiver.udp_port))
+            time.sleep(0.003)
+
+    r = R()
+    r.node, r.arms = node, arms
+    yield r
+    if node.enabled:
+        node.disable("test end")
+    node.receiver.close()
+    for a in arms.values():
+        a.close()
+    for s in srvs:
+        stop(s)
+
+
+def test_wbc_node_drives_two_arms(wbc2):
+    from robot_utils.nodes.wbc.targets import R_to_quat
+    r, node = wbc2, wbc2.node
+    assert set(node.arm_targets) == {"arm_left", "arm_right"} and node.primary == "arm_left"
+    assert {"arm_left_cmd_x", "arm_right_tgt_x", "arm_right_q_cmd6", "arm_left_lead_tau1"} <= set(node.fields)
+    tok, _ = node.acquire("test")
+    node.enable(tok)
+    for e, a in r.arms.items():                       # each arm leased, enabled and its joint channel open
+        assert a.token is not None and a.enabled and a.session is not None, e
+    assert set(node.channels) == {"arm_left", "arm_right"} and set(node.arm_lease_ids) == set(node.channels)
+    out = node.open_session(tok)
+    r.session, r.aseq = out["session"], out["arm_seq"] + 1
+    r.step(3)
+    row = r.row()
+    m = node.model
+    joints = lambda: {k: r.arms[k].q for k in r.arms}            # noqa: E731
+    T = {e: m.fk(m.config((0, 0, 0), joints()), e) for e in r.arms}
+    for e in r.arms:                                  # seeded per arm from its own measured joints
+        assert np.allclose([row[f"{e}_cmd_{k}"] for k in "xyz"], T[e].translation, atol=1e-6), e
+    assert row["arm_left_cmd_y"] > 0 > row["arm_right_cmd_y"]
+    goal = {"arm_left": T["arm_left"].translation + [0.0, 0.03, 0.03],
+            "arm_right": T["arm_right"].translation + [0.02, -0.02, 0.0]}
+    q = {e: list(map(float, R_to_quat(T[e].rotation))) for e in r.arms}
+    r.send({e: {"frame": "world", "pos": list(map(float, T[e].translation)), "quat": q[e]} for e in r.arms})
+    r.step(2)                                         # arms at the commanded poses (a far first target never arms)
+    assert node.armed, (node.disarm_reason, node.latch_counts)
+    for _ in range(150):
+        r.send({e: {"frame": "world", "pos": list(map(float, goal[e])), "quat": q[e],
+                    "gripper": 0.25 if e == "arm_left" else 0.75} for e in r.arms})
+        r.step(1)
+    row = r.row()
+    assert node.armed and node.state == "tracking", (node.state, node.disarm_reason)
+    for e in r.arms:
+        tcp = m.fk(m.config((0, 0, 0), joints()), e).translation
+        assert np.linalg.norm(tcp - goal[e]) < 0.004, (e, tcp, goal[e])                 # each arm reached its own
+        assert np.linalg.norm(np.array([row[f"{e}_tgt_{k}"] for k in "xyz"]) - goal[e]) < 1e-9
+    assert abs(r.arms["arm_left"].gap - 0.25 * node.gap_maxes.get("arm_left", node.gap_max)) < 1e-6
+    assert abs(r.arms["arm_right"].gap - 0.75 * node.gap_maxes.get("arm_right", node.gap_max)) < 1e-6
+    st = node.state_dict()
+    assert set(st["arms"]) == {"arm_left", "arm_right"} and st["arm"]["target"] == node.arm_targets["arm_left"]
+    assert st["arms"]["arm_right"]["state"] in ("floating", "servoing")
+    # one arm's fault stops the session (the latch and the base are shared)
+    r.arms["arm_right"].set_state("fault")
+    r.step(80)
+    assert node.fault is not None and "arm_right" in node.fault, node.fault
+    node.disable("test")
+
+
+def test_wbc_proc_node_enables_and_releases_two_arms():
+    """The control-process WBC: both arms' joint channels owned by the control process, /state per arm."""
+    import tempfile
+
+    import httpx
+    from helpers import serve, stop
+    from wbc_fakes import FakeArm
+
+    from robot_utils.nodes.wbc.model import WbcModel, ee_specs, fetch_urdf
+    from robot_utils.nodes.wbc.proc_node import ProcNode
+    from robot_utils.nodes.wbc.server import create_app
+    urdf, _ = fetch_urdf("local", "rebot_bimanual")
+    d = tempfile.mkdtemp(prefix="wbcp2")
+    arms, urls, srvs = {}, {}, []
+    for e in ("arm_left", "arm_right"):
+        arms[e] = FakeArm(f"{d}/{e}.joint.sock")
+        url, srv, th = serve(arms[e].app)
+        urls[e] = url
+        srvs.append((srv, th))
+    node = ProcNode(WbcModel(urdf, ee_specs("rebot_bimanual")), arms=urls,
+                    arm_sockets={e: f"{d}/{e}.joint.sock" for e in arms}, swerve=None, estimator=None,
+                    udp_host="127.0.0.1", udp_port=0, unix_socket=d + "/t.sock")
+    url, srv, th = serve(create_app(node))
+    http = httpx.Client(base_url=url, timeout=10)
+    try:
+        tok = http.post("/lease", json={"client": "test"}).json()["token"]
+        h = {"X-Lease-Token": tok}
+        r = http.post("/enable", headers=h)
+        assert r.status_code == 200, r.text
+        for e, a in arms.items():
+            assert a.enabled and a.session is not None, e
+        wait_for(lambda: len(arms["arm_left"].commands) > 20 and len(arms["arm_right"].commands) > 20, 5)
+        st = http.get("/state").json()
+        assert st["enabled"] and set(st["arms"]) == {"arm_left", "arm_right"}
+        assert all(st["arms"][e]["state"] in ("floating", "servoing") for e in arms)
+        assert http.post("/disable", headers=h).status_code == 200
+        wait_for(lambda: not any(a.enabled for a in arms.values()), 5)
+    finally:
+        http.close()
+        stop((srv, th))
+        node.close()
+        for a in arms.values():
+            a.close()
+        for s in srvs:
+            stop(s)

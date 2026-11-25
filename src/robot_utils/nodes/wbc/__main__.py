@@ -23,7 +23,11 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model", default="description",
                    help="robot model: a description node (instance name or URL), 'local', or a .urdf (base=planar)")
-    p.add_argument("--arm", default="arm", help="arm node instance (its HTTP and <name>.joint.sock); 'none' = off")
+    p.add_argument("--robot", default=None,
+                   help="robot profile (robots/; default $ROBOT_UTILS_ROBOT, else rebot): its arms are the end effectors")
+    p.add_argument("--arm", default="arm", help="arm node instance (its HTTP and <name>.joint.sock) of a one-arm "
+                                                 "robot; with several arms each EE's arm node is named as the EE; "
+                                                 "'none' = off")
     p.add_argument("--swerve", default="swerve", help="swerve node: instance name or URL; 'none' = no base")
     p.add_argument("--estimator", default="estimator", help="estimator node: instance name or URL; 'none' = off")
     p.add_argument("--udp-host", default="127.0.0.1", help="address for target datagrams ('none' = UDP off)")
@@ -53,7 +57,7 @@ def main() -> None:
     off = lambda v: None if v in (None, "", "none") else v   # noqa: E731
     from .server import create_app
     kw = dict(model_source=a.model, arm=off(a.arm), swerve=off(a.swerve), estimator=off(a.estimator), config=cfg,
-              udp_host=off(a.udp_host), udp_port=a.udp_port, name=a.name)
+              udp_host=off(a.udp_host), udp_port=a.udp_port, name=a.name, robot=a.robot)
     if a.control == "process":
         from .proc_node import ProcNode
         node = ProcNode(**kw, log_level=logging.DEBUG if a.verbose else logging.INFO)
