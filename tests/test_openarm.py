@@ -584,3 +584,50 @@ def test_rings_and_table_follow_the_profile_in_the_sim():
     assert ring_objs and all(0.70 < o["xyz"][2] < 0.80 for o in ring_objs)
     g = ring_geometry(-0.03, 0.70)
     assert objs["rings"]["xyz"][1] == pytest.approx(g["centre"][1])
+
+
+# -- reachable poses are reached: the reconfiguration out of joint-limit local minima --------------------------------
+
+# Pull-up-top hand poses (hands at / above shoulder height, 0.15-0.25 m in front of it, pull-up grips), each a joint
+# configuration within the URDF limits whose geometry intersects nothing (checked with the collision meshes as convex
+# hulls: the arm's own non-adjacent links, the other arm, the torso, the base). From the nominal posture the plain QP
+# stopped at a joint limit on every one (a local minimum, 30-120 mm short); the proximity, swivel, effort and centering
+# terms made no difference.
+PULLUP_TOP = [("arm_right", [-0.495, 3.108, 0.018, 2.188, -1.571, -0.034, 1.112]),    # overhand, 0.25 ahead, shoulder high
+              ("arm_right", [1.993, 0.982, -0.946, 2.185, 1.571, 0.373, -1.143]),     # up-forward grip, 0.20 above
+              ("arm_left", [-0.846, 0.174, -0.13, 1.893, -1.445, -0.177, -0.425]),    # chin-up grip, 0.10 above
+              ("arm_left", [-0.553, -3.17, 0.018, 2.064, -1.571, 0.029, -0.059])]     # overhand, 0.20 above
+
+
+def test_reachable_pullup_top_poses_are_reached(wmodel):
+    """Kinematically reachable, collision-free pull-up-top poses are reached within 5 mm / 3 deg (the reconfiguration:
+    stalled at a joint limit -> an IK for the target -> a joint-space move -> the EE task finishes); without it the
+    QP stays stuck at a joint limit on them."""
+    m = wmodel
+    for arm, q in PULLUP_TOP:
+        qt = {e: np.array(POSTURE[e], float) for e in m.ees}
+        qt[arm] = np.array(q)
+        goals = {e: m.fk(m.config((0, 0, 0), qt if e == arm else {e: np.array(POSTURE[e])}), e) for e in m.ees}
+        on = Run(m, POSTURE, goals, 1500, {}, absolute=True)
+        assert on.err[arm][-1] < 0.005, (arm, q, on.err[arm][-1])
+        Tq = m.fk(m.config((0, 0, 0), {arm: on.q[arm]}), arm)
+        assert np.linalg.norm(pin.log3(goals[arm].rotation @ Tq.rotation.T)) < math.radians(3)
+        lo, hi = m.arm_limits(arm)
+        assert np.all(on.q[arm] >= lo - 1e-6) and np.all(on.q[arm] <= hi + 1e-6)
+    arm, q = PULLUP_TOP[0]
+    qt = {e: np.array(POSTURE[e], float) for e in m.ees}
+    qt[arm] = np.array(q)
+    goals = {e: m.fk(m.config((0, 0, 0), qt), e) for e in m.ees}
+    off = Run(m, POSTURE, goals, 1500, {"reconfigure": False}, absolute=True)
+    assert off.err[arm][-1] > 0.02                                          # stuck without it
+
+
+def test_reconfiguration_is_idle_when_not_stuck(wmodel):
+    """Reaches the QP manages alone: the reconfiguration never starts (identical joints with it off)."""
+    m = wmodel
+    for goals in REACHES:
+        on = Run(m, POSTURE, goals, 300, {})
+        off = Run(m, POSTURE, goals, 300, {"reconfigure": False})
+        assert on.ctl.reconf.state("arm_left").count == on.ctl.reconf.state("arm_right").count == 0
+        for e in m.ees:
+            assert np.array_equal(on.q[e], off.q[e])

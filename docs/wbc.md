@@ -399,8 +399,28 @@ posture at four hand poses (mean ratio < 0.95); with targets drawing the left fo
 proximity term keeps the smallest upper-arm / forearm clearance larger (17.2 → 19.7 mm during the reach, where the
 elbow's swivel speed is capped; 27.1 → 42.4 mm settled) with the hands still on target; far apart it changes nothing (identical joints tick for tick).
 
+### Reconfiguration (a redundant arm stuck at a joint limit)
+
+A velocity-level QP can end in a local minimum with the arm at a joint limit although the target is reachable in
+another configuration. On the OpenArm this was the main workspace restriction: of 89 pull-up-top hand poses (hands at
+and above shoulder height, 0.05-0.25 m in front of it, pull-up grips) that are reachable within the joint limits and
+collision-free, the QP reached 53 from the nominal posture, every miss stopped at a joint limit; the proximity, swivel,
+effort and centering terms made no difference (proximity off: no change; centering x10: none). Over the whole
+workspace (200 collision-free targets per arm, one per 5 cm cell) it reached 67 %. `wbc/reconfigure.py` (redundant
+arms, `reconfigure`, on by default): when the EE error stays above `reconf_err` (5 mm) / `reconf_rot` (3 deg) without
+improving for `reconf_stall_s` (0.4 s) with a joint within `reconf_limit_band` of a limit, an IK for the target (the
+WBC's joint limits, the nominal posture and `reconf_seeds` random seeds, `reconf_iters` iterations per tick so a tick
+stays short) gives the nearest other configuration, and a joint-space attractor (weight `reconf_weight`, at most
+`reconf_speed` rad/s per joint) moves the whole arm there, the hand leaving its path by at most `reconf_excursion`;
+then the EE task finishes. Aborted if the target moves 5 cm / 20 deg or after `reconf_timeout`; `reconf_cooldown`
+between attempts. It never starts while the QP converges (tested: identical joints with it off). Measured: the
+pull-up-top set 53 -> 81 of 89 (the rest need a joint within the WBC's 2 deg limit margin, or end within 7 mm); the
+whole-workspace numbers are in docs/plans/bimanual_and_robot_swap.md. Like the rest of the WBC it checks no
+collisions (no collision constraint).
+
 Known limits of v1 (measured in the tests): a velocity-level QP can end in a local minimum with the arm at a joint
-limit (a target behind and below the base): the error stays, reported (`limited_by` joint_limit), no yank. With
+limit (a target behind and below the base): the error stays, reported (`limited_by` joint_limit), no yank (a
+6-joint arm; a redundant arm reconfigures, above). With
 the arm limited and the base stopped, up to `deadband_lin_on / k_pos` ≈ 5 mm of error can remain (that
 correction would need the base). Sliding along the reach boundary under a base hint gave a 15 mm transient.
 

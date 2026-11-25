@@ -128,6 +128,25 @@ class Config:
     w_arm_proximity: float = 0.0
     proximity_clearance: float = 0.05
     proximity_speed: float = 0.2    # m/s: the wanted separation speed at contact (s = 1)
+    # reconfiguration out of a joint-limit local minimum (a redundant arm; wbc/reconfigure.py): stalled = the EE
+    # error above reconf_err / reconf_rot, not improving over reconf_stall_s, a joint within reconf_limit_band of a
+    # limit; then an IK for the target (reconf_seeds random seeds + the nominal posture, reconf_iters iterations per
+    # tick) and a joint-space attractor (weight reconf_weight, gain reconf_k, at most reconf_speed rad/s per joint)
+    reconfigure: bool = True
+    reconf_err: float = 0.005       # m
+    reconf_rot: float = 0.0524      # rad (3 deg)
+    reconf_stall_s: float = 0.4     # s
+    reconf_limit_band: float = 0.02  # rad
+    reconf_seeds: int = 12
+    reconf_iters: int = 20          # IK iterations per tick (each ~50 us)
+    reconf_weight: float = 5.0
+    reconf_k: float = 2.0           # 1/s
+    reconf_speed: float = 1.0       # rad/s
+    reconf_abort_pos: float = 0.05  # m: the target moved this far from the one searched for: abort
+    reconf_abort_rot: float = 0.35  # rad
+    reconf_timeout: float = 6.0     # s
+    reconf_excursion: float = 0.25  # m: the hand leaving its target by this much more than when the move began: abort
+    reconf_cooldown: float = 2.0    # s between attempts
     k_posture: float = 1.0          # 1/s
     tie_speed: float = 0.05         # m/s: posture and manipulability act fully at this desired EE speed, scaled
                                     # down below it (0 when the task is satisfied: no self-motion)

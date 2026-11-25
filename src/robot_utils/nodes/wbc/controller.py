@@ -211,11 +211,14 @@ class QPController(Controller):
         self.active = False                                   # base deadband state
         self.solves = 0
         from .humanlike import Humanlike
+        from .reconfigure import Reconfigurer
         self.human = Humanlike(model, cfg)                    # the redundant arms' null-space posture terms
+        self.reconf = Reconfigurer(model, cfg)                # out of joint-limit local minima (redundant arms)
 
     def reset(self) -> None:
         self.active = False
         self.human.psi_star.clear()
+        self.reconf.reset()
 
     def arm_caps(self, n: int, arm_vel, arm_acc) -> tuple:
         """(joint_vel, joint_acc) from the arm's limits and the config's optional narrower ones."""
@@ -520,6 +523,15 @@ class QPController(Controller):
             else:
                 H[np.ix_(iv, iv)] += (cfg.w_arm + hint.posture_weight + lam) * np.eye(len(iv))
                 c[iv] -= tie * hint.posture_weight * cfg.k_posture * (e.posture - e.q_cmd)
+            if len(iv) > 6:                           # a redundant arm stuck at a joint limit: reconfigure
+                self.reconf.cfg = cfg
+                rc = self.reconf.update(name, snap.t, q, e.q_cmd, tg, w, diag["err_pos"][name], diag["err_rot"][name],
+                                        e.posture)
+                diag.setdefault("reconfigure", {})[name] = self.reconf.state(name).phase
+                if rc is not None:
+                    wr, vr = rc
+                    H[np.ix_(iv, iv)] += wr * np.eye(len(iv))
+                    c[iv] -= wr * vr
             if cfg.w_manip > 0 and mu > 1e-12:
                 c[iv] -= tie * cfg.w_manip * (g / mu)
             # manipulability floor: grad w . q' >= -eta (w - w_min) / (w_i - w_min)
