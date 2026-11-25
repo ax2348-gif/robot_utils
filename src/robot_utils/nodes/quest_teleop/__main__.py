@@ -16,8 +16,11 @@ from ..common.serve import add_serve_args, serve
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--wbc", default="wbc", help="WBC node: instance name (its unix sockets) or URL")
-    p.add_argument("--arm", default="arm", help="arm node (instance or URL): the e-stop goes to it directly too; "
-                                                "'none' = off")
+    p.add_argument("--robot", default=None,
+                   help="robot profile (robots/; default $ROBOT_UTILS_ROBOT, else rebot): its arms are the e-stop's "
+                        "arm targets and, with two, each hand drives one (left -> the left arm, right -> the right)")
+    p.add_argument("--arm", default=None, help="arm node(s) (instance or URL, comma-separated): the e-stop goes to them "
+                                               "directly too (default: the robot's arms); 'none' = off")
     p.add_argument("--swerve", default="swerve", help="swerve node (instance or URL): the e-stop goes to it directly "
                                                       "too; 'none' = off")
     p.add_argument("--max-latency-ms", type=float, default=150.0,
@@ -33,8 +36,13 @@ def main() -> None:
                         "headset at that port (the robot's frontend: :80; the sim stack: :8080), 'host[:port]' or a "
                         "URL, or 'off' (default %(default)s)")
     p.add_argument("--scheme", choices=("body-frozen", "standard"), default="body-frozen")
-    p.add_argument("--hand", choices=("left", "right"), default="right", help="the hand that drives the arm")
-    p.add_argument("--ee", default="arm", help="end-effector name in the WBC")
+    p.add_argument("--hand", choices=("left", "right"), default=None,
+                   help="one hand drives one arm (default right; with a two-arm robot this selects one-hand teleop)")
+    p.add_argument("--ee", default=None, help="end-effector name in the WBC for one hand (default: the robot's one arm; "
+                                              "on a two-arm robot its right arm)")
+    p.add_argument("--hands", default=None, metavar="left=EE,right=EE",
+                   help="two hands, two arms: each hand's grip clutches its EE (default on a two-arm robot: left -> "
+                        "its left arm, right -> its right arm)")
     p.add_argument("--no-head-walk", action="store_true",
                    help="engaged: the base hint follows only the stick offset, not the head's travel and yaw")
     p.add_argument("--mode", choices=("third", "first"), default="third",
@@ -92,7 +100,14 @@ def main() -> None:
     from .server import create_app
     if a.autostart and a.sim in ("none", ""):
         p.error("--autostart is for a sim stack only (--sim)")
-    cfg = Config(hand=a.hand, ee=a.ee, head_walk=not a.no_head_walk, mode=a.mode, headless=not a.no_headless, gripper=not a.no_gripper)
+    from ...robots import load as load_robot
+    robot = load_robot(a.robot)
+    arms = [x.name for x in robot.arms]
+    hand, ee, hands = hand_mapping(robot.arms, a.hand, a.ee, a.hands)
+    if a.arm is None:
+        a.arm = ",".join(arms) or "none"
+    cfg = Config(hand=hand, ee=ee, hands=hands, head_walk=not a.no_head_walk, mode=a.mode, headless=not a.no_headless,
+                 gripper=not a.no_gripper)
     try:
         set_top_speed(cfg, a.max_speed, a.max_omega)
     except ValueError as e:
@@ -107,9 +122,28 @@ def main() -> None:
                            aids=AidsConfig(ghost=not a.no_ghost, auto_pause=a.auto_pause),
                            autostart=a.autostart, estimator=off(a.estimator),
                            record=None if a.no_record else RecordConfig(out=a.record, robot=a.record_robot,
-                                                                        streams=a.record_streams))
+                                                                        streams=a.record_streams,
+                                                                        robot_profile=robot.name))
     serve(create_app(node), a, banner=f"quest teleop node {a.name!r} (WBC {a.wbc}, headset {node.quest_host}, "
                                       f"ssh {a.ssh_host}, AR {a.ar})")
+
+
+def hand_mapping(arms: list, hand=None, ee=None, hands_spec=None) -> tuple:
+    """(hand, ee, hands) from the robot's arms (robots.ArmSpec: name and ``side``; or names) and the options. One arm:
+    ``hand`` (right) drives it. Several: two-hand teleop (``hands_spec`` ``left=EE,right=EE``, default each hand drives
+    the arm of its ``side`` in the profile; arms without a side: the first left, the last right) unless ``hand`` or
+    ``ee`` asks for one hand, which then drives ``ee`` (default the right arm)."""
+    sides = {getattr(a, "side", None): getattr(a, "name", a) for a in arms}
+    arms = [getattr(a, "name", a) for a in arms]
+    if hands_spec:
+        hands = dict(kv.split("=", 1) for kv in hands_spec.split(","))
+        h = hand or ("right" if "right" in hands else next(iter(hands)))
+        return h, hands[h], hands
+    if len(arms) <= 1 or hand is not None or ee is not None:
+        right = sides.get("right") or (arms[-1] if arms else "arm")
+        return hand or "right", ee or (arms[0] if len(arms) == 1 else right), None
+    left, right = sides.get("left") or arms[0], sides.get("right") or arms[-1]
+    return "right", right, {"left": left, "right": right}
 
 
 if __name__ == "__main__":

@@ -110,6 +110,8 @@ class LinksOut(BaseModel):
                                               "joint angles.")
     names: list[str] = Field(description="joint1..joint6 (each joint's frame), end_link (the gripper frame: at the "
                                          "fingertips, midway between the jaws) and tcp.")
+    mirror: Optional[bool] = Field(None, description="Present (true) for a mirrored arm (robots/mirror.py): its link "
+                                                     "frames are the mirror image's, so drawings mirror ARM_BOXES in y.")
 
 
 # -- geometry ------------------------------------------------------------------------------------

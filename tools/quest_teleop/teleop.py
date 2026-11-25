@@ -28,13 +28,13 @@ if __package__ in (None, ""):
     except ImportError:
         sys.path.insert(0, str(_here.parents[2] / "src"))
     from quest_teleop.arming import ArmLatch, LatchConfig   # noqa: E402
-    from quest_teleop.body_frozen import Config, RobotState, TeleopCore, set_top_speed   # noqa: E402
+    from quest_teleop.body_frozen import Config, RobotState, make_core, set_top_speed   # noqa: E402
     from quest_teleop.quest_stream import (DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, QuestGate,   # noqa: E402
                                            QuestReader)
     from quest_teleop.wbc_client import WbcClient, WbcStream   # noqa: E402
 else:
     from .arming import ArmLatch, LatchConfig
-    from .body_frozen import Config, RobotState, TeleopCore, set_top_speed
+    from .body_frozen import Config, RobotState, make_core, set_top_speed
     from .quest_stream import DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, QuestGate, QuestReader
     from .wbc_client import WbcClient, WbcStream
 
@@ -91,8 +91,9 @@ class Actions:
 
 def default_hints(cfg: Config) -> dict:
     """Session defaults set over HTTP at start; each datagram overrides ``base`` with the live state."""
+    ees = list((cfg.hands or {}).values()) or [cfg.ee]
     return {"base": {"mode": "locked"},
-            "ees": {cfg.ee: {"weights": {"position": 1.0, "orientation": 0.3}}}}
+            "ees": {e: {"weights": {"position": 1.0, "orientation": 0.3}} for e in ees}}
 
 
 class TeleopClient:
@@ -106,7 +107,7 @@ class TeleopClient:
         self.cfg = cfg
         self.reader, self.stream, self.wbc = reader, stream, wbc
         self.gate = QuestGate(stale_s, max_latency=max_latency, min_rate=min_rate)
-        self.core = TeleopCore(cfg)
+        self.core = make_core(cfg)                 # two hands (cfg.hands): one core per hand (MultiCore)
         self.core.on_disarm("not armed yet")       # nothing live until a Y press arms
         self.latch = ArmLatch(latch, getattr(wbc, "arm_seq_floor", 0) or 0)
         self.actions = Actions(wbc, sync_http)
@@ -126,9 +127,15 @@ class TeleopClient:
         """After ``POST /session``: number presses above the WBC's arm_seq floor."""
         self.latch.set_floor(int((info or {}).get("arm_seq") or 0))
 
-    def robot(self) -> Optional[RobotState]:
+    def robot(self):
+        """The newest WBC row as a ``RobotState`` (two hands: ``{ee: RobotState}``, one per arm)."""
         row, t = self.stream.latest()
-        return None if row is None else RobotState.from_row(row, t, self.cfg.ee)
+        if row is None:
+            return None
+        ees = getattr(self.core, "ees", None)
+        if ees:
+            return {e: RobotState.from_row(row, t, e) for e in ees}
+        return RobotState.from_row(row, t, self.cfg.ee)
 
     def _send(self, kind: str, body: Optional[dict] = None) -> Optional[dict]:
         armed, seq = self.latch.armed, self.latch.arm_seq
@@ -299,6 +306,8 @@ def main(argv=None) -> int:
     ap.add_argument("--udp-host", default=None, help="datagram destination host (default: the --wbc host)")
     ap.add_argument("--hand", choices=("left", "right"), default="right", help="the hand that drives the arm")
     ap.add_argument("--ee", default="arm", help="end-effector name in the WBC (default %(default)s)")
+    ap.add_argument("--hands", default=None, metavar="left=EE,right=EE",
+                    help="two hands, two arms: each hand's grip clutches its EE (e.g. left=arm_left,right=arm_right)")
     ap.add_argument("--no-head-walk", action="store_true",
                     help="engaged: the base hint follows only the stick offset, not the head's travel and yaw")
     ap.add_argument("--stale-ms", type=float, default=STALE_S * 1e3, help="headset freshness timeout")
@@ -319,7 +328,9 @@ def main(argv=None) -> int:
                     help="headset frame rate (over 0.5 s) below this counts as stale (disarm)")
     args = ap.parse_args(argv)
 
-    cfg = Config(hand=args.hand, ee=args.ee, head_walk=not args.no_head_walk, mode=args.mode, headless=not args.no_headless, gripper=not args.no_gripper)
+    hands = dict(kv.split("=", 1) for kv in args.hands.split(",")) if args.hands else None
+    cfg = Config(hand=args.hand, ee=(hands or {}).get(args.hand, args.ee), hands=hands, head_walk=not args.no_head_walk,
+                 mode=args.mode, headless=not args.no_headless, gripper=not args.no_gripper)
     try:
         set_top_speed(cfg, args.max_speed, args.max_omega)
     except ValueError as e:
@@ -334,7 +345,9 @@ def main(argv=None) -> int:
         info = open_wbc(wbc, cfg)
         client.session_opened(info)
         print(f"WBC session {info['session']} -> udp {wbc.udp_host}:{wbc.udp_port}; headset {args.quest}:"
-              f"{args.quest_port}, {args.hand} grip clutches the arm. Nothing moves until Y (left) arms; X disables."
+              f"{args.quest_port}, " + (", ".join(f"{h} grip clutches {e}" for h, e in hands.items()) if hands else
+                                        f"{args.hand} grip clutches the arm") +
+              ". Nothing moves until Y (left) arms; X disables."
               " Ctrl-C to stop.", flush=True)
         client.run(stop, print_status)
     except KeyboardInterrupt:

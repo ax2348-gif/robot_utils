@@ -1,0 +1,193 @@
+# Bimanual robot and robot swap (plan, 2026-11-24)
+
+Goal: the stack and the sim run a robot chosen by configuration: today's single-arm reBot, a bimanual robot
+(first a mirrored second reBot arm in the sim, then the OpenArm torso), and later simulators and benchmarks that
+are not our robot. Robot-specific knowledge sits behind one interface where that is cheap.
+
+Status (`feat/bimanual`): steps 1 to 4 below are built: the robot profile, the mirrored bimanual variant through the
+description, the sim world and the arm nodes, the WBC node with N arms, two-hand Quest teleop, the pages,
+agent_interface, collect and the sim stack. `--robot rebot_bimanual` runs the whole sim stack on two arms (smoke-run
+end to end with the fake headset). Step 5 (a real bimanual robot) and the OpenArm torso remain.
+
+## What is robot-specific today
+
+Verified by reading the code (file:line as of `fix/sim-reset-arm-enable`); "assumed" marks what I did not check
+end to end.
+
+**Description node** (`nodes/description/`)
+- `default_description.yaml`: the robot. Frame `arm` (front-right mount), components `base` (swerve_base),
+  `arm` (rebot_ctl `ReBot_Arm_DM_mount_right.urdf`, prefix `arm_`), `camera`, `wrist_camera` (parent
+  `arm_end_link`). `store.py` loaded only this file (plus the data dir's overrides).
+- `model.py`: generic over components (any number of URDF components, each prefixed). reBot-specific: the
+  `boxes` variant (`ARM_BOXES`, falls back to capsules for other URDFs), `package_root` knows `rebot_ctl` only.
+  `model_version` hashes the description, calibrations and files: a robot swap changes it, as it should.
+- Visual / collision element names of a URDF were not prefixed: using one URDF twice gave duplicate geom names in
+  MuJoCo (fixed).
+- `page.py` / `page_viz.py`: draw one arm (`frames_in_base.arm`, `../arm/links`).
+
+**Sim** (`nodes/sim/`)
+- `world.py`: `ARM_JOINTS = arm_joint1..6`, `has_arm`, one `Arm`, actuators `arm_joint*` / `arm_finger`, `_jaws`
+  on `arm_finger_*`, `arm_op`, `_arm_reading`, `arm_lost`, snapshot `arm`. The arm model itself (`Arm`,
+  `_arm_control`: reBot gripper constants, 6 joints, a kinematic servo) is reBot-specific.
+- `node.py`: one backend socket `arm.sock`; robot_state.v1 overlay `arm`. `default_sim.yaml`: `components.arm`
+  (start_q, servo, gripper speed, latency, watchdog), cameras by link name (`wrist_camera_*`).
+- `limits.py`: arm joint speed / finger force from `arm/config.py` (the reBot's), swerve limits from
+  `swerve/constants.py`. `stack_nodes.yaml` / `stack.py`: one `arm` instance.
+- robot_state.v1 (`viz.py`): joints by model name: already generic.
+
+**Arm node** (`nodes/arm/`): one reBot arm per process (the right design: one node instance per arm, one bus).
+- Kinematics from rebot_ctl's hardware config URDF (`kin.py` `load_robot_model()`), the planner process
+  rebuilds it by (limits, tcp) only. Its arm frame is the description frame `arm` (`queries.arm_in_base`,
+  fallback the shipped yaml). `--sim world` always used `arm.sock`. `lock_names = {"arm"}` (both instances
+  share the admin lock: conservative, kept). Gripper geometry, gains, `N = 6` are reBot facts.
+
+**WBC** (`nodes/wbc/`): the math is per end effector, the node is one arm.
+- Per-EE already: `model.py` `EESpec` / `WbcModel(urdf, ees)` (dicts keyed by EE), `controller.py`
+  (`Snapshot.ees`, `Output.dq/qd` dicts, one QP over all EEs + the base, per-EE caps / kp / lead), `spec.py`
+  (`Hints.ees`, `parse_hints`), datagrams `{"ees": {name: ...}}`, stream columns `<ee>_*`, `TargetBuffer` per EE.
+- One arm: `WbcModel(urdf, (EESpec(...),))` with the default `"arm"` (`node.py:264`, `proc_node.py:136`);
+  `--arm` = one arm node; single `arm_http`, `channel`, `arm_state`, `arm_lease_id`, `gap_max`, `Peers`,
+  e-stop fan-out; the literal key `"arm"` in ~110 places of `node.py` and ~30 in `proc_node.py` /
+  `control_proc.py` (commands, resync, gripper, lead bound, enable, limits, `/state`); `POSTURES` and stream
+  columns `q_cmd1..6`; one `arm_age`.
+
+**Quest teleop** (`nodes/quest_teleop/`, `tools/quest_teleop/`): `Config(hand="right", ee="arm")`: one
+`Engagement` clutched by that hand's grip, gripper = that hand's trigger, output `{"ees": {cfg.ee: ...}}`,
+`RobotState.from_row(row, ee="arm")`; the base reference (head walk, stick offset) is anchored to that one
+engagement; e-stop to one `--arm`; oplog one `ee_*`. Hands telemetry already has both hands; buttons (Y/X arm,
+A/B episodes) are global.
+
+**Frontend / pages / recording**: instances are `{name, kind, start}`; two `kind: arm` instances work (sockets,
+units and proxy paths come from the name). `page.html` `byKind("arm")` shows the first arm only; `viz_scene.py`
+draws one arm. `collect` stream specs come from node names (`arm_left/stream` -> `arm_left.bin`): only the
+default list says `arm/stream`. `agent_interface`: one `--arm`, `/arm/*` routes, geometry key `arm`.
+`pose_servo`, `perception3d`, `estimator`: no arm assumptions found.
+
+## The robot profile
+
+A **robot profile** (`src/robot_utils/robots/<name>.yaml`, built) is what changes when the robot changes:
+
+| key | what |
+|---|---|
+| `description` | the description YAML the description node starts from: `file: <pkg>:<path>`, or `extends: <profile>` + `overlay` (deep merge, `null` deletes). It holds the frames, components (URDF / procedural), cameras, **and the arms**. |
+| `description.arms` | `{name: {component, joints, ee_link, gripper, tcp, base_link}}`; reBot defaults. Absent: the one arm `arm` if there is an `arm` URDF component (the robot as it was). |
+| `sim` | merged over `default_sim.yaml` (per-arm `components.arms.<name>`, cameras, ...). |
+| `stack` | `without`: registry instances that cannot run this robot yet. |
+| `sim_only` | nodes refuse hardware. |
+
+Decisions in the prototype (flagged for the user below):
+- **One name per arm, everywhere**: the arm's name is its arm node instance, its description component (links and
+  joints `<name>_*`), its description frame, its sim backend socket `<name>.sock` and its WBC end effector. No
+  mapping tables.
+- **The arms live in the description**, so they travel with the model: `GET /model` (and the bundle's model.json)
+  has `arms` (`ModelArm`: name, prefix, joints, ee_link, base_link, gripper, mirror, frame, tcp). The sim world
+  reads them from the bundle; the WBC would too. Consumers never need the profile file, only the description node.
+- **Selection**: `--robot NAME` on the description, sim and arm nodes and on the sim stack; default
+  `$ROBOT_UTILS_ROBOT`, else `rebot`. The stack writes a registry for the robot (`robot_registry`): description and
+  sim get `--robot`, the `arm` entry becomes one entry per arm, `stack.without` instances are left out, and the
+  start list's `arm` becomes the arm names. On the robot, `frontend/nodes.yaml` would list the instances the same
+  way (not done: no bimanual hardware yet).
+- **Per-arm node instances** take `--robot` and pick their arm by instance name (`Profile.arm(name)`; a one-arm
+  robot's arm serves any name, so `--name arm2` still works on the default robot).
+
+## The mirrored bimanual variant (built)
+
+`robots/rebot_bimanual.yaml` (sim only): `arm_right` = today's arm (same URDF, same mount, renamed), `arm_left` =
+its mirror image across the sagittal (x-z) plane at the front-left corner; the wrist camera stays on `arm_right`.
+
+Mirroring (`robots/mirror.py`, description component key `mirror: true`): every frame is conjugated by
+`M = diag(1, -1, 1)` (origins: y and roll / yaw negated; revolute axes `-M a`, prismatic `M a`; inertia `M I M`;
+mesh scale y negated, which MuJoCo 4 and pinocchio accept). Consequences, all tested:
+- the same joint values give the mirror-image pose ("mirrored convention"); joint limits, `start_q`, named poses
+  and the arm config's `q_min_deg` carry over unchanged; gravity torques are identical at the same q;
+- the left arm node loads the mirrored URDF for its own kinematics (`ArmSpec.urdf_path()`, a cache file in the
+  temp dir; `ArmKinematics(urdf=...)`, also in the planner process), so its Cartesian API (IK, track, servo,
+  geometry) is correct in its own arm frame;
+- real hardware would need a per-joint sign map in the driver (the motors turn one way): the arm node refuses
+  hardware for a mirrored arm or a `sim_only` robot.
+
+Sim world: one `Arm` per arm (`arms` dict, `ArmIndex` per arm: qpos / qvel / actuators), per-arm config
+(`components.arm` + `components.arms.<name>`), per-arm jaw collision boxes (mirrored for a mirrored arm), one
+backend socket per arm (`<arm>.sock`; the one-arm robot keeps `arm.sock`), `/state` `arms` (and `arm` = the primary
+arm: `arm`, else the first), robot_state.v1 overlay `arms`. `WorldArmBus(arm=...)`.
+
+Default robot unchanged: same `model_version`, same joints and sockets; the existing sim, description and arm tests
+pass. One visible change: URDF visual / collision names are now prefixed (`arm_finger_left_body`); nothing reads
+them.
+
+## Order to get there
+
+1. **Profile + description + sim + arm nodes + stack** (built).
+2. **WBC node, N arms** (built). The model's EEs come from the profile (`ee_specs(robot)`, `EESpec.from_arm`);
+   `resolve_arms` maps each EE to its arm node (a one-EE model: `--arm` as before; several: the instance named as
+   the EE). The arm's HTTP client, lease, joint channel, state, gains, limits and gap are dicts by EE (the primary,
+   the first, under the old one-arm names); every check, hold, resync, pause, enable, disable and e-stop covers
+   every arm; the armed latch and the base are shared, so one arm's fault holds both. The control process owns every
+   arm's joint channel. The datagram, hint and stream formats were already per EE; `arm_age` is the oldest arm's;
+   /state keeps `arm` (the primary) and adds `arms` with several. No arm-arm collision term (decided: the WBC
+   does not need one). The single-arm robot is unchanged (same fields, same /state, the WBC tests pass).
+3. **Teleop, two hands** (built). `Config.hands` (`left -> arm_left`, `right -> arm_right`, the default on a
+   two-arm robot) runs one `TeleopCore` per hand (`MultiCore`): each grip clutches its own arm, each trigger is its
+   own gripper, a released arm rides with the base, a hand that is not valid only rides. The base: no hand engaged,
+   the sticks; one hand engaged, that hand's engagement (today's semantics); both engaged, the **first-engaged
+   hand** keeps the base until it releases, then the other hand's engagement takes over (its base reference tracked
+   the same head and stick motion since its own engagement, so it continues where the base is, up to the base's
+   tracking error at that engagement). The page's mode / headless / top speed apply to both hands. `--hand` /
+   `--ee` select one-hand teleop on a two-arm robot (default `arm_right`); the e-stop goes to every arm. The oplog
+   keeps one `ee_*` set (the right arm's).
+4. **Pages, agent_interface, collect** (built). Arm page, landing page and description page draw every arm on its
+   description frame (`GET /links` says `mirror` for a mirrored arm); the WBC page shows each EE; the teleop page
+   labels each hand's arm. agent_interface: `/arm/*` stays the first arm, `/arms/{name}/*` drives each with its own
+   lease, enable / disable / e-stop cover all, `GET /arms`. collect's default streams record each arm
+   (`--robot-profile`).
+5. **The real bimanual robot**: its profile, `frontend/nodes.yaml` instances, per-arm hardware config (serial
+   bridge / CAN channel per arm node: the `--channel` already exists).
+
+## How the OpenArm torso slots in
+
+- A profile `openarm_torso.yaml` with its own description file: the torso as the root (or on the swerve base), two
+  OpenArm URDF components (`arm_left`, `arm_right`, probably the vendor's own left / right URDFs, so `mirror: false`),
+  `arms:` entries with its joint names (7 joints), `ee_link`, `gripper`, `tcp`, `base_link`.
+- What is reBot-only and must become per-arm-type (assumed from reading, not verified against OpenArm): the arm
+  node's bus / gains / gripper geometry (`arm/config.py`, `N = 6`, rebot_ctl), the sim's arm model (`Arm`,
+  gripper constants, 6-vectors, `limits.py` from `arm/config.py`), `ARM_BOXES`, the WBC's 6-joint postures /
+  `KP_FALLBACK` / `lead_torque` length and stream columns `q_cmd1..6`. The clean cut: an **arm type** registry
+  (reBot, OpenArm) giving the driver, the gripper model and the limits, chosen by the arm entry (`type:`), with
+  the node and sim code looping over `len(joints)` instead of `N`.
+- Base: the torso may be fixed or on the swerve base; `Options.base` (fixed / planar / swerve) and the sim's
+  swerve backend already handle "no swerve modules" for the model; the WBC needs a base-less mode (lock base joints).
+
+## Other simulators and benchmarks
+
+The profile + description node are the seam: a benchmark robot is a profile whose description names its URDF;
+the arm / base backends are the per-node `--sim world` sockets (protocol.py), so a different simulator can serve
+the same sockets (arm protocol: hello, enable, disable, gripper_motor, check_gripper, send, read). Cheap next step
+(not done): document the arm and swerve socket protocols as the integration contract, and let `ArmSpec` carry a
+`backend` (world socket name) so a non-MuJoCo simulator can stand in per arm.
+
+## Decisions for the user
+
+1. **Naming**: `arm_left` / `arm_right` (prefix-sorted with `arm`) vs `left_arm` / `right_arm`. The single-arm robot
+   keeps `arm` (unchanged), so `arm_right` is a rename of today's arm on the bimanual robot.
+2. **Selecting a robot**: `--robot` + `$ROBOT_UTILS_ROBOT` (built). Alternative: the description node is the only
+   place that knows, everything else asks it (`GET /model` `arms`): the sim already does; the arm node uses its
+   own `--robot` because it needs its URDF before the description node is up (could fetch it instead).
+Decided (2026-11-24): naming `arm_left` / `arm_right`; selection by `--robot` / `$ROBOT_UTILS_ROBOT`; left hand ->
+`arm_left`, right -> `arm_right` (third person), one-hand teleop on the bimanual robot drives `arm_right`; the
+mirrored convention as built; the shared `arm` admin lock for now; no arm-arm collision term in the WBC.
+
+Still open:
+1. **The base with both hands engaged**: first-engaged hand (built). Alternatives: the head alone (no hand anchors
+   link 1), or the midpoint of both engagements' references.
+2. **Per-arm admin locks** when one arm must be locked while the other works.
+3. **The real OpenArm convention**: the vendor's left / right URDFs probably have their own joint conventions; the
+   profile takes them as they are (`mirror: false`).
+4. **One name per arm, fully**: the one-arm aliases (`World.primary_arm` / `world.arm` / `arm_q` / `finger_*`, the
+   WBC's `arm_target` / `channel` / `arm_state`, /state `arm` beside `arms`) keep today's clients and tests working;
+   drop them once every client reads per arm (not done in the integration with sim-integration: it would have
+   widened the merge).
+
+Rules settled in the integration (2026-11-24): every YAML layer merges with one helper (nodes/common/merge.py:
+a dict merges, anything else replaces, a `null` deletes the key); the profile's `arms:` entries say their `side`
+(left / right), which the two-hand teleop maps hands by; the sim's lenient arm watchdog is at least the arm node's
+lenient `ctl_heartbeat` + 0.5 s (2.5 s), so a stall the node forgives never drops the motors.

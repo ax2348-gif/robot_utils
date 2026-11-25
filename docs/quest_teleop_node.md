@@ -163,6 +163,18 @@ with the sim's rigid scene; `--no-record` turns it off. Details, the design and 
 teleop records itself". `/state` `recording`: `enabled`, `active`, `dir`, `pid`, `exit_code`, `error`, the
 streams (connected, rate, records, gaps), episodes and scenes saved; the page's Episode card shows it.
 
+## Two hands, two arms (`--robot`, `--hands`)
+
+On a two-arm robot (`--robot rebot_bimanual`) each hand drives its own arm by default: the left grip clutches
+`arm_left`, the right `arm_right`; each trigger is its own arm's gripper; a released arm rides with the base; a hand
+that is not tracked only rides. The base: no hand engaged, the sticks; one engaged, that hand's engagement (as with
+one hand); both engaged, the hand that engaged first keeps the base until it releases, then the other's engagement
+takes over (it tracked the same head and stick motion, so it continues from where the base is). `--hands
+left=EE,right=EE` maps them otherwise; `--hand` / `--ee` select one-hand teleop (default `arm_right`). The e-stop
+goes to every arm; the page labels each hand's arm (and which drives the base); `/state` `teleop.hands` per hand. Dry
+run: `python tools/quest_teleop/fake_headset.py --port 9396 --scenario two_hands` and the sim stack's
+`--quest 127.0.0.1:9396`. tools/quest_teleop/body_frozen.py (`MultiCore`).
+
 ## The AR view (`--ar`)
 
 Quest up passes `--ar=<URL>` so the headset's robot AR view opens the frontend that serves this node's robot.

@@ -343,6 +343,25 @@ first, then the landing page (tested: no socket left behind). If the description
 launcher prints its last log lines and stops. The landing page's proxy streams fine, but browsers allow 6
 connections per origin (the sim page uses 2: `events`, `viz/stream`).
 
+### Another robot (`--robot`)
+
+```bash
+python -m robot_utils.nodes.sim.stack --robot rebot_bimanual --port 8095 --runtime-dir /tmp/bm   # two arms
+# next to another stack, with the fake headset (tools/quest_teleop/fake_headset.py --port 9396 --scenario two_hands)
+python -m robot_utils.nodes.sim.stack --robot rebot_bimanual --port 8095 --runtime-dir /tmp/bm --wbc-udp-port 9495 \
+    --quest 127.0.0.1:9396 --nodes description,sim,arm,swerve,estimator,wbc,quest_teleop
+```
+
+`--robot NAME` (robot profiles, `src/robot_utils/robots/`; default `$ROBOT_UTILS_ROBOT`, else `rebot`) runs that
+robot: the stack writes a registry for it (`<runtime dir>/robot/stack_nodes.<robot>.yaml`): the nodes that read the
+profile (description, sim, wbc, quest_teleop, agent_interface) get `--robot`, the `arm` instance becomes one arm node
+per arm of the robot (`arm_left`, `arm_right`; `arm` in `--nodes` means all of them), and the instances the robot
+cannot run (its profile's `stack.without`; none for the bimanual robot) are left out. `--wbc-udp-port` moves the WBC's
+datagrams off 9410, `--quest` points quest_teleop at another headset stream, and its AR view follows `--port`. The world simulates every arm of the model (the description's `arms`, in
+model.json): one `Arm` each, one backend socket each (`<arm>.sock`; the one-arm robot keeps `arm.sock`),
+`/state` `arms` (and `arm`: the primary one), robot_state.v1 overlay `arms`. Per-arm sim config:
+`components.arms.<name>` over `components.arm`. docs/plans/bimanual_and_robot_swap.md.
+
 ## The robot's calibrations in the sim
 
 The sim's camera mounts come from the description node it loads the model from, with `mounts=calibrated`. In the
@@ -480,6 +499,17 @@ nginx (robot, Docker) the body after the headers is plain lines. Uvicorn (the no
 page proxy) always uses chunked encoding: each record is its own chunk, so read lines and skip those not starting
 with `{` (the chunk sizes), as `tests/test_sim_stack.py` does.
 
+
+### Timing on macOS (`timing`)
+
+`timing.lenient` (auto: on macOS) lengthens the world's watchdogs: each arm's motor watchdog (per arm:
+`components.arms.<name>.watchdog` over `components.arm`'s) and the SPARKs' heartbeat. Ordering rule: the lenient arm
+watchdog is at least the arm node's lenient control-process stall limit (`ctl_heartbeat` 2 s, arm/config.py
+LENIENT_TIMING) + 0.5 s, i.e. 2.5 s, whatever the config says (world.resolve_timing): otherwise a stall the node
+forgives drops the motors here and the node then faults on a motor reporting disabled while on.
+
+YAML layers (default_sim.yaml, the robot profile's `sim:`, `--config`, overrides) merge with nodes/common/merge.py: a
+dict merges, anything else replaces, a `null` deletes the key (the same rule as the description's layers).
 
 ## Config (`default_sim.yaml`)
 

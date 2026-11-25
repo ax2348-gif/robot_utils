@@ -385,8 +385,26 @@ def record_scenario() -> list:
             (16.31, release2), (18.0, release2)]
 
 
+def two_hands_scenario(lead: float = 10.0) -> list:
+    """Two hands, two arms (a bimanual robot, ``--hands``): idle for ``lead`` s (time to start the teleop), Y arms,
+    the right grip engages and reaches 10 cm forward, the left engages too and lifts 10 cm while squeezing its
+    trigger, the right releases, then the left; idle until 40 s after the lead."""
+    idle = HeadsetState()
+    y = replace(idle, left=replace(idle.left, secondary=True))
+    r = replace(idle, right=replace(idle.right, grip=1.0))
+    r_move = replace(r, right=replace(r.right, pos=(0.45, -0.2, -0.35)))
+    rl = replace(r_move, left=replace(r_move.left, grip=1.0))
+    rl_move = replace(rl, left=replace(rl.left, pos=(0.35, 0.2, -0.25), trigger=0.6))
+    l_only = replace(rl_move, right=replace(rl_move.right, grip=0.0))
+    none = replace(l_only, left=replace(l_only.left, grip=0.0))
+    t = lead
+    return [(0.0, idle), (t, idle), (t + 0.01, y), (t + 0.2, y), (t + 0.21, idle), (t + 1.0, idle), (t + 1.01, r),
+            (t + 1.5, r), (t + 3.0, r_move), (t + 4.0, r_move), (t + 4.01, rl), (t + 4.5, rl), (t + 6.0, rl_move),
+            (t + 8.0, rl_move), (t + 8.01, l_only), (t + 9.0, l_only), (t + 9.01, none), (t + 40.0, none)]
+
+
 SCENARIOS: dict[str, Callable[[], list]] = {"demo": demo_scenario, "record": record_scenario,
-                                            "idle": lambda: [(0.0, HeadsetState())]}
+                                            "idle": lambda: [(0.0, HeadsetState())], "two_hands": two_hands_scenario}
 
 
 # -- the server ------------------------------------------------------------------------------------

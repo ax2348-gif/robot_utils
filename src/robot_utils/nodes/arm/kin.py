@@ -87,10 +87,12 @@ def pose_error(a: pin.SE3, b: pin.SE3) -> tuple[float, float]:
 
 
 class ArmKinematics:
-    def __init__(self, extra_limits: Optional[dict] = None, tcp_offset=DEFAULT_TCP_OFFSET):
+    def __init__(self, extra_limits: Optional[dict] = None, tcp_offset=DEFAULT_TCP_OFFSET, urdf: Optional[str] = None):
         """``extra_limits``: {joint name: (lo, hi) rad} narrowing the URDF limits (the config's
-        q_min_deg / q_max_deg; RebotArm.setpoint_limits gives URDF and config combined)."""
-        self.model = load_robot_model()
+        q_min_deg / q_max_deg; RebotArm.setpoint_limits gives URDF and config combined). ``urdf``: the arm's URDF
+        file (a mirrored arm's, robots.ArmSpec.urdf_path); None: rebot_ctl's hardware config's."""
+        self.urdf = urdf
+        self.model = load_robot_model(urdf)
         self._ee = get_end_effector_frame_id(self.model)
         self.joint_names = [self.model.names[j] for j in range(1, N + 1)]
         for i, name in enumerate(self.joint_names):

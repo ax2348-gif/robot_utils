@@ -219,7 +219,11 @@ class QuestTeleopNode:
         ``record``: with ``sim``, record every teleop run (recording.py; None: off)."""
         self.name = name
         self.wbc_target = wbc
-        self.arm_target, self.swerve_target = arm, swerve     # the e-stop goes to these directly too
+        # the e-stop goes to these directly too (``arm``: one arm node, or several, comma-separated / a list)
+        arms = [a for a in (arm.split(",") if isinstance(arm, str) else (arm or [])) if a]
+        self.arm_targets = arms
+        self.arm_target = ",".join(arms) or None
+        self.swerve_target = swerve
         self.ssh_host = ssh_host
         self.quest_host = quest_host or quest_ctl.ssh_hostname(ssh_host)   # `ssh -G`: local, no network
         self.quest_port = quest_port
@@ -465,8 +469,15 @@ class QuestTeleopNode:
         self.emit("teleop_start", {"session": info.get("session"), "transport": getattr(wbc, "transport", None)})
         self.set_enabled(True, "teleop start")
         self.events.add(f"teleop started: WBC session {info['session']} over {wbc.transport}; nothing moves until "
-                        f"Y (left) arms, X disables; the {self.cfg.hand} grip clutches the arm")
+                        f"Y (left) arms, X disables; " + self.hands_text())
         return self.teleop_info()
+
+    def hands_text(self) -> str:
+        """Which grip clutches which arm (for events and the page)."""
+        hands = self.cfg.hands
+        if hands:
+            return ", ".join(f"the {h} grip clutches {e}" for h, e in hands.items())
+        return f"the {self.cfg.hand} grip clutches the arm" + (f" ({self.cfg.ee})" if self.cfg.ee != "arm" else "")
 
     def set_mode(self, mode: str) -> dict:
         """Third or first person: where the sticks enter the frame chain (tools/quest_teleop/README.md). Read at
@@ -548,15 +559,15 @@ class QuestTeleopNode:
 
         def post(name: str, target: str) -> None:
             try:
-                with NodeClient.for_instance(target, timeout=self.ESTOP_TIMEOUTS[name]) as c:
+                with NodeClient.for_instance(target, timeout=self.ESTOP_TIMEOUTS.get(name, self.ESTOP_TIMEOUTS["arm"])) as c:
                     r = c.post("/estop", {"reason": why, "source": src})
                 res[name] = {"latched": bool(isinstance(r, dict) and r.get("latched", True)), "error": None,
                              "reply": r if isinstance(r, dict) else None}
             except Exception as e:  # noqa: BLE001
                 res[name] = {"latched": False, "error": f"{type(e).__name__}: {e}"[:200], "reply": None}
 
-        targets = [(n, t) for n, t in (("arm", self.arm_target), ("swerve", self.swerve_target),
-                                        ("wbc", self.wbc_target)) if t]
+        arms = [("arm" if len(self.arm_targets) == 1 else a, a) for a in self.arm_targets]
+        targets = [(n, t) for n, t in (*arms, ("swerve", self.swerve_target), ("wbc", self.wbc_target)) if t]
         threads = [threading.Thread(target=post, args=nt, name=f"quest-estop-{nt[0]}", daemon=True) for nt in targets]
         for t in threads:
             t.start()
@@ -860,6 +871,7 @@ class QuestTeleopNode:
                 "engagements": core.status.engagements if core else 0,
                 "registered": bool(core and core.status.registered),
                 "registration": core.status.registration if core else "",
+                "hands": core.hands_status() if core is not None and hasattr(core, "hands_status") else None,
                 "sent": dict(w.sent) if w else None, "renew_errors": w.renew_errors if w else None,
                 "transport": w.transport if w else None, "session": w.session if w else None,
                 "wbc_caps": dict(w.caps) if w else None,
@@ -890,6 +902,7 @@ class QuestTeleopNode:
                        "max_latency_ms": round(self.max_latency * 1e3, 1), "min_rate": self.min_rate,
                        "quest_host": self.quest_host, "quest_port": self.quest_port,
                        "ssh_host": self.ssh_host, "ar": self.ar, "scheme": self.scheme, "hand": cfg.hand, "ee": cfg.ee,
+                       "hands": dict(cfg.hands) if cfg.hands else None,
                        "head_walk": cfg.head_walk, "mode": cfg.mode, "headless": cfg.headless,
                        "max_speed": cfg.stick_max_speed, "max_omega": cfg.stick_max_omega, "gripper": cfg.gripper, "stale_ms": round(self.stale_s * 1e3, 1),
                        "ctl_timeout": self.ctl_timeout, "data_dir": self.data_dir, "sim": self.sim,

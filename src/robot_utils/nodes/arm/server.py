@@ -464,7 +464,10 @@ def create_app(node: ArmNode, start: bool = True, sim: bool = False) -> FastAPI:
 
     @app.get("/links", response_model=M.LinksOut, response_model_exclude_unset=True, tags=["kinematics"], summary="Joint frames, end_link and tcp at the measured pose (drawing)")
     async def links():
-        return {"frames": node.links(), "names": [f"joint{i}" for i in range(1, 7)] + ["end_link", "tcp"]}
+        out = {"frames": node.links(), "names": [f"joint{i}" for i in range(1, 7)] + ["end_link", "tcp"]}
+        if getattr(node, "mirror", False):
+            out["mirror"] = True                   # a mirrored arm (robots/): drawings mirror its boxes in y
+        return out
 
     # -- settings ---------------------------------------------------------------------------------------
 

@@ -74,6 +74,14 @@ the robot). Released: unchanged (the riding target's twist is the base's own).
 
 The gripper follows the trigger whenever the hand is valid, independent of the clutch.
 
+Two hands, two arms (``Config.hands``, e.g. ``{"left": "arm_left", "right": "arm_right"}``; ``MultiCore``): one core
+per hand, each exactly the above for its own arm: its grip clutches its arm, its trigger is its gripper, released its
+arm rides with the platform. The base: with no hand engaged, the sticks (as above); with one hand engaged, that hand's
+engagement (as above); with both engaged, the hand that engaged **first** keeps the base until it releases, then the
+other's engagement takes over. Its base reference tracked the same head and stick motion since its own engagement,
+so it continues from where the base is, up to the base's tracking error at that engagement. A hand that is not valid
+(controller lost) only rides; the other keeps working.
+
 Armed latch (``arming.py``; the client sends targets only while armed): ``on_arm`` / ``on_disarm`` drop the
 engagement (the grip needs its release first, as always) and the riding pose (``hold_base``: captured again from the
 current command, never a stale one); after arming the sticks give no base velocity until both are seen neutral. The
@@ -277,6 +285,7 @@ def capture(eng_id: int, head_p, head_r, hand_p, hand_r, robot: RobotState) -> O
 class Config:
     hand: str = "right"
     ee: str = "arm"
+    hands: Optional[dict] = None      # two hands: {hand: ee} (MultiCore; ``hand`` / ``ee`` then name the primary one)
     robot_stale_s: float = 0.3        # WBC stream row older than this: no new engagement
     head_walk: bool = True            # head displacement and yaw drive the base hint while engaged
     heading_weight: float = 0.5
@@ -804,17 +813,7 @@ class TeleopCore:
         else:
             if robot is None:
                 return "alive"
-            if self.hold_base is None:
-                self.hold_base = robot.base.to_local(robot.ee_p, robot.ee_r)
-            # rides with the platform: on the base pose predicted to when the WBC applies it (the stream row's age
-            # plus ride_lead, by the commanded twist), so the target does not trail a moving base
-            dt = max(0.0, now - robot.t_recv) + cfg.ride_lead
-            vx, vy, w = robot.base_twist
-            c, s_ = math.cos(robot.base_yaw), math.sin(robot.base_yaw)
-            base = F.PlanarFrame(robot.base_x + (c * vx - s_ * vy) * dt, robot.base_y + (s_ * vx + c * vy) * dt,
-                                 robot.base_yaw + w * dt)
-            p, r = base.to_world(*self.hold_base)
-            ee = {"frame": "world", "pos": _l(p), "quat": _l(F.quat_from_matrix(r)), "twist": robot.twist_at(p)}
+            ee = self.riding(now, robot)
             reset = robot.est_reset
         intent = self.frame["control_intent"]
         ih = intent["hands"].get(cfg.hand) or {}
@@ -826,6 +825,20 @@ class TeleopCore:
         if reset is not None:
             out["est_reset"] = int(reset) if float(reset).is_integer() else reset
         return out
+
+    def riding(self, now: float, robot: RobotState) -> dict:
+        """Released: the EE target that rides with the platform (the command at release, relative to the base), on
+        the base pose predicted to when the WBC applies it (the stream row's age plus ride_lead, by the commanded
+        twist), so the target does not trail a moving base."""
+        if self.hold_base is None:
+            self.hold_base = robot.base.to_local(robot.ee_p, robot.ee_r)
+        dt = max(0.0, now - robot.t_recv) + self.cfg.ride_lead
+        vx, vy, w = robot.base_twist
+        c, s_ = math.cos(robot.base_yaw), math.sin(robot.base_yaw)
+        base = F.PlanarFrame(robot.base_x + (c * vx - s_ * vy) * dt, robot.base_y + (s_ * vx + c * vy) * dt,
+                             robot.base_yaw + w * dt)
+        p, r = base.to_world(*self.hold_base)
+        return {"frame": "world", "pos": _l(p), "quat": _l(F.quat_from_matrix(r)), "twist": robot.twist_at(p)}
 
     def _base(self, intent: dict) -> dict:
         cfg = self.cfg
@@ -851,6 +864,164 @@ class TeleopCore:
             target["heading"]["omega"] = float(hv[2])
         self.hint = target
         return {"mode": "hint", "target": target}
+
+
+class HandConfig:
+    """One hand's view of the shared ``Config``: its own ``hand`` and ``ee``; every other key read (and written)
+    live on the shared one, so the page's mode / headless / top speed apply to both hands."""
+
+    def __init__(self, base: Config, hand: str, ee: str):
+        object.__setattr__(self, "_base", base)
+        object.__setattr__(self, "hand", hand)
+        object.__setattr__(self, "ee", ee)
+
+    def __getattr__(self, k):
+        return getattr(self._base, k)
+
+    def __setattr__(self, k, v):
+        if k in ("hand", "ee"):
+            object.__setattr__(self, k, v)
+        else:
+            setattr(self._base, k, v)
+
+
+class MultiCore:
+    """Two hands, two arms (the module docstring): one ``TeleopCore`` per hand of ``cfg.hands``, the base from the
+    first-engaged hand. The same interface as ``TeleopCore``; ``on_frame`` / ``command`` take the robot per EE
+    (``{ee: RobotState}``)."""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.cores = {h: TeleopCore(HandConfig(cfg, h, ee)) for h, ee in (cfg.hands or {}).items()}
+        if len(self.cores) < 1:
+            raise ValueError("MultiCore needs Config.hands")
+        self.owner: Optional[str] = None          # the hand whose engagement drives the base
+        self._order: dict = {}                    # hand -> when its engagement started (engagement order)
+        self._n = 0
+
+    @property
+    def ees(self) -> list:
+        return [c.cfg.ee for c in self.cores.values()]
+
+    def _primary(self) -> TeleopCore:
+        return self.cores.get(self.cfg.hand) or next(iter(self.cores.values()))
+
+    def _lead(self) -> TeleopCore:
+        """The core the base follows: the owner, else the primary."""
+        return self.cores[self.owner] if self.owner is not None else self._primary()
+
+    # -- the TeleopCore interface -------------------------------------------------------------------------
+
+    @property
+    def eng(self) -> Optional[Engagement]:
+        return self._lead().eng
+
+    @property
+    def hint(self):
+        return self._lead().hint
+
+    @property
+    def offset(self):
+        return self._lead().offset
+
+    @property
+    def frame(self):
+        return next((c.frame for c in self.cores.values() if c.frame is not None), None)
+
+    @property
+    def engaged(self) -> list:
+        return [h for h, c in self.cores.items() if c.eng is not None]
+
+    @property
+    def status(self) -> Status:
+        cs = list(self.cores.values())
+        st = Status()
+        states = [c.status.state for c in cs]
+        st.state = next((x for x in ("engaged", "released", "needs_release", "stale", "waiting") if x in states),
+                        states[0])
+        st.reason = "; ".join(f"{h}: {c.status.reason}" for h, c in self.cores.items() if c.status.reason)
+        st.engagements = sum(c.status.engagements for c in cs)
+        for c in cs:
+            for k, v in c.status.refused.items():
+                st.refused[k] = st.refused.get(k, 0) + v
+        st.registered = any(c.status.registered for c in cs)
+        st.registration = self._primary().status.registration
+        return st
+
+    def hands_status(self) -> dict:
+        """Per hand: its EE, state, engagements, whether it drives the base."""
+        return {h: {"ee": c.cfg.ee, "state": c.status.state, "engagements": c.status.engagements,
+                    "base": h == self.owner} for h, c in self.cores.items()}
+
+    def on_arm(self, frame: Optional[dict] = None) -> None:
+        for c in self.cores.values():
+            c.on_arm(frame)
+        self.owner, self._order = None, {}
+
+    def on_disarm(self, reason: str = "disarmed") -> None:
+        for c in self.cores.values():
+            c.on_disarm(reason)
+        self.owner, self._order = None, {}
+
+    def drop(self, reason: str) -> None:
+        for c in self.cores.values():
+            c.drop(reason)
+        self.owner, self._order = None, {}
+
+    def stale(self, reason: str = "stale") -> None:
+        for c in self.cores.values():
+            c.stale(reason)
+        self.owner, self._order = None, {}
+
+    def on_frame(self, frame: dict, verdict, robot, now: float) -> None:
+        for h, c in self.cores.items():
+            c.on_frame(frame, verdict, _robot_for(robot, c.cfg.ee), now)
+        self._owner()
+
+    def _owner(self) -> None:
+        engaged = self.engaged
+        for h in list(self._order):
+            if h not in engaged:
+                del self._order[h]
+        for h in engaged:
+            if h not in self._order:
+                self._n += 1
+                self._order[h] = self._n
+        if self.owner not in engaged:
+            self.owner = min(engaged, key=lambda h: (self._order[h], h != self.cfg.hand)) if engaged else None
+
+    def command(self, now: float, input_fresh: bool, robot):
+        outs = {h: c.command(now, input_fresh, _robot_for(robot, c.cfg.ee)) for h, c in self.cores.items()}
+        if not input_fresh:
+            return None
+        ees: dict = {}
+        lead = self.owner if self.owner is not None else None
+        body = None
+        for h, o in outs.items():
+            c = self.cores[h]
+            if isinstance(o, dict):
+                ees.update(o["ees"])
+                if body is None or h == lead or (lead is None and c is self._primary()):
+                    body = o
+            else:                                  # this hand invalid / no command: its arm rides
+                r = _robot_for(robot, c.cfg.ee)
+                if r is not None:
+                    ees[c.cfg.ee] = c.riding(now, r)
+        if body is None:                           # no hand gives a command
+            return None if all(o is None for o in outs.values()) and not ees else "alive"
+        out = {"ees": ees, "base": body["base"]}
+        if "est_reset" in body:
+            out["est_reset"] = body["est_reset"]
+        return out
+
+
+def _robot_for(robot, ee: str):
+    return robot.get(ee) if isinstance(robot, dict) else robot
+
+
+def make_core(cfg: Config):
+    """``MultiCore`` with ``cfg.hands`` (two hands), else ``TeleopCore``."""
+    return MultiCore(cfg) if cfg.hands else TeleopCore(cfg)
 
 
 def _rot_pose(pose, angle: float) -> tuple:

@@ -291,6 +291,17 @@ second, lower-priority stage that may only use the freedom the EE tasks leave (t
 stage's), so a hint never costs tracking; where a limit binds (reach, manipulability, joint limits) the base stops
 at the boundary.
 
+### Several arms (`--robot`)
+
+The model's end effectors are the robot profile's arms (`src/robot_utils/robots/`; `ee_specs`): the default robot's
+one EE `arm`, the bimanual robot's `arm_left` and `arm_right`. Each EE has its own arm node (named as the EE; a
+one-EE model keeps `--arm`): its own lease, joint channel, state, gains, joint limits and gap, all taken and
+released together at enable / disable. Every check (stale state, the arm's bye, off / fault), hold, resync, pause
+and e-stop covers every arm; the armed latch, the session and the base are shared, so one arm's fault holds both
+and one arm's e-stop goes to the base and the other arms. Datagrams carry each EE under `ees` as before; the stream
+has each EE's `<ee>_*` columns; `arm_age` is the oldest arm state's. `/state` keeps `arm` (the first arm) and adds
+`arms` (the same block per EE). The QP has no arm-arm collision term (decided). docs/plans/bimanual_and_robot_swap.md.
+
 ## The controller
 
 `controller.Controller` is the swap point (QP now, MPC later): `step(Snapshot) -> Output` (base twist, arm joint

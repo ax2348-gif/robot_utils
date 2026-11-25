@@ -210,6 +210,9 @@ class DescriptionOut(BaseModel):
         description="4×4 pose of each frame in base (p_base = T p_frame), row-major; frames not under base are left "
                     "out.")
     robot: RobotGeometry
+    profile: Optional[str] = Field(None, description="The robot profile the description node runs (--robot).")
+    arms: list[dict] = Field(default_factory=list, description="The robot's arms: {name (its arm node instance), frame "
+                                                              "(its description frame), mirror}.")
     cameras: dict[str, CameraOut] = Field(description="Each camera of the description by name.")
     conventions: Conventions
 
@@ -680,6 +683,24 @@ class ModelTree(BaseModel):
     units: TreeUnits
 
 
+class ModelArm(BaseModel):
+    """One arm of the robot (robots.ArmSpec): its name is its arm node instance, sim backend and WBC end effector."""
+    name: str = Field(description="Arm name: arm node instance, model prefix owner, description frame, sim backend.")
+    component: str = Field(description="Its model component.")
+    prefix: str = Field(description="Prefix of its links and joints in the model.")
+    file: str = Field(description="Its URDF (<package>:<path>).")
+    mirror: bool = Field(description="The component is the mirror image of its URDF (x-z plane): the same joint "
+                                     "values give the mirrored pose.")
+    frame: str = Field(description="The description frame its base hangs from (the arm frame).")
+    joints: list[str] = Field(description="Its arm joints in the model, in order.")
+    ee_link: str = Field(description="Its end link in the model.")
+    base_link: str = Field(description="Its root (mount) link in the model.")
+    gripper: Optional[str] = Field(None, description="Its gripper's driving joint in the model (none: no gripper).")
+    tcp: list[float] = Field(description="Default TCP offset in the end link, m.")
+    side: Optional[str] = Field(None, description="left | right: the side of the robot (the hand that drives it in "
+                                                  "two-hand teleop); null with one arm.")
+
+
 class ModelOut(BaseModel):
     """The robot model (GET /model): what /model/urdf assembles with the same options."""
     model_version: str = Field(description="Hash of the description YAML, the active calibrations, the camera "
@@ -697,6 +718,8 @@ class ModelOut(BaseModel):
     description_frames: dict[str, str] = Field(description="Description frame (GET /description) -> the model "
                                                            "link at the same pose (base -> base_link, "
                                                            "camera/depth_optical -> camera_depth_optical, ...).")
+    arms: list[ModelArm] = Field(default_factory=list, description="The robot's arms (the description's `arms`; "
+                                 "one `arm` by default).")
     units: ModelUnits
     conventions: ModelConventions
 
