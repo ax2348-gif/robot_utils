@@ -1,4 +1,4 @@
-# OpenArm v2.0 arm with the reBot parallel gripper (README.md): what the arm node, the sim and the WBC need of an arm
+# OpenArm v2.0 arm, Anvil wrist and gripper (README.md): what the arm node, the sim and the WBC need of an arm
 # that is not the reBot (robots/arm_types.py). Joint order joint1..joint7.
 name: openarm_v2
 dof: 7
@@ -10,11 +10,9 @@ tau_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]   # the gravity feedforward: the 
 # Damiao motors they match: DM8009 (joints 1-2), DM4340 (3-4), DM4310 (5-7) (openarm_can supports these; the mapping
 # is inferred from the efforts, not from a joint -> motor table)
 torque_max: [40.0, 40.0, 27.0, 27.0, 7.0, 7.0, 7.0]
-# the gripper: the reBot's (its DM4310, its gains: the reBot soft profile's)
-gripper: rebot
-gripper_torque_max: 7.0
-gripper_kp: 1.0                       # the gripper's MIT gains: the reBot soft profile's (rebotarm_dm_soft.yaml)
-gripper_kd: 0.05
+# the gripper (robots/grippers.py): anvil, Anvil's Customizable Gripper (0-110 mm, DM-J4310-2EC); its motor's torque
+# limit and gains come from there
+gripper: anvil
 # the arm node's hard joint speed / acceleration caps: our policy, as the reBot's (OpenArm's motors allow 16.8 rad/s
 # on joints 1-2, 5.4 on 3-4, 20.9 on 5-7: joint_limits.yaml velocity, the motors' maxima, never raised past them)
 joint_vel: [2.0, 2.0, 2.0, 2.0, 6.0, 6.0, 6.0]

@@ -47,6 +47,7 @@ log = logging.getLogger("sim.world")
 GAP_PER_RAD = 0.016                  # m of jaw gap per rad of the gripper motor (arm/config.py: 2 x pitch radius)
 GRIPPER_OPEN_RAD = -3.1              # fully open (arm/config.py); 0 = closed
 FINGER_TRAVEL = 0.0285               # m, each finger (the arm URDF's finger_left limit)
+# (the reBot gripper's; an arm of another gripper type has its own: World.gripper(name), robots/grippers.py)
 ARM_JOINTS = [f"arm_joint{i}" for i in range(1, 7)]
 # the arms when the model info names none (a bundle without `arms`, a World built directly): the one reBot arm `arm`
 DEFAULT_ARMS = [{"name": "arm", "prefix": "arm_", "joints": ARM_JOINTS, "gripper": "arm_finger_left", "mirror": False}]
@@ -319,6 +320,19 @@ class World:
                 cache[name] = {**self.limits, **type_limits(load(spec["type"]))}
         return cache[name]
 
+    def gripper(self, name: str):
+        """One arm's gripper type (robots/grippers.py): the reBot's, or its arm type's."""
+        cache = self.__dict__.setdefault("_grippers", {})
+        if name not in cache:
+            from ...robots.grippers import get
+            spec = next(a for a in self.arm_specs if a["name"] == name)
+            if spec.get("type", "rebot") == "rebot":
+                cache[name] = get("rebot")
+            else:
+                from ...robots.arm_types import load
+                cache[name] = load(spec["type"]).gripper_type()
+        return cache[name]
+
     def arm_cfg(self, name: str) -> dict:
         """One arm's sim config: ``components.arm`` with ``components.arms.<name>`` merged over it (cached: the
         physics step reads it)."""
@@ -454,7 +468,8 @@ class World:
         from ..description.model import arm_box_geometry
         fc = (self.cfg.get("contact") or {}).get("fingers") or {}
         for arm, link in ((a, lk) for a in self.arm_specs for lk in ("finger_left_link", "finger_right_link")):
-            boxes = arm_box_geometry(arm.get("mirror", False))     # a mirrored arm's link frames are mirrored too
+            g = self.gripper(arm["name"])                           # its gripper type's jaw boxes
+            boxes = arm_box_geometry(arm.get("mirror", False), [list(b) for b in g.boxes], list(g.box_names))
             px = arm["prefix"]
             body = spec.body(f"{px}{link}")
             if body is None:
@@ -498,7 +513,7 @@ class World:
             j.frictionloss = float(dc["coulomb"][i])
             j.actfrclimited = mujoco.mjtLimited.mjLIMITED_FALSE
             self._motor(spec, jn, jn, float(L["joint_torque_max"][i]))
-        r, gc = GAP_PER_RAD / 2, dc["gripper"]
+        r, gc = self.gripper(arm["name"]).pitch_radius, dc["gripper"]
         j = joints[arm["gripper"]]
         j.armature, j.damping = float(gc["armature"]) / r ** 2, [float(gc["viscous"]) / r ** 2, 0.0, 0.0]
         j.frictionloss = float(gc["coulomb"]) / r
@@ -1147,12 +1162,13 @@ class World:
             a.q_ref = a.q_ref + np.clip(target - a.q_ref, -vmax, vmax)
         d.ctrl[ix.a] = a.q_ref
         d.qfrc_applied[ix.v] = d.qfrc_bias[ix.v]      # gravity / bias feedforward
+        gt = self.gripper(name)
         if a.enabled and a.g_enabled and a.gcmd is not None:
             g_q, _, g_kp, _, g_tau = a.gcmd
-            goal = g_q if g_kp > 0 else (0.0 if g_tau > 0 else GRIPPER_OPEN_RAD if g_tau < 0 else a.g_ref)
+            goal = g_q if g_kp > 0 else (0.0 if g_tau > 0 else gt.open_rad if g_tau < 0 else a.g_ref)
             gs = float(ac["gripper_speed"]) * dt
-            a.g_ref = min(0.0, max(GRIPPER_OPEN_RAD, a.g_ref + max(-gs, min(gs, goal - a.g_ref))))
-        d.ctrl[ix.finger_a] = min(FINGER_TRAVEL, max(0.0, -a.g_ref * GAP_PER_RAD / 2))
+            a.g_ref = min(0.0, max(gt.open_rad, a.g_ref + max(-gs, min(gs, goal - a.g_ref))))
+        d.ctrl[ix.finger_a] = min(gt.travel, max(0.0, -a.g_ref * gt.pitch_radius))
 
     def _arm_dynamic(self, name: Optional[str] = None) -> None:
         """fidelity dynamic: each motor applies its latest MIT frame (after ``command_delay``) as joint torque,
@@ -1183,7 +1199,7 @@ class World:
         m.actuator_biasprm[ix.a, 2] = -kd
         d.ctrl[ix.a] = np.where(kp != 0, kp * q, 0.0) + kd * qd + tau
         # the gripper motor on the left finger: q = -x / r, so tau = C - kp q - kd qd is the finger force -tau / r
-        r = GAP_PER_RAD / 2
+        r = self.gripper(name).pitch_radius
         if a.enabled and a.g_enabled and a.gcmd is not None and not self._settling:
             g_q, g_qd, g_kp, g_kd, g_tau = a.gcmd
             a.g_ref = g_q if g_kp != 0 else -float(d.qpos[ix.finger_q]) / r
@@ -1360,14 +1376,15 @@ class World:
         d = self.d
         tau = d.actuator_force[ix.a] + d.qfrc_applied[ix.v]
         f = float(d.qpos[ix.finger_q])
+        gpr = self.gripper(name).gap_per_rad
         status = [arm.fault or (1 if arm.enabled else 0)] * len(ix.joints) + [1 if arm.g_enabled else 0]
         if self.dynamic:     # the gripper motor's torque, MIT sign (closing > 0): the finger force is -tau / r
-            g_tau = -float(d.actuator_force[ix.finger_a]) * GAP_PER_RAD / 2
+            g_tau = -float(d.actuator_force[ix.finger_a]) * gpr / 2
         else:
-            g_tau = float(d.actuator_force[ix.finger_a]) * GAP_PER_RAD / 2
+            g_tau = float(d.actuator_force[ix.finger_a]) * gpr / 2
         return {"t": float(d.time), "q": d.qpos[ix.q].tolist(), "qd": d.qvel[ix.v].tolist(),
-                "tau": tau.tolist(), "status": status, "g_q": -2 * f / GAP_PER_RAD,
-                "g_qd": -2 * float(d.qvel[ix.finger_v]) / GAP_PER_RAD,
+                "tau": tau.tolist(), "status": status, "g_q": -2 * f / gpr,
+                "g_qd": -2 * float(d.qvel[ix.finger_v]) / gpr,
                 "g_tau": g_tau, "q_ref": arm.q_ref.tolist(),
                 "g_ref": arm.g_ref}
 

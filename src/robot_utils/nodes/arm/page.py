@@ -269,7 +269,7 @@ class ArmView {
     if (!frames){ g.font = "13px " + C.font; g.fillStyle = C.muted; g.fillText("waiting for the arm's joint readings", 12, 22); return; }
     const T = frames.map(fr => ({p: fr.pos, R: qToR(fr.quat)}));
     const NJ = T.length - 2;                              // joint1..jointN, end_link, tcp (N = 6 reBot, 7 OpenArm)
-    const E = T[NJ], tcp = T[NJ + 1], gap = fin(D_.gap) ? Math.max(0, Math.min(D_.gap, 0.057)) : 0;
+    const E = T[NJ], tcp = T[NJ + 1], gap = fin(D_.gap) ? Math.max(0, Math.min(D_.gap, 0.2)) : 0;
     const FR = {end: E}; for (let k = 0; k < NJ; k++) FR["link" + (k + 1)] = T[k];
     // shadow on the base plane: where the arm is over the floor
     const chain = [[0, 0, 0], ...T.slice(0, NJ).map(t => t.p), E.p];

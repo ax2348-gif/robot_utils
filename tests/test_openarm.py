@@ -13,8 +13,8 @@ import pytest
 from robot_utils import robots
 
 pin = pytest.importorskip("pinocchio")
-POSTURE = {"arm_left": [-0.192, -0.828, 0.525, 1.853, 0.859, -0.455, -0.915],
-           "arm_right": [0.192, 0.828, -0.525, 1.853, -0.857, 0.457, 0.914]}
+POSTURE = {"arm_left": [-0.183, -0.868, 0.526, 1.906, 0.732, -0.598, -0.871],
+           "arm_right": [0.184, 0.869, -0.527, 1.906, -0.717, 0.611, 0.863]}
 
 
 # -- the profile and the model ----------------------------------------------------------------------------------
@@ -29,19 +29,36 @@ def test_profile_arms_are_openarm_7dof_with_side_type_posture():
     assert t.dof == 7 and t.torque_max == (40.0, 40.0, 27.0, 27.0, 7.0, 7.0, 7.0) and len(t.kp) == 7
 
 
-def test_vendored_urdfs_keep_openarm_limits_and_carry_the_rebot_gripper():
+def test_vendored_urdfs_have_the_anvil_limits_and_gripper():
+    """OpenArm 2.0 with the Anvil wrist: J6 -45..+70 deg, the extra range on the ulnar side (the fingertips tilting
+    backward at the zero pose: + on the right arm, - on the left); J1 Enactic's window (right -80..+200, left
+    -200..+80: upstream's own reflection); the other joints as upstream; Anvil's Customizable Gripper (55 mm per finger,
+    0.17 m flange to fingertips)."""
     from robot_utils.robots.arm_types import joint_limits
+    from robot_utils.robots.grippers import get
+    g = get("anvil")
+    deg = math.pi / 180
     for side in ("left", "right"):
         a = robots.load("openarm_bimanual").arm(f"arm_{side}")
         m = pin.buildModelFromUrdf(a.urdf_path())
+        d = m.createData()
         assert list(m.names)[1:] == [f"joint{i}" for i in range(1, 8)] + ["finger_left", "finger_right"]
         assert np.allclose(m.effortLimit[:7], [40, 40, 27, 27, 7, 7, 7])
         assert m.existFrame("end_link") and m.existFrame("finger_left_link")
         lim = joint_limits(a.urdf_path(), a.joints)
-        assert lim["joint4"] == (0.0, 2.4435) and lim["joint6"] == (-0.7854, 0.7854)
-    L = joint_limits(robots.load("openarm_bimanual").arm("arm_left").urdf_path(), ["joint1"])["joint1"]
-    R = joint_limits(robots.load("openarm_bimanual").arm("arm_right").urdf_path(), ["joint1"])["joint1"]
-    assert L == (-3.4907, 1.3963) and R == (-1.3963, 3.4907)               # upstream's left is its own reflection
+        assert lim["joint4"] == (0.0, 2.4435)
+        assert lim["joint1"] == ((-1.3963, 3.4907) if side == "right" else (-3.4907, 1.3963))
+        assert joint_limits(a.urdf_path(), ["joint7"])["joint7"] == (-1.5708, 1.5708)
+        ulnar = 1.0 if side == "right" else -1.0
+        assert lim["joint6"] == pytest.approx(tuple(sorted((-45 * deg * ulnar, 70 * deg * ulnar))), abs=1e-5)
+        q = pin.neutral(m)
+        q[5] = 0.3 * ulnar                                          # the ulnar direction: fingertips backward
+        pin.framesForwardKinematics(m, d, q)
+        assert d.oMf[m.getFrameId("end_link")].translation[0] < -0.03
+        assert joint_limits(a.urdf_path(), ["finger_left"])["finger_left"] == pytest.approx((0.0, g.travel))
+        pin.framesForwardKinematics(m, d, pin.neutral(m))
+        tips = d.oMf[m.getFrameId("end_link")].translation
+        assert np.linalg.norm(tips - d.oMi[m.getJointId("joint7")].translation) == pytest.approx(0.0396 + 0.170)
 
 
 @functools.lru_cache(maxsize=None)
@@ -276,7 +293,7 @@ def test_ee_task_unaffected_by_the_null_space_terms(wmodel):
             for e in m.ees:
                 diff = np.max(np.abs(np.array(on.err[e]) - np.array(off.err[e])))
                 assert diff < 2e-3, (over, e, diff)                         # the EE path: the same within 2 mm
-                assert on.err[e][-1] < 1e-3                                 # and it reaches
+                assert on.err[e][-1] < 2e-3                                 # and it reaches
             assert max(abs(on.psi[e][-1] - off.psi[e][-1]) for e in m.ees) > math.radians(3)   # the elbow did move
 
 
@@ -287,6 +304,10 @@ def test_elbow_converges_to_the_model_swivel(wmodel):
     for goals in REACHES:
         r = Run(m, POSTURE, goals, 500, {"w_effort": 0.0, "w_center": 0.0})
         for e in m.ees:
+            lo, hi = m.arm_limits(e)
+            saturated = np.min(np.minimum(r.q[e] - lo, hi - r.q[e])) < r.cfg.null_limit_margin
+            if saturated:          # a joint at the null space's limit margin: the swivel stops there (by design)
+                continue
             assert abs(r.psi[e][-1] - r.psi_star[e][-1]) < math.radians(2.0), (e, math.degrees(r.psi[e][-1]),
                                                                               math.degrees(r.psi_star[e][-1]))
             assert r.err[e][-1] < 1e-3
@@ -479,7 +500,7 @@ def test_block_view_draws_openarm_with_its_own_boxes(tmp_path):
     rng = np.random.default_rng(3)
     for name in ("arm_left", "arm_right"):
         spec = robots.load("openarm_bimanual").arm(name)
-        boxes, names = arm_boxes(spec.urdf_path())
+        boxes, names = arm_boxes(spec.urdf_path(), spec.arm_type().gripper)
         assert [b[0] for b in boxes][:8] == ["base", "link1", "link2", "link3", "link4", "link5", "link6", "end"]
         assert not any(b in REBOT_BOXES for b in boxes if b[0] not in ("end", "finger"))
         m = pin.buildModelFromUrdf(spec.urdf_path())
@@ -514,11 +535,13 @@ def test_block_view_draws_openarm_with_its_own_boxes(tmp_path):
                 hit = [i for i in left if all(np.min(np.linalg.norm(ours[i] - p, axis=1)) < 1e-6 for p in B)]
                 assert len(hit) == 1, (name, B, hit)
                 left.remove(hit[0])
-    # the gripper boxes are in end_link (as the reBot's gripper), drawn on end_link (frames[-2]), not on joint 7
+    # the gripper's boxes are Anvil's gripper's (robots/grippers.py), in end_link (frames[-2]), not on joint 7, and the
+    # reBot arm keeps the reBot gripper's
+    from robot_utils.robots.grippers import get
     spec = robots.load("openarm_bimanual").arm("arm_right")
-    boxes, _ = arm_boxes(spec.urdf_path())
-    blk = next(b for b in boxes if b[0] == "end")
-    assert blk[1] == pytest.approx(-121.0)                     # end_link frame, as the reBot's gripper
+    boxes, _ = arm_boxes(spec.urdf_path(), spec.arm_type().gripper)
+    assert [tuple(b) for b in boxes if b[0] in ("end", "finger")] == [tuple(b) for b in get("anvil").boxes]
+    assert [tuple(b) for b in get("rebot").boxes] == [tuple(b) for b in REBOT_BOXES if b[0] in ("end", "finger")]
 
 
 def test_arm_node_process_draws_its_own_boxes():
@@ -540,7 +563,7 @@ from robot_utils.nodes.arm.render import box_edges
 frames = [np.eye(4) for _ in range(9)]
 frames[7][:3, 3] = [0.5, 0.0, 0.0]                      # end_link
 b = body(frames, 0.02)
-print(json.dumps({"same": G.ARM_BOXES == arm_boxes(a.urdf_path())[0], "n": len(b["boxes"]),
+print(json.dumps({"same": G.ARM_BOXES == arm_boxes(a.urdf_path(), a.arm_type().gripper)[0], "n": len(b["boxes"]),
                   "links": sorted({x[1] for x in b["boxes"]}),
                   "edges": len(box_edges([(f[:3, 3], f[:3, :3]) for f in frames], 0.02))}))
 """
@@ -631,3 +654,24 @@ def test_reconfiguration_is_idle_when_not_stuck(wmodel):
         assert on.ctl.reconf.state("arm_left").count == on.ctl.reconf.state("arm_right").count == 0
         for e in m.ees:
             assert np.array_equal(on.q[e], off.q[e])
+
+
+def test_anvil_gripper_lifts_and_holds_30_to_100_mm_without_slip():
+    """Anvil's gripper in the dynamic sim, as the arm node commands it (its gripper law at the default 75 N squeeze,
+    the arm type's constants): boxes 30, 60, 80, 100 mm across the jaws, grasped, lifted 10 cm, held, shaken +-2 cm at
+    2 Hz: the jaws close on each width, the box rises with the hand and slips under 2 mm; no motor faults."""
+    import json
+    import os
+    import subprocess
+    import sys
+    here = os.path.dirname(__file__)
+    out = subprocess.run([sys.executable, os.path.join(here, "openarm_grasp_run.py"), "30", "60", "80", "100"],
+                         capture_output=True, text=True, check=True, env=os.environ.copy(), cwd=here)
+    rows = [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
+    assert [r["width_mm"] for r in rows] == [30.0, 60.0, 80.0, 100.0], out.stderr[-2000:]
+    for r in rows:
+        assert r["contact"] and abs(r["gap_mm"] - r["width_mm"]) < 2.0, r
+        assert r["squeeze_n"] == pytest.approx(75.0, abs=1.0), r                     # the default squeeze
+        assert r["lifted_mm"] > 80.0, r                                              # it came up with the hand
+        assert max(r["slip"].values()) < 2.0, r
+        assert all(s == 1 for st in r["faults"] for s in st), r

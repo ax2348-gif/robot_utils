@@ -51,7 +51,14 @@ def _this_arm() -> tuple[list, list]:
     if ARM_TYPE is None or not ARM_TYPE.get("urdf"):
         return REBOT_BOXES, REBOT_BOX_NAMES
     from ...robots.arm_types import arm_boxes
-    return arm_boxes(ARM_TYPE["urdf"])
+    return arm_boxes(ARM_TYPE["urdf"], ARM_TYPE.get("gripper", "rebot"))
+
+
+def _this_gripper():
+    from .config import ARM_TYPE
+    from ...robots.grippers import of_public
+    return of_public(None if ARM_TYPE is None else ARM_TYPE.get("gripper_spec"))
 
 
 ARM_BOXES, ARM_BOX_NAMES = _this_arm()
+GRIPPER = _this_gripper()        # this process's arm's gripper (robots/grippers.py): the reBot's by default

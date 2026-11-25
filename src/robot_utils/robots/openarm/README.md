@@ -1,8 +1,9 @@
-# OpenArm v2.0 arms (vendored, with the reBot gripper)
+# OpenArm v2.0 arms (vendored): Anvil wrist and gripper, Enactic J1 window
 
 The arms of the `openarm_bimanual` robot profile (`../openarm_bimanual.yaml`): Enactic's OpenArm v2.0, a 7-DOF arm,
-left and right, each carrying the reBot parallel gripper on its wrist flange instead of OpenArm's pinch gripper. Sim
-only (the arm node has no OpenArm hardware driver).
+left and right, with the Anvil OpenArm 2.0's wrist range (J6 -45..+70 deg) and Anvil's Customizable Gripper on the
+wrist flange instead of OpenArm's pinch gripper; J1 keeps Enactic's window. Sim only (the arm node has no OpenArm
+hardware driver).
 
 ## Source and licence
 
@@ -35,17 +36,31 @@ No xacro here (not installed, and not needed): upstream ships an expanded URDF,
   limits: e.g. joint1 left (-3.4907, 1.3963), right (-1.3963, 3.4907)); nothing is mirrored here.
 - Kept as upstream: links `base_link`, `link1`..`link6` with their inertials (masses, COMs, inertias), joints
   `joint1`..`joint7` with origins, axes and limits (lower / upper / effort / velocity: upstream's
-  `config/joint/joint_limits.yaml`; efforts 40, 40, 27, 27, 7, 7, 7 N m).
+  `config/joint/joint_limits.yaml`, the Standard OpenArm 2.0; efforts 40, 40, 27, 27, 7, 7, 7 N m), except:
+- **joint6, the Anvil wrist**: -45..+70 deg (docs.anvil.bot, the "Anvil OpenARM 2.0" column, given by the owner;
+  standard +-45 deg). The extra 25 deg is on the ulnar side, the larger human direction (~30-35 deg ulnar vs ~20 deg
+  radial). Which sign that is, is an INFERENCE: at the zero pose the hand hangs with its jaws closing sideways (a palm
+  facing the body, the thumb forward), so ulnar deviation tilts the fingertips backward; +joint6 does that on the right
+  arm, -joint6 on the left (FK at q = 0), so right -45..+70, left -70..+45. Upstream's mesh and geometry are kept:
+  Anvil's wrist bracket is a mechanical change without public CAD here.
+- **joint1 keeps Enactic's window** (right -80..+200 deg, left -200..+80; Anvil's is +-135 deg): the window's position
+  is a mounting choice, not a joint property (280 vs 270 deg of span, centred 60 deg apart; re-clocking the J1 housing
+  or another mounting plate shifts it), and Enactic's keeps the overhead forward reach, which matters more for human
+  teleop than Anvil's 55 deg more backward (the owner's choice, 2026-11-25).
 - `link7`: joint 7's child, a massless flange (1 g, a tiny inertia: simulators need one). Upstream's pinch gripper is
   removed.
-- **The reBot parallel gripper** in its place: `end_link` (the reBot's frame: at the fingertips, midway between the
-  jaws, x out of the fingertips; mass / inertia from the reBot URDF), `finger_left` (prismatic along `end_link` y,
-  0..28.5 mm) and `finger_right` (its mimic, -1): as in the reBot URDF, so the arm node's gripper law, the jaw boxes
-  and the sim's gripper model apply unchanged. `end_link` hangs 0.1999 m below the joint-7 axis (upstream's pinch
-  gripper's top face 39.6 mm below it + the reBot gripper's 160.3 mm to the fingertips), x along the flange's -z. The
-  finger masses (30 g each) are ESTIMATES.
+- **Anvil's Customizable Gripper** in its place (`../grippers.py` `anvil`): `end_link` (the reBot convention: at the
+  fingertips, midway between the jaws, x out of the fingertips), `finger_left` (prismatic along `end_link` y,
+  0..55 mm) and `finger_right` (its mimic, -1), so the arm node's gripper law, the jaw boxes and the sim's gripper model
+  apply. Stated by Anvil (docs.anvil.bot/products/customizable-gripper, .../controlling-the-customizable-gripper):
+  0-110 mm, linear direct drive, a DM-J4310-2EC motor from 0 rad (closed) to -2.858 rad (open), 150 N rated / 350 N max
+  gripping force, 0.72 kg (0.658 kg without the camera mount), reach 480 mm without / 650 mm with it. Derived: 38.5 mm
+  of gap per motor rad; Anvil's force is both fingers' sum (tau / r at 3 / 7 N m is 156 / 364 N), so the arm node's
+  squeeze (each jaw) is 75 N by default, 175 N at most (an inference). `end_link` hangs 39.6 mm (upstream's flange: the
+  wrist motor's housing) + 170 mm (650 - 480) below the joint-7 axis. Its boxes, masses and inertias are ESTIMATES
+  derived from these numbers (Anvil's STEP files were not fetched).
 - Meshes: the collision STLs serve as the visual meshes too (upstream's visual meshes are COLLADA, which MuJoCo
-  cannot load). The gripper is drawn with the reBot's boxes.
+  cannot load). The gripper is drawn with its type's boxes.
 
 ## The arm type (`arm_type.yaml`)
 

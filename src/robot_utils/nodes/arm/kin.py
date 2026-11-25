@@ -25,7 +25,13 @@ from reBotArm_control_py.kinematics.inverse_kinematics import IKParams, solve_ik
 
 from .config import N
 
-DEFAULT_TCP_OFFSET = (-0.15, 0.0, 0.0)   # m in end_link: the Quest teleop's TCP
+DEFAULT_TCP_OFFSET = (-0.15, 0.0, 0.0)   # m in end_link: the Quest teleop's TCP (another gripper type: its own)
+try:
+    from .config import ARM_TYPE as _AT
+    if _AT is not None and _AT.get("gripper_spec"):
+        DEFAULT_TCP_OFFSET = tuple(float(v) for v in _AT["gripper_spec"]["tcp"])
+except ImportError:  # noqa: S110 - config always imports; kept defensive
+    pass
 PINV_DAMPING = 0.01                       # damped pseudo-inverse for the twist feedforward
 IK_POS_TOL = 0.002                        # m: an IK solve is accepted within this position error
 IK_ROT_TOL = math.radians(10.0)           # rad: and this orientation error (see ArmKinematics.__init__)

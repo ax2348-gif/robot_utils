@@ -146,9 +146,26 @@ them.
 
 ## How the OpenArm torso slots in (built, sim only: `openarm_bimanual`)
 
-Branch `feat/openarm-7dof`. The robot profile `robots/openarm_bimanual.yaml`: the swerve base, a procedural torso
-(column + shoulder block) and two **OpenArm v2.0** 7-DOF arms, each with the **reBot parallel gripper** on its wrist
-flange instead of OpenArm's pinch gripper.
+Branch `feat/openarm-7dof`. The robot profile `robots/openarm_bimanual.yaml` ("OpenArm 2.0, Anvil wrist (J6
+-45..+70°) and gripper, Enactic J1 window"): the swerve base, a procedural torso (column + shoulder block) and two
+**OpenArm v2.0** 7-DOF arms with the Anvil OpenArm 2.0's wrist range and **Anvil's Customizable Gripper** on the
+wrist flange instead of OpenArm's pinch gripper.
+
+- **Limits**: Enactic's standard 2.0 (upstream's URDF) but for J6, the Anvil OpenArm 2.0's −45..+70° (docs.anvil.bot,
+  the "Anvil OpenARM 2.0" column), the extra 25° on the ulnar side (right −45..+70, left −70..+45: an inference from
+  the zero pose, robots/openarm/README.md). J1 keeps Enactic's window (right −80..+200°, left −200..+80°), not Anvil's
+  ±135°: the window's position is a mounting choice, not a joint property (280° vs 270° of span, centred 60° apart;
+  re-clocking the J1 housing or another mounting plate shifts it), and Enactic's keeps the overhead forward reach,
+  which matters more for human teleop than Anvil's 55° more backward. Upstream's geometry is kept (Anvil's wrist
+  bracket: no CAD here).
+- **Gripper** (`robots/grippers.py` `anvil`, a gripper type through every layer: the URDF, the arm node's gripper
+  law and limits (gap, squeeze, gains from the type), the sim's fingers, jaw contact boxes and force cap, the block /
+  page / description / headset views, the WBC TCP): Anvil's stated 0-110 mm, linear direct drive, DM-J4310-2EC,
+  0 to −2.858 rad, 150 N rated / 350 N max (both fingers: the arm node's squeeze is 75 N default, 175 N max), 0.658 kg,
+  ~170 mm flange to fingertips (Anvil's reach 650 − 480 mm). Boxes and inertias derived from those numbers (no CAD
+  fetched): ESTIMATES. TCP 35 mm behind the fingertips (mid-finger). Grasp-hold in the dynamic sim: 30, 60, 80 and
+  100 mm boxes lifted 10 cm, shaken ±2 cm at 2 Hz, slip under 0.5 mm (tests/test_openarm.py). The reBot keeps its
+  gripper (`grippers.get("rebot")`, the same constants).
 
 - **URDFs**: vendored from enactic/openarm_description (commit `c710e19`, Apache-2.0) in `robots/openarm/` with a
   README (source, licence, what was changed) and the generator `build_urdf.py` (upstream's xacro-expanded example
@@ -159,7 +176,8 @@ flange instead of OpenArm's pinch gripper.
   forearm (to joint6's origin, the wrist centre) 0.216 m (the URDF). Winter's anthropometric segment lengths (D. A.
   Winter, *Biomechanics and Motor Control of Human Movement*, 4th ed. 2009, after Drillis & Contini 1966): upper arm
   0.186 H, forearm 0.146 H, shoulder height 0.818 H. Shoulder to wrist 0.436 m = 0.332 H gives **H = 1.313 m** and
-  **shoulder height 1.074 m** (each arm's `base_link`: the shoulder centre lies in its plane), x 0.12, y ±0.03
+  **shoulder height 1.074 m** (the owner checked it independently; Enactic's "160-165 cm" claim is not tied to a
+  dimension; Enactic's own v2 example URDF mounts the arm base_links 0.697 m above `openarm_body_link0`, ±0.03 m) (each arm's `base_link`: the shoulder centre lies in its plane), x 0.12, y ±0.03
   (OpenArm's body places its arms 0.03 m off its centre line). The torso (column + shoulder block, procedural) spans
   the base's top (0.222 m) to 1.164 m; the head camera at the human's eye height 0.936 H = 1.229 m, pitched 40° down.
   The work surface (table top, rings) follows the robot: the sim config's new `scene.work_top` (the reBot's mount +
@@ -173,13 +191,13 @@ flange instead of OpenArm's pinch gripper.
   shoulder (7 cm over the surface), the tool 50° down, the elbows out.
 - **Block views** (the description page's 3D / top / side / front wireframes, the arm page's view, the description
   node's `variant=boxes` model, the agent render): an arm type's own boxes (`arm_types.arm_boxes`: each link's
-  collision-mesh bounds, then the reBot gripper's boxes on end_link), served by its arm node's `GET links` (`boxes`)
+  collision-mesh bounds, then its gripper type's boxes on end_link), served by its arm node's `GET links` (`boxes`)
   and used per arm; any joint count (end_link = the second-to-last frame); the torso drawn under the arms (GET
   description's `robot.bodies`). Before, OpenArm was drawn with the reBot's arm boxes on its frames, the gripper on
   joint 7, and the arms floated over the base.
 - **Arm type seam** (`robots/arm_types.py`, `robots/openarm/arm_type.yaml`): DOF, MIT gains (OpenArm's), torque
   limits (the Damiao motors: DM8009 joints 1-2, DM4340 3-4, DM4310 5-7), the arm node's speed / acceleration caps,
-  jam bands, the gripper (the reBot's), the WBC's human-like geometry. `rebot` keeps every existing path. The arm
+  jam bands, the gripper type (Anvil's), the WBC's human-like geometry. `rebot` keeps every existing path. The arm
   node puts the type in its environment before importing `arm/config.py` (`N`, gains, limits), so its spawned
   control process agrees; the sim and the WBC load it per arm. The joint channel's packets carry n joints (the size
   gives n; the reBot's 88 / 136-byte packets unchanged).

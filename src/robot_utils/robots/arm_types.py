@@ -46,9 +46,15 @@ class ArmType:
     geometry: Optional[dict] = None
     jam_bands: tuple = ()       # the arm node's jam detection bands (N m per joint)
     view_centre: tuple = (0.12, 0.0, 0.2)   # m, arm frame: where the arm page's view centres (its workspace)
+    gripper: str = "rebot"      # robots/grippers.py
+    gripper_spec: Optional[dict] = None     # its GripperType.public() (the arm node reads it from the environment)
 
     def public(self) -> dict:
         return asdict(self)
+
+    def gripper_type(self):
+        from .grippers import get
+        return get(self.gripper)
 
 
 @lru_cache(maxsize=None)
@@ -63,15 +69,16 @@ def load(name: str, urdf: Optional[str] = None) -> Optional[ArmType]:
     if name in (None, REBOT):
         return None
     r = _raw(name)
-    # the gripper's gains from the YAML (never by importing arm/config.py here: the arm node loads its type before
-    # that import, which fixes N for the process and its spawned control process)
-    g_kp, g_kd = float(r.get("gripper_kp", 1.0)), float(r.get("gripper_kd", 0.05))
+    # the gripper type (robots/grippers.py): its motor's torque limit and MIT gains (never by importing arm/config.py
+    # here: the arm node loads its type before that import, which fixes N for the process and its control process)
+    from .grippers import get as gripper
+    g = gripper(r.get("gripper"))
     t = tuple
     return ArmType(name=r["name"], dof=int(r["dof"]), kp=t(r["kp"]), kd=t(r["kd"]), tau_scale=t(r["tau_scale"]),
-                   torque_max=t(r["torque_max"]), gripper_torque_max=float(r["gripper_torque_max"]),
-                   joint_vel=t(r["joint_vel"]), joint_acc=t(r["joint_acc"]), g_kp=g_kp, g_kd=g_kd, urdf=urdf,
+                   torque_max=t(r["torque_max"]), gripper_torque_max=g.motor_torque_max,
+                   joint_vel=t(r["joint_vel"]), joint_acc=t(r["joint_acc"]), g_kp=g.g_kp, g_kd=g.g_kd, urdf=urdf,
                    geometry=r.get("geometry"), jam_bands=t(r["jam_bands"]),
-                   view_centre=t(r.get("view_centre", (0.12, 0.0, 0.2))))
+                   view_centre=t(r.get("view_centre", (0.12, 0.0, 0.2))), gripper=g.name, gripper_spec=g.public())
 
 
 def current() -> Optional[dict]:
@@ -92,12 +99,12 @@ def joint_limits(urdf: str, joints) -> dict:
 
 
 @lru_cache(maxsize=None)
-def arm_boxes(urdf: str) -> tuple[list, list]:
+def arm_boxes(urdf: str, gripper: Optional[str] = "rebot") -> tuple[list, list]:
     """(boxes, names) of an arm type's arm drawn as boxes, in arm/geometry.py's ARM_BOXES format ``[frame, cx, cy,
     cz, sx, sy, sz]`` (mm, axis-aligned in the frame): ``base`` and ``link1``..``linkN`` each the bounding box of
     that link's collision meshes in its frame (the URDF's collision origins applied; a link without geometry, the
-    OpenArm's link7 flange, has none), then the reBot gripper's own ``end`` and ``finger`` boxes (the gripper these
-    arms carry). The frames are the arm node's GET links frames: link i's is joint i's (a URDF joint's frame is its
+    OpenArm's link7 flange, has none), then the gripper's ``end`` and ``finger`` boxes (robots/grippers.py: the
+    gripper the arm carries). The frames are the arm node's GET links frames: link i's is joint i's (a URDF joint's frame is its
     child link's), ``end`` = end_link."""
     import math
     import xml.etree.ElementTree as ET
@@ -105,7 +112,7 @@ def arm_boxes(urdf: str) -> tuple[list, list]:
 
     import numpy as np
 
-    from ..nodes.arm.geometry import REBOT_BOX_NAMES, REBOT_BOXES
+    from .grippers import get as gripper_type
     from ..nodes.description.model import _mesh_points
     root = ET.parse(urdf).getroot()
     boxes, names = [], []
@@ -135,8 +142,8 @@ def arm_boxes(urdf: str) -> tuple[list, list]:
         lo, hi = P.min(axis=0), P.max(axis=0)
         boxes.append([frame, *[round(float(v), 1) for v in (lo + hi) / 2], *[round(float(v), 1) for v in hi - lo]])
         names.append("mount" if frame == "base" else frame)
-    for b, n in zip(REBOT_BOXES, REBOT_BOX_NAMES):
-        if b[0] in ("end", "finger"):
-            boxes.append(list(b))
-            names.append(n)
+    g = gripper_type(gripper)
+    for b, n in zip(g.boxes, g.box_names):
+        boxes.append(list(b))
+        names.append(n)
     return boxes, names

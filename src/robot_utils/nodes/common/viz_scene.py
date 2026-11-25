@@ -98,7 +98,7 @@ function armSegments(T, frames, gap, mirror, boxes){
   const L = frames.map(f => ({p: f.pos, R: qToR(f.quat)})), E = L[L.length - 2];
   const FR = {end: E}; for (let k = 0; k < L.length - 2; k++) FR["link" + (k + 1)] = L[k];
   for (const b of BX) if (FR[b[0]]) box(FR[b[0]], b, my);
-  const g = fin(gap) ? Math.max(0, Math.min(gap, 0.057)) : 0;     // each jaw moves gap/2 along end_link y
+  const g = fin(gap) ? Math.max(0, Math.min(gap, 0.2)) : 0;       // each jaw moves gap/2 along end_link y
   for (const sgn of [1, -1]){ const d = [0, sgn * g / 2, 0];
     const F = {p: [0, 1, 2].map(r => E.p[r] + E.R[r][1] * d[1]), R: E.R};
     for (const b of BX) if (b[0] === "finger") box(F, b, sgn * my); }

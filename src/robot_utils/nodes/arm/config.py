@@ -44,13 +44,17 @@ DEFAULT_PROFILE = "soft"
 
 # Gripper: module 1, 16 teeth pinion (pitch radius 8 mm) driving both racks.
 PITCH_RADIUS = 0.008                 # m
-GAP_PER_RAD = 2 * PITCH_RADIUS       # m of jaw gap per rad
 GRIPPER_OPEN_RAD = -3.1              # fully open (calibrated on the robot; 0 = closed)
-GAP_MAX = -GRIPPER_OPEN_RAD * GAP_PER_RAD   # 49.6 mm
-FF_OPEN_MARGIN = 0.005               # m: the force-limit feedforward is off this close to fully open
-                                     # (the position command is pulled back instead)
 DEFAULT_MAX_FORCE = 50.0             # N squeeze
 HARD_MAX_FORCE = 120.0               # N
+if ARM_TYPE is not None and ARM_TYPE.get("gripper_spec"):     # another arm type's gripper (robots/grippers.py)
+    _g = ARM_TYPE["gripper_spec"]
+    PITCH_RADIUS, GRIPPER_OPEN_RAD = float(_g["pitch_radius"]), float(_g["open_rad"])
+    DEFAULT_MAX_FORCE, HARD_MAX_FORCE = float(_g["default_max_force"]), float(_g["hard_max_force"])
+GAP_PER_RAD = 2 * PITCH_RADIUS       # m of jaw gap per rad
+GAP_MAX = -GRIPPER_OPEN_RAD * GAP_PER_RAD   # 49.6 mm (the reBot's)
+FF_OPEN_MARGIN = 0.005               # m: the force-limit feedforward is off this close to fully open
+                                     # (the position command is pulled back instead)
 
 # Damiao motor torque at the output shaft (N m): the peak (datasheet) and TMAX, the MIT frame's torque mapping range
 # (motorbridge's model table, motor_vendors/damiao/src/motor.rs: what a frame's tau_ff and the feedback can encode).

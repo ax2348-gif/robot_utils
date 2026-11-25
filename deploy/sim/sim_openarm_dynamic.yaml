@@ -4,7 +4,7 @@
 #   ROBOT_SIM_CONFIG=deploy/sim/sim_openarm_dynamic.yaml python -m robot_utils.nodes.sim.stack --robot openarm_bimanual
 # Each arm: its Damiao motors (the MIT law as joint torque, clamped at the arm type's torque limits: DM8009 40 N m on
 # joints 1-2, DM4340 27 N m on 3-4, DM4310 7 N m on 5-7; robots/openarm/arm_type.yaml), its own gravity fit (to its
-# arm node's model: OpenArm's URDF with the reBot gripper) and its own watchdog. The tabletop is the default scene.
+# arm node's model: OpenArm's URDF with Anvil's gripper) and its own watchdog. The tabletop is the default scene.
 #
 # Human scale (the profile): shoulders at 1.074 m, the work surface (table top, rings) at 0.70 m (the profile's
 # sim.scene.work_top). Reach there (fingertips 0-5 cm above the surface, tool within 45 deg of down; sampled with the

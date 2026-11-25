@@ -599,8 +599,8 @@ class ModelBuilder:
         arm_type = self._arm_type(name)
         if variant == "boxes" and arm_type not in (None, "rebot"):
             # another arm type (robots/arm_types.py): its own boxes (its links' collision meshes + the reBot gripper)
-            from ...robots.arm_types import arm_boxes
-            boxes = arm_box_geometry(mirror, *arm_boxes(str(path)))
+            from ...robots.arm_types import arm_boxes, load as load_type
+            boxes = arm_box_geometry(mirror, *arm_boxes(str(path), load_type(arm_type).gripper))
         elif variant == "boxes" and (set(ARM_BOX_LINKS.values()) | set(ARM_FINGER_LINKS)) <= {
                 lk.get("name") for lk in tree.findall("link")}:
             boxes = arm_box_geometry(mirror)    # the reBot arm; any other URDF: simple's capsules
