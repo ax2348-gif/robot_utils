@@ -222,7 +222,13 @@ class DescriptionNode:
         robot = {"frame_size": FRAME, "frame_z": [FRAME_BOTTOM_Z, FRAME_TOP_Z], "top_rail_z": [TOP_RAIL_BOTTOM_Z, TOP_Z],
                  "top_z": TOP_Z,
                  "modules": [{"name": m.name, "x": m.x, "y": m.y} for m in MODULES]}
-        return {"frames": frames, "frames_in_base": in_base, "robot": robot, "profile": self.profile.name, "cameras": cams,
+        from ...robots import ProfileError, arms_of
+        try:
+            arms = [{"name": a.name, "frame": a.frame, "mirror": a.mirror} for a in arms_of(d)]
+        except ProfileError:
+            arms = []
+        return {"frames": frames, "frames_in_base": in_base, "robot": robot, "profile": self.profile.name, "arms": arms,
+                "cameras": cams,
                 "conventions": {"base": "floor level, centre of the wheels; x forward, y left, z up",
                                 "optical": "x right, y down, z out of the lens",
                                 "transform": "p_parent = R p_child + t; rpy = fixed-axis X, Y, Z (URDF), rad"}}

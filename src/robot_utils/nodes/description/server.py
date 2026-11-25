@@ -211,6 +211,8 @@ class DescriptionOut(BaseModel):
                     "out.")
     robot: RobotGeometry
     profile: Optional[str] = Field(None, description="The robot profile the description node runs (--robot).")
+    arms: list[dict] = Field(default_factory=list, description="The robot's arms: {name (its arm node instance), frame "
+                                                              "(its description frame), mirror}.")
     cameras: dict[str, CameraOut] = Field(description="Each camera of the description by name.")
     conventions: Conventions
 

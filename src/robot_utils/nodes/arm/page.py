@@ -261,7 +261,8 @@ class ArmView {
       g.stroke(); };
     const I3 = {p: [0, 0, 0], R: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]};
     const ink = fresh ? C.ink : C.muted;
-    for (const b of ARM_BOXES) if (b[0] === "base") box(I3, b, ink, 1.25, 1);
+    const my = D_.mirror ? -1 : 1;                       // a mirrored arm (robots/mirror.py): its boxes mirrored in y
+    for (const b of ARM_BOXES) if (b[0] === "base") box(I3, b, ink, 1.25, my);
     if (!frames){ g.font = "13px " + C.font; g.fillStyle = C.muted; g.fillText("waiting for the arm's joint readings", 12, 22); return; }
     const T = frames.map(fr => ({p: fr.pos, R: qToR(fr.quat)}));
     const E = T[6], tcp = T[7], gap = fin(D_.gap) ? Math.max(0, Math.min(D_.gap, 0.057)) : 0;
@@ -270,10 +271,10 @@ class ArmView {
     const chain = [[0, 0, 0], T[0].p, T[1].p, T[2].p, T[3].p, T[4].p, T[5].p, E.p];
     path(chain.map(q => [q[0], q[1], 0]), C.rule, 1.5, [4, 4]);
     // links and the gripper's motor block and rail
-    for (const b of ARM_BOXES) if (FR[b[0]]) box(FR[b[0]], b, ink, 1.25, 1);
+    for (const b of ARM_BOXES) if (FR[b[0]]) box(FR[b[0]], b, ink, 1.25, my);
     // the jaws at the measured gap: each moves gap/2 along end_link y (the right one mirrored)
     for (const sgn of [1, -1]){ const Tj = {p: tp(E, [0, sgn * gap / 2, 0]), R: E.R};
-      for (const b of ARM_BOXES) if (b[0] === "finger") box(Tj, b, ink, 1.5, sgn); }
+      for (const b of ARM_BOXES) if (b[0] === "finger") box(Tj, b, ink, 1.5, sgn * my); }
     // joint axes and joints
     for (let k = 0; k < 6; k++){ const z = col(T[k].R, 2); seg(add(T[k].p, z, -0.05), add(T[k].p, z, 0.05), C.muted, 1.25, [3, 3]); }
     g.setLineDash([]);
@@ -629,7 +630,7 @@ async function poll(){
   const t0 = performance.now();
   if (!document.hidden){
     pollN++;
-    const jobs = [RU.api("links").then(x => view.update({links: x.frames, linksAt: performance.now()}))];
+    const jobs = [RU.api("links").then(x => view.update({links: x.frames, linksAt: performance.now(), mirror: !!x.mirror}))];
     if (pollN % 2 === 0) jobs.push(RU.api("kinematics").then(k => view.update({kin: k, kinAt: performance.now()})));
     else if (pollN % 4 === 1 && st && st.servo) jobs.push(RU.api("kinematics?which=command").then(k => { kinCmd = k; }, () => { kinCmd = null; }));
     try { await Promise.all(jobs); $("#viewnote").textContent = ""; } catch(e){ $("#viewnote").textContent = "drawing: " + e.message; }

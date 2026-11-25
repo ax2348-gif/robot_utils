@@ -80,6 +80,7 @@ def main() -> None:
     else:
         from .node import ArmNode
         node = ArmNode(factory, **kw)
+    node.mirror = arm.mirror                       # GET /links says so (the pages mirror the arm's boxes)
     app = create_app(node, sim=bool(args.sim))
     kind = {None: "hardware", "toy": "sim"}.get(args.sim, f"sim {args.sim}")
     serve(app, args, banner=f"arm node {args.name!r} (robot {robot.name}, arm {arm.name}{' (mirrored)' if arm.mirror else ''}; "

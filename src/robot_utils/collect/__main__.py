@@ -8,7 +8,7 @@ import sys
 
 from .cut import cut_session
 from .session import Session
-from .streams import DEFAULT_STREAMS, OPLOG_SPEC
+from .streams import OPLOG_SPEC, default_streams
 
 
 def _size(s: str) -> int:
@@ -27,7 +27,11 @@ def main(argv=None) -> int:
     r.add_argument("--robot", required=True, help="the robot's frontend, e.g. http://botcore")
     r.add_argument("--out", required=True, help="parent directory; the session is <out>/<YYYYMMDD-HHMMSS>")
     r.add_argument("--task", required=True, help="task text of the next episodes (POST quest_teleop/task)")
-    r.add_argument("--streams", default=",".join(DEFAULT_STREAMS), help="comma-separated stream specs")
+    r.add_argument("--robot-profile", default=None,
+                   help="robot profile (robots/; default $ROBOT_UTILS_ROBOT, else rebot): the default streams record each "
+                        "of its arms (<arm>/stream)")
+    r.add_argument("--streams", default=None, help="comma-separated stream specs (default: " +
+                   ",".join(default_streams("rebot")) + ", with each arm of the robot profile for arm/stream)")
     r.add_argument("--teleop", default="quest_teleop",
                    help="the quest_teleop node instance (its /task, /start, /stop, /eventlog; the default streams' "
                         "operator stream becomes <teleop>/oplog/stream)")
@@ -54,7 +58,7 @@ def main(argv=None) -> int:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     if a.cmd == "run":
-        streams = [x for x in a.streams.split(",") if x.strip()]
+        streams = [x for x in (a.streams or ",".join(default_streams(a.robot_profile))).split(",") if x.strip()]
         if a.teleop != "quest_teleop":
             streams = [f"{a.teleop}/oplog/stream" if x.strip() == OPLOG_SPEC else x for x in streams]
         s = Session(a.robot, a.out, a.task, streams, teleop=a.teleop, batch_ms=a.batch_ms,

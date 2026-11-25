@@ -35,6 +35,17 @@ DEFAULT_STREAMS = ("camera/color", "wrist_camera/color", "arm/stream", "swerve/s
 OPLOG_SPEC = "quest_teleop/oplog/stream"
 
 
+def default_streams(profile=None) -> tuple:
+    """DEFAULT_STREAMS for a robot profile (robots/; None: $ROBOT_UTILS_ROBOT, else rebot): ``arm/stream`` becomes
+    each arm's stream (a bimanual robot: ``arm_left/stream``, ``arm_right/stream``); the default robot's unchanged."""
+    from ..robots import load
+    arms = [a.name for a in load(profile).arms]
+    out = []
+    for s in DEFAULT_STREAMS:
+        out += [f"{a}/stream" for a in arms] if s == "arm/stream" else [s]
+    return tuple(out)
+
+
 @dataclass
 class StreamSpec:
     spec: str

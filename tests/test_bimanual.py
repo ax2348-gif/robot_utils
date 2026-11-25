@@ -314,18 +314,22 @@ def test_stack_registry_for_the_bimanual_robot(tmp_path):
     from robot_utils.frontend.config import load_config
     from robot_utils.nodes.sim.stack import DEFAULT_NODES, registry_path, robot_registry, start_list
     prof = robots.load("rebot_bimanual")
-    path, arms = robot_registry(registry_path(), prof, tmp_path)
+    path, arms = robot_registry(registry_path(), prof, tmp_path, port=8095, wbc_udp_port=9495, quest="127.0.0.1:9396")
     assert arms == ["arm_left", "arm_right"]
     nodes = {n.name: n for n in load_config(path)}            # a valid registry for the landing page
-    assert "arm" not in nodes and {"arm_left", "arm_right"} <= set(nodes)
-    assert not {"wbc", "quest_teleop", "agent_interface"} & set(nodes)
+    assert "arm" not in nodes and {"arm_left", "arm_right", "wbc", "quest_teleop", "agent_interface"} <= set(nodes)
     assert list(nodes["arm_left"].start.args) == ["--sim", "world", "--robot", "rebot_bimanual"]
-    assert nodes["description"].start.args[-2:] == ("--robot", "rebot_bimanual")
-    assert nodes["sim"].start.args[-2:] == ("--robot", "rebot_bimanual")
+    for k in ("description", "sim", "agent_interface"):
+        assert nodes[k].start.args[-2:] == ("--robot", "rebot_bimanual"), k
+    w = list(nodes["wbc"].start.args)
+    assert w[w.index("--udp-port") + 1] == "9495" and "--robot" in w
+    q = list(nodes["quest_teleop"].start.args)
+    assert q[q.index("--ar") + 1] == ":8095" and q[q.index("--quest") + 1] == "127.0.0.1"
+    assert q[q.index("--quest-port") + 1] == "9396"
     assert yaml.safe_load(open(registry_path()))["nodes"][2]["name"] == "arm"     # the packaged one untouched
-    assert start_list(DEFAULT_NODES, arms, {"wbc"}).split(",") == \
+    assert start_list(DEFAULT_NODES, arms, set()).split(",") == \
         ["description", "sim", "arm_left", "arm_right", "swerve", "camera", "wrist_camera", "power", "estimator",
-         "pose_servo"]
+         "pose_servo", "wbc"]
 
 
 def test_arm_node_cli_refuses_hardware_for_a_sim_only_robot(monkeypatch, capsys):
@@ -486,6 +490,55 @@ def test_wbc_node_drives_two_arms(wbc2):
     r.step(80)
     assert node.fault is not None and "arm_right" in node.fault, node.fault
     node.disable("test")
+
+
+def test_collect_default_streams_follow_the_robot():
+    from robot_utils.collect.streams import DEFAULT_STREAMS, default_streams
+    assert default_streams("rebot") == DEFAULT_STREAMS                         # the single-arm robot unchanged
+    s = default_streams("rebot_bimanual")
+    assert "arm/stream" not in s and s[2:4] == ("arm_left/stream", "arm_right/stream")
+
+
+def test_agent_interface_per_arm_routes_and_leases(tmp_path):
+    """/arm/* is the first arm; /arms/{name}/* each arm, with its own lease held by the node."""
+    import httpx
+    from helpers import serve, stop
+
+    from robot_utils.nodes.agent_interface.node import AgentNav
+    from robot_utils.nodes.agent_interface.server import create_app
+    from robot_utils.nodes.agent_interface.sim import fake_arm_app
+    apps = {e: fake_arm_app() for e in ("arm_left", "arm_right")}
+    urls, srvs = {}, []
+    for e, app in apps.items():
+        url, srv, th = serve(app)
+        urls[e] = url
+        srvs.append((srv, th))
+    nav = AgentNav("http://127.0.0.1:9", "http://127.0.0.1:9", None, str(tmp_path / "nav"), require_imu=False,
+                   description=None, swerve=None, arms=urls)
+    url, srv, th = serve(create_app(nav))
+    L, Rt = apps["arm_left"].state.arm, apps["arm_right"].state.arm
+    h = {"X-Operator": "human"}
+    try:
+        assert httpx.get(url + "/arms", timeout=5).json() == {"arms": ["arm_left", "arm_right"], "primary": "arm_left"}
+        r = httpx.post(url + "/arms/arm_right/enable", json={}, headers=h, timeout=10)
+        assert r.status_code == 200, r.text
+        assert Rt["token"] is not None and Rt["enabled"] and L["token"] is None          # only that arm's lease
+        r = httpx.post(url + "/arms/arm_right/gripper", json={"gap_mm": 20}, headers=h, timeout=10)
+        assert r.status_code == 200, r.text
+        assert Rt["calls"][-1][0] == "gripper" and not any(c[0] == "gripper" for c in L["calls"])
+        assert httpx.post(url + "/arm/gripper", json={"gap_mm": 20}, headers=h, timeout=10).status_code == 409  # left: not enabled
+        assert httpx.post(url + "/arm/enable", json={}, headers=h, timeout=10).status_code == 200    # /arm = arm_left
+        assert L["token"] is not None and L["token"] != Rt["token"]
+        st = httpx.get(url + "/state", timeout=5).json()
+        assert st["arm"]["held"] and set(st["arms"]) == {"arm_left", "arm_right"} and st["arms"]["arm_right"]["held"]
+        assert httpx.post(url + "/arms/nope/enable", json={}, headers=h, timeout=10).status_code == 404
+        for name in ("arm_left", "arm_right"):
+            assert httpx.post(url + f"/arms/{name}/disable", json={}, headers=h, timeout=10).status_code == 200
+        assert L["token"] is None and Rt["token"] is None
+    finally:
+        stop((srv, th))
+        for s in srvs:
+            stop(s)
 
 
 def test_wbc_proc_node_enables_and_releases_two_arms():
