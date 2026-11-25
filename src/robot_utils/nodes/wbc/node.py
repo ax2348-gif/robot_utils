@@ -73,7 +73,9 @@ STRUCTURAL = ("rate_hz", "lease_heartbeat", "joint_vel", "joint_acc", "reach")  
 BASE_CAPS = ("max_speed", "max_omega", "max_accel", "max_alpha", "wheel_speed")
 
 
-def stream_fields(ees) -> tuple[list, list, dict]:
+def stream_fields(ees, dofs=None) -> tuple[list, list, dict]:
+    """``dofs``: EE -> its arm's joint count (default 6): the per-joint columns q_cmd / qd / lead_tau 1..n."""
+    dofs = dofs or {}
     """The stream's columns (the contract's first, append-only after them), units and docs."""
     f = [("t_tick", "s"), ("seq", "count"), ("state", "enum"), ("base_mode", "enum"), ("solve_ms", "ms"),
          ("status", "enum"), ("base_x", "m"), ("base_y", "m"), ("base_yaw", "rad"), ("est_reset", "id"),
@@ -91,13 +93,14 @@ def stream_fields(ees) -> tuple[list, list, dict]:
         f += [(f"{e}_tgt_{k}", "m" if k in "xyz" else "") for k in ("x", "y", "z", "qx", "qy", "qz", "qw")]
         f += [(f"{e}_err_pos", "m"), (f"{e}_err_rot", "rad"), (f"{e}_ff_scale", ""), (f"{e}_target_id", "id"),
               (f"{e}_manip", ""), (f"{e}_reach", "")]
-        f += [(f"{e}_q_cmd{i}", "rad") for i in range(1, 7)] + [(f"{e}_qd{i}", "rad/s") for i in range(1, 7)]
+        n = dofs.get(e, 6)
+        f += [(f"{e}_q_cmd{i}", "rad") for i in range(1, n + 1)] + [(f"{e}_qd{i}", "rad/s") for i in range(1, n + 1)]
     f += [("armed", "bool"), ("tick_period", "ms"), ("tick_compute", "ms"), ("overruns", "count"),
           ("late_ticks", "count")]
     for e in ees:
         f += [(f"{e}_err_meas_pos", "m"), (f"{e}_err_meas_rot", "rad"), (f"{e}_lead_pos", "m"),
               (f"{e}_lead_rot", "rad")]
-        f += [(f"{e}_lead_tau{i}", "Nm") for i in range(1, 7)]
+        f += [(f"{e}_lead_tau{i}", "Nm") for i in range(1, dofs.get(e, 6) + 1)]
     doc = {
         "t_tick": "control tick time, Pi monotonic s (the clock of target t)",
         "seq": "seq of the latest accepted datagram in force (0 = none)",
@@ -148,6 +151,21 @@ def stream_fields(ees) -> tuple[list, list, dict]:
     return [n for n, _ in f], [u for _, u in f], doc
 
 
+def posture_of(p, spec, n: int) -> np.ndarray:
+    """A posture hint (a name or a joint vector) for an arm of ``n`` joints: "ready" is the arm's nominal posture (the
+    robot profile's, ``EESpec.posture``) when it has one, "home" zeros; else POSTURES (the reBot's 6-joint ones)."""
+    if not isinstance(p, str):
+        return np.asarray(p, float)
+    if p == "ready" and getattr(spec, "posture", None) is not None:
+        return np.asarray(spec.posture, float)
+    if p == "home":
+        return np.zeros(n)
+    q = POSTURES[p]
+    if len(q) != n:
+        raise ValueError(f"posture {p!r} has {len(q)} joints, the arm {n}")
+    return q
+
+
 def resolve_arms(ees, arm: Optional[str] = None, arms: Optional[dict] = None, arm_socket: Optional[str] = None,
                  arm_sockets: Optional[dict] = None) -> tuple[dict, dict]:
     """(EE -> arm node target, EE -> its joint channel socket or None for a URL). ``arms`` given: as is; else ``arm``
@@ -191,6 +209,16 @@ class EstimatorView:
         self.last_imu: Optional[float] = None
 
 
+def robot_wbc_defaults(robot=None) -> dict:
+    """The robot profile's WBC config defaults (its ``wbc:`` block, e.g. the OpenArm's arm-proximity weight); the
+    node's ``config`` overrides them."""
+    from ...robots import load
+    try:
+        return dict(load(robot).wbc)
+    except Exception:  # noqa: BLE001 - an unknown robot fails where the model loads, with its own error
+        return {}
+
+
 class WbcNode:
     def __init__(self, model: Optional[WbcModel] = None, *, model_source: str = "description",
                  arm: Optional[str] = "arm", swerve: Optional[str] = "swerve",
@@ -201,7 +229,7 @@ class WbcNode:
                  robot: Optional[str] = None):
         """``arm`` / ``arm_socket``: the one arm (one-EE model); ``arms`` / ``arm_sockets``: EE -> arm node target /
         joint socket (``resolve_arms``); ``robot``: the robot profile the model's EEs come from (``load_model``)."""
-        self.cfg: Config = make_config(config)
+        self.cfg: Config = make_config({**robot_wbc_defaults(robot), **(config or {})})
         kp0, ml0, _ = default_arm_gains()
         check_lead_torque(self.cfg.lead_torque, kp0, ml0)
         self.lead_binds = 0                 # ticks the lead bound bound (any joint; since start)
@@ -334,7 +362,7 @@ class WbcNode:
         self.ctl = QPController(self.model, self.cfg, [(m.x, m.y) for m in MODULES])
         self.ees = list(self.model.ees)
         self.arm_targets, self.arm_sockets = resolve_arms(self.ees, *self._arms_in)
-        self.fields, self.units, self.field_doc = stream_fields(self.ees)
+        self.fields, self.units, self.field_doc = stream_fields(self.ees, self.dofs())
         self.col = {n: i for i, n in enumerate(self.fields)}
         self.hub = RowHub({"tick": len(self.fields)}, recent=500)
         self.events.on_add = self.hub.state_changed
@@ -889,9 +917,13 @@ class WbcNode:
             out[e] = (st.q.copy(), np.asarray(qd, float).copy(), min(max(age, 0.0), 0.1))
         return out
 
+    def dofs(self) -> dict:
+        """EE -> its arm's joint count (the model's)."""
+        return {e: len(self.model.arm_q[e]) for e in self.ees} if self.model is not None else {}
+
     def _posture(self, hints: Hints, ee: str) -> np.ndarray:
         p = hints.ee(ee, self.cfg).posture
-        q = POSTURES[p] if isinstance(p, str) else np.asarray(p, float)
+        q = posture_of(p, self.model.ees[ee], len(self.model.arm_q[ee]))
         lo, hi = self.model.arm_limits(ee)
         return np.clip(q, lo, hi)
 
@@ -1040,7 +1072,8 @@ class WbcNode:
             row += [d.get("err_pos", {}).get(e, nan), d.get("err_rot", {}).get(e, nan),
                     t.ff_scale if t is not None else nan, float(t.id) if t is not None else nan,
                     d.get("manip", {}).get(e, nan), d.get("reach", {}).get(e, nan)]
-            row += list(self.q_cmd.get(e, [nan] * 6)) + list(self.v_cmd.get(e, [nan] * 6))
+            nj = len(m.arm_q[e])
+            row += list(self.q_cmd.get(e, [nan] * nj)) + list(self.v_cmd.get(e, [nan] * nj))
         tk = self.tick
         row += [float(self.armed), tk["period_ms"], (time.perf_counter() - self._t0) * 1e3, float(tk["overruns"]),
                 float(tk["late"])]
@@ -1054,7 +1087,7 @@ class WbcNode:
         measured (EE, world), kp (q_cmd - q_meas) per joint. NaN without a measured pose."""
         nan = math.nan
         if st is None or e not in self.q_cmd or not np.all(np.isfinite(st.q)):
-            return [nan] * 10
+            return [nan] * (4 + len(self.model.arm_q[e]))
         m = self.model
         qm = dict(self.q_cmd)
         qm[e] = st.q
@@ -1065,7 +1098,7 @@ class WbcNode:
         out += [float(np.linalg.norm(Tc.translation - Tm.translation)),
                 float(np.linalg.norm(pin.log3(Tc.rotation @ Tm.rotation.T)))]
         kp = self.ctl.kp.get(e) if self.ctl is not None else None
-        out += list(kp * (self.q_cmd[e] - st.q)) if kp is not None else [nan] * 6
+        out += list(kp * (self.q_cmd[e] - st.q)) if kp is not None else [nan] * len(self.q_cmd[e])
         return out
 
     # -- requests ------------------------------------------------------------------------------------------
@@ -1273,7 +1306,7 @@ class WbcNode:
 
     def set_hints(self, token: Optional[str], doc: dict) -> dict:
         self.lease.check(token)
-        h = parse_hints(doc, self.cfg, self.ees, POSTURES)
+        h = parse_hints(doc, self.cfg, self.ees, POSTURES, self.dofs())
         with self.lock:
             self._set_hints_locked(h)
         return self.get_hints()

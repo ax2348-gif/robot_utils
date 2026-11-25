@@ -76,8 +76,9 @@ class ProcNode:
                  unix_socket: Optional[str] = None, arm_socket: Optional[str] = None, name: str = "wbc",
                  log_level: int = logging.INFO, arms: Optional[dict] = None, arm_sockets: Optional[dict] = None,
                  robot: Optional[str] = None):
-        self.config_in = dict(config or {})
-        self.cfg = make_config(config)
+        from .node import robot_wbc_defaults
+        self.config_in = {**robot_wbc_defaults(robot), **(config or {})}     # the robot profile's, overridden
+        self.cfg = make_config(self.config_in)
         kp0, ml0, _ = default_arm_gains()
         check_lead_torque(self.cfg.lead_torque, kp0, ml0)
         self.clock = time.monotonic                 # one clock for both processes
@@ -147,7 +148,8 @@ class ProcNode:
     def _setup_model(self) -> None:
         self.ees = list(self.model.ees)
         self.arm_targets, self.arm_sockets = resolve_arms(self.ees, *self._arms_in)
-        self.fields, self.units, self.field_doc = stream_fields(self.ees)
+        self.fields, self.units, self.field_doc = stream_fields(self.ees, {e: len(self.model.arm_q[e])
+                                                                           for e in self.ees})
         self.hub = RowHub({"tick": len(self.fields)}, recent=500)
         self.events.on_add = self.hub.state_changed
 
@@ -546,7 +548,7 @@ class ProcNode:
 
     def set_hints(self, token: Optional[str], doc: dict) -> dict:
         self.lease.check(token)
-        h = parse_hints(doc, self.cfg, self.ees, POSTURES)
+        h = parse_hints(doc, self.cfg, self.ees, POSTURES, {e: len(self.model.arm_q[e]) for e in self.ees})
         return self._call("hints", h)
 
     def get_hints(self) -> dict:

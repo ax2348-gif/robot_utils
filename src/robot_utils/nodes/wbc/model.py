@@ -31,13 +31,17 @@ class EESpec:
     joints: tuple = tuple(f"arm_joint{i}" for i in range(1, 7))
     mount: str = "arm_base_link"
     arm_limits: Optional[dict] = field(default=None, compare=False)   # {joint: (lo, hi)} narrowing the URDF's
+    posture: Optional[tuple] = None         # the nominal posture (rad; the robot profile's), the named posture "ready"
+    arm_type: Optional[str] = None          # robots/arm_types.py (None / "rebot": the reBot's defaults)
 
     @classmethod
     def from_arm(cls, arm, arm_limits: Optional[dict] = None) -> "EESpec":
         """The end effector of a robot profile's arm (robots.ArmSpec): named as the arm (its arm node instance),
         its joints, end link, TCP and mount in the model. ``arm_limits`` as the field (``arm_config_limits``)."""
         return cls(name=arm.name, link=arm.model_ee_link, tcp=tuple(float(v) for v in arm.tcp),
-                   joints=tuple(arm.model_joints), mount=arm.model_base_link, arm_limits=arm_limits)
+                   joints=tuple(arm.model_joints), mount=arm.model_base_link, arm_limits=arm_limits,
+                   posture=None if getattr(arm, "posture", None) is None else tuple(arm.posture),
+                   arm_type=None if getattr(arm, "type", "rebot") == "rebot" else arm.type)
 
 
 def arm_config_limits(prefix: str = "arm_") -> Optional[dict]:
@@ -57,7 +61,8 @@ def ee_specs(robot=None) -> tuple:
     """One EESpec per arm of a robot profile (robots/; None: $ROBOT_UTILS_ROBOT, else rebot), each narrowed by the
     arm's config limits. The default robot's is the one ``EESpec(arm_limits=arm_config_limits())``."""
     from ...robots import load
-    return tuple(EESpec.from_arm(a, arm_config_limits(a.prefix)) for a in load(robot).arms)
+    return tuple(EESpec.from_arm(a, arm_config_limits(a.prefix) if a.type == "rebot" else None)   # else its URDF's
+                 for a in load(robot).arms)
 
 
 def fetch_urdf(source: str, robot=None) -> tuple[str, str]:
@@ -175,7 +180,8 @@ class WbcModel:
         m = self.model
         parent = m.frames[m.getFrameId(e.link)]
         m.frames[self.tcp[ee]].placement = parent.placement * pin.SE3(np.eye(3), np.asarray(offset, float))
-        self.ees[ee] = EESpec(e.name, e.link, tuple(float(v) for v in offset), e.joints, e.mount, e.arm_limits)
+        self.ees[ee] = EESpec(e.name, e.link, tuple(float(v) for v in offset), e.joints, e.mount, e.arm_limits,
+                              e.posture, e.arm_type)
 
     # -- kinematics (one Data: call from one thread) ----------------------------------------------------
 

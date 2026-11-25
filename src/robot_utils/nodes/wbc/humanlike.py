@@ -1,0 +1,280 @@
+"""The human-like null-space posture of a redundant arm (a 7-DOF arm: one free angle, the elbow's swivel about the
+shoulder-wrist line), and the soft arm-proximity term (docs/wbc.md "Null-space posture").
+
+Each term is a joint-velocity attractor ``(w, v)`` on the arm's joints; the controller costs them on the EE task's
+null space only (``½ Σ w_i |P (q' - v_i)|²``, P the free joints' null-space projector), so none of them moves the
+EE. The weights set the priority (EE task >> proximity > swivel > effort > centering):
+
+- **proximity** (``w_arm_proximity``; 0 = off, and off with one arm): the upper-arm / forearm capsules of two arms
+  (the arm type's ``geometry.capsules``; never the wrists or grippers: the hands come together freely). Strictly
+  short range: with ``s = (c0 - d) / c0`` for a clearance ``d`` below ``proximity_clearance`` (c0), the weight is
+  ``w s²`` and the wanted separation speed ``proximity_speed s``; beyond c0 the term is exactly zero (value and
+  gradient), so in the natural posture it is dormant and the posture is the same with it on or off. Per pair and
+  arm: ``v = g ḋ / |g|²``, g = ∂d/∂q (the closest point's Jacobian along the pair's normal; the other arm held).
+- **swivel** (``w_swivel``): a target swivel ψ* from the hand pose, manipulability based (Kim & Rosen): for the
+  shoulder S and wrist W fixed, the elbow lies on a circle; on a 4-joint arm model (a spherical shoulder, the elbow)
+  the wrist's velocity transmission along a direction u is ``|r × u|² + (u · n × (W - E))²``, n the elbow's axis;
+  ψ* is its soft argmax over ``swivel_range`` (continuous in the hand pose: no flips), low-passed (``swivel_tau``).
+  ``swivel_dir``: ``head`` (u from the wrist to a head point: the feeding / looking-at-hand direction of the human
+  studies), ``torso`` (to the torso centre: pulling in), ``motion`` (along the hand's wanted velocity, the head
+  direction while it is slow). ψ is measured numerically (the elbow off the S-W line against the world's down
+  projected on its normal plane; + is elbow out, away from the body), so no spherical-joint assumption is needed;
+  ``v = k (ψ* - ψ) ∇ψ / |∇ψ|²``.
+- **effort** (``w_effort``): ``-k ∇ Σ (τ_g,i / τ_max,i)²``: the gravity torque the arm holds, per joint relative to
+  its torque limit (pinocchio's gravity derivatives).
+- **centering** (``w_center``): ``k (mid - q) / half-range`` on the shoulder and wrist joints (the arm type's
+  ``geometry.centering``), a RULA-like comfort preference.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+import pinocchio as pin
+
+DOWN = np.array([0.0, 0.0, -1.0])
+
+
+def wrap(a: float) -> float:
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def seg_closest(p0, p1, q0, q1) -> tuple[float, float, float]:
+    """(distance, s, t): the closest points p0 + s (p1 - p0), q0 + t (q1 - q0) of two segments."""
+    d1, d2, r = p1 - p0, q1 - q0, p0 - q0
+    a, e, f = float(d1 @ d1), float(d2 @ d2), float(d2 @ r)
+    c, b = float(d1 @ r), float(d1 @ d2)
+    den = a * e - b * b
+    s = min(max((b * f - c * e) / den, 0.0), 1.0) if den > 1e-12 else 0.0
+    t = (b * s + f) / e if e > 1e-12 else 0.0
+    if t < 0.0:
+        t, s = 0.0, min(max(-c / a, 0.0), 1.0) if a > 1e-12 else 0.0
+    elif t > 1.0:
+        t, s = 1.0, min(max((b - c) / a, 0.0), 1.0) if a > 1e-12 else 0.0
+    return float(np.linalg.norm((p0 + s * d1) - (q0 + t * d2))), s, t
+
+
+def swivel_frame(S, W):
+    """(axis, r0, r1): the S-W axis, the world's down projected normal to it (the swivel's zero) and axis x r0."""
+    a = W - S
+    a = a / max(np.linalg.norm(a), 1e-9)
+    r0 = DOWN - (DOWN @ a) * a
+    if np.linalg.norm(r0) < 1e-3:                                 # the arm along the vertical: x as the reference
+        r0 = np.array([1.0, 0.0, 0.0]) - a[0] * a
+    r0 = r0 / np.linalg.norm(r0)
+    return a, r0, np.cross(a, r0)
+
+
+def swivel_angle(S, E, W, sign: float) -> float:
+    """The elbow's swivel (rad): 0 elbow straight down the S-W line's normal plane, + out (``sign``: +1 for an arm
+    on the +y side, -1 on the -y side)."""
+    a, r0, r1 = swivel_frame(S, W)
+    p = E - S
+    return math.atan2(sign * float(p @ r1), float(p @ r0))
+
+
+def swivel_angles(S, E, W, sign: float) -> np.ndarray:
+    """``swivel_angle`` over rows of points (n, 3)."""
+    a = W - S
+    a = a / np.maximum(np.linalg.norm(a, axis=1, keepdims=True), 1e-9)
+    r0 = DOWN - (a @ DOWN)[:, None] * a
+    flat = np.linalg.norm(r0, axis=1) < 1e-3
+    if flat.any():
+        r0[flat] = np.array([1.0, 0.0, 0.0]) - a[flat, :1] * a[flat]
+    r0 = r0 / np.linalg.norm(r0, axis=1, keepdims=True)
+    r1 = np.cross(a, r0)
+    p = E - S
+    return np.arctan2(sign * np.sum(p * r1, axis=1), np.sum(p * r0, axis=1))
+
+
+def swivel_target(S, E, W, u, sign: float, lo: float, hi: float, beta: float, n: int = 61) -> float:
+    """ψ* (rad): the swivel in [lo, hi] maximising the wrist's velocity transmission along u on the 4-joint
+    model (the soft argmax, continuous in its inputs)."""
+    a, r0, r1 = swivel_frame(S, W)
+    L1, L2, d = np.linalg.norm(E - S), np.linalg.norm(W - E), np.linalg.norm(W - S)
+    x = (L1 * L1 - L2 * L2 + d * d) / (2 * d)
+    r = math.sqrt(max(L1 * L1 - x * x, 1e-8))
+    psi = np.linspace(lo, hi, n)
+    Es = S + x * a + r * (np.cos(psi)[:, None] * r0 + (sign * np.sin(psi))[:, None] * r1)
+    nx = np.cross(Es - S, W - Es)
+    nx /= np.maximum(np.linalg.norm(nx, axis=1, keepdims=True), 1e-9)
+    c = np.cross(nx, W - Es)
+    mval = (c @ u) ** 2 + float(np.linalg.norm(np.cross(W - S, u)) ** 2)
+    w = np.exp(beta * (mval / max(float(mval.max()), 1e-12) - 1.0))
+    return float(w @ psi / w.sum())
+
+
+def along(N, g, rate: float, eps: float = 1e-3) -> np.ndarray:
+    """The joint velocity that changes a scalar of gradient g at ``rate`` per second moving only along the columns
+    of N (the EE task's null space: the self-motion; damped where the null space barely changes the scalar), or
+    along g itself without N."""
+    if N is None or N.shape[1] == 0:
+        return g * rate / max(float(g @ g), eps)
+    a = N.T @ g
+    return N @ a * (rate / (float(a @ a) + eps))
+
+
+@dataclass
+class ArmGeom:
+    ee: str
+    S: int              # joint ids (the model's) of the shoulder, elbow, wrist points
+    E: int
+    W: int
+    sign: float
+    center: np.ndarray  # indices into the arm's joints
+    capsules: list      # (name, joint id from, joint id to, radius, trim)
+    tau_max: np.ndarray
+
+
+class Humanlike:
+    def __init__(self, m, cfg):
+        from ...robots import arm_types
+        self.m, self.cfg = m, cfg
+        self.arms: dict[str, ArmGeom] = {}
+        self.psi_star: dict[str, float] = {}
+        self.prox_active: dict[str, float] = {}
+        for name, e in m.ees.items():
+            t = arm_types.load(e.arm_type) if e.arm_type else None
+            g = (t.geometry if t is not None else None) or None
+            if g is None or len(e.joints) <= 6:
+                continue
+            jid = [m.model.getJointId(j) for j in e.joints]
+            caps = [(c["name"], jid[c["from"]], jid[c["to"]], float(c["radius"]), float(c.get("trim", 0.0)))
+                    for c in g.get("capsules", [])]
+            sign = 1.0 if m.mount_xy[name][1] >= 0 else -1.0
+            self.arms[name] = ArmGeom(name, jid[g["shoulder"]], jid[g["elbow"]], jid[g["wrist"]], sign,
+                                      np.array(g.get("centering", []), int), caps, np.asarray(t.torque_max, float))
+
+    # -- per tick --------------------------------------------------------------------------------------
+
+    def prepare(self, q: np.ndarray) -> None:
+        """Kinematics, joint Jacobians and the gravity derivatives at q (once per tick, before terms())."""
+        m = self.m
+        self._qa = {k: np.array(q[m.arm_q[k]]) for k in self.arms}
+        pin.forwardKinematics(m.model, m.data, q)
+        pin.computeJointJacobians(m.model, m.data, q)
+        self._g = pin.computeGeneralizedGravity(m.model, m.data, q).copy()
+        self._dg = pin.computeGeneralizedGravityDerivatives(m.model, m.data, q).copy()
+        self._pos, self._J = {}, {}
+        for a in self.arms.values():              # cached now: the controller reuses m.data afterwards
+            for j in {a.S, a.E, a.W} | {c[1] for c in a.capsules} | {c[2] for c in a.capsules}:
+                self._pos[j] = np.array(m.data.oMi[j].translation)
+                self._J[j] = np.array(pin.getJointJacobian(m.model, m.data, j, pin.LOCAL_WORLD_ALIGNED)[:3])
+
+    def _p(self, j: int):
+        return self._pos[j], self._J[j]
+
+    def swivel(self, name: str) -> float:
+        a = self.arms[name]
+        return swivel_angle(self._p(a.S)[0], self._p(a.E)[0], self._p(a.W)[0], a.sign)
+
+    def gravity_effort(self, name: str) -> float:
+        """Σ (τ_g / τ_max)² of the arm (dimensionless), at the prepared q."""
+        a = self.arms[name]
+        return float(np.sum((self._g[self.m.arm_v[name]] / a.tau_max) ** 2))
+
+    def capsules(self, name: str) -> list:
+        """[(name, p0, p1, J0, J1, radius)] of the arm's capsules at the prepared q (world)."""
+        out = []
+        for cn, j0, j1, rad, trim in self.arms[name].capsules:
+            p0, J0 = self._p(j0)
+            p1, J1 = self._p(j1)
+            L = float(np.linalg.norm(p1 - p0))
+            f = max(0.0, 1.0 - trim / L) if L > 1e-9 else 1.0      # trimmed short of the far end
+            out.append((cn, p0, p0 + f * (p1 - p0), J0, J0 + f * (J1 - J0), rad))
+        return out
+
+    def arm_clearance(self) -> Optional[float]:
+        """The smallest capsule-to-capsule clearance between two arms (m; None with fewer than two arms)."""
+        names = list(self.arms)
+        best = None
+        for i in range(len(names)):
+            for k in range(i + 1, len(names)):
+                for _, a0, a1, _, _, ra in self.capsules(names[i]):
+                    for _, b0, b1, _, _, rb in self.capsules(names[k]):
+                        d = seg_closest(a0, a1, b0, b1)[0] - ra - rb
+                        best = d if best is None else min(best, d)
+        return best
+
+    def proximity(self, N: dict) -> tuple[dict, Optional[float]]:
+        """({arm: [(w, v)]}, the smallest clearance): the arm-proximity attractors (none beyond the clearance)."""
+        cfg, m = self.cfg, self.m
+        out: dict = {k: [] for k in self.arms}
+        if cfg.w_arm_proximity <= 0 or len(self.arms) < 2:
+            return out, None
+        c0 = cfg.proximity_clearance
+        names = list(self.arms)
+        best = None
+        for i in range(len(names)):
+            for k in range(i + 1, len(names)):
+                A, B = names[i], names[k]
+                for _, a0, a1, Ja0, Ja1, ra in self.capsules(A):
+                    for _, b0, b1, Jb0, Jb1, rb in self.capsules(B):
+                        dist, s, t = seg_closest(a0, a1, b0, b1)
+                        d = dist - ra - rb
+                        best = d if best is None else min(best, d)
+                        if d >= c0 or dist < 1e-9:
+                            continue
+                        pa, pb = a0 + s * (a1 - a0), b0 + t * (b1 - b0)
+                        nrm = (pa - pb) / dist
+                        sv = min((c0 - d) / c0, 1.0)
+                        w, dd = cfg.w_arm_proximity * sv * sv, cfg.proximity_speed * sv
+                        for arm, J, sg in ((A, Ja0 + s * (Ja1 - Ja0), 1.0), (B, Jb0 + t * (Jb1 - Jb0), -1.0)):
+                            g = sg * (nrm @ J)[m.arm_v[arm]]            # d' of this arm's joints (the other held)
+                            out[arm].append((w, along(N.get(arm), g, dd)))
+        return out, best
+
+    def terms(self, name: str, base, v_hand: np.ndarray, dt: float, diag: dict, N=None) -> list:
+        """[(w, v)]: the swivel, effort and centering attractors of the arm ``name`` (arm joints, rad/s)."""
+        cfg, m = self.cfg, self.m
+        a = self.arms[name]
+        iv = m.arm_v[name]
+        out = []
+        (S, JS), (E, JE), (W, JW) = self._p(a.S), self._p(a.E), self._p(a.W)
+        psi = swivel_angle(S, E, W, a.sign)
+        if cfg.w_swivel > 0:
+            x, y, yaw = base
+            cy, sy = math.cos(yaw), math.sin(yaw)
+
+            def world(p):
+                return np.array([x + cy * p[0] - sy * p[1], y + sy * p[0] + cy * p[1], p[2]])
+            point = world(cfg.swivel_torso if cfg.swivel_dir == "torso" else cfg.swivel_head)
+            u = point - W
+            u = u / max(np.linalg.norm(u), 1e-9)
+            if cfg.swivel_dir == "motion":
+                sp = float(np.linalg.norm(v_hand))
+                al = min(1.0, sp / 0.05)
+                if sp > 1e-6:
+                    u = (1 - al) * u + al * v_hand / sp
+                    u = u / max(np.linalg.norm(u), 1e-9)
+            lo, hi = math.radians(cfg.swivel_range[0]), math.radians(cfg.swivel_range[1])
+            tgt = swivel_target(S, E, W, u, a.sign, lo, hi, cfg.swivel_beta)
+            prev = self.psi_star.get(name)
+            ps = tgt if prev is None else prev + min(1.0, dt / cfg.swivel_tau) * wrap(tgt - prev)
+            self.psi_star[name] = ps
+            # dψ/dq: central differences along each joint's motion of S, E, W (their Jacobians), in one batch
+            h = 1e-5
+            dS, dE, dW = (h * J[:, iv].T for J in (JS, JE, JW))             # (n, 3) each
+            pp = swivel_angles(S + dS, E + dE, W + dW, a.sign)
+            pm = swivel_angles(S - dS, E - dE, W - dW, a.sign)
+            grad = np.angle(np.exp(1j * (pp - pm))) / (2 * h)
+            out.append((cfg.w_swivel, along(N, grad, cfg.k_swivel * wrap(ps - psi))))
+            diag.setdefault("swivel", {})[name] = {"psi": psi, "psi_star": ps}
+        if cfg.w_effort > 0:
+            tg = self._g[iv] / a.tau_max
+            eff = float(tg @ tg)
+            grad = 2.0 * (self._dg[np.ix_(iv, iv)].T @ (tg / a.tau_max)) / max(eff, 1e-4)    # of log(effort)
+            if N is not None:
+                grad = N @ (N.T @ grad)                    # its self-motion part
+            out.append((cfg.w_effort, -cfg.k_effort * grad))
+        diag.setdefault("effort", {})[name] = float(np.sum((self._g[iv] / a.tau_max) ** 2))
+        if cfg.w_center > 0 and len(a.center):
+            lo_, hi_ = m.arm_limits(name)
+            v = np.zeros(len(iv))
+            qa = self._qa[name]
+            mid, half = 0.5 * (lo_ + hi_), np.maximum(0.5 * (hi_ - lo_), 1e-3)
+            v[a.center] = cfg.k_center * (mid - qa)[a.center] / half[a.center]
+            out.append((cfg.w_center, v))
+        return out

@@ -37,6 +37,15 @@ fixed to the braking step and the arm takes the motion). If the desired solution
 solve with the rate rows gives the command. An infeasible or failed solve returns ``status`` infeasible / error
 with zero velocity: the node holds and raises a fault.
 
+**Null-space posture** (an arm with more joints than the EE task's 6 rows, e.g. a 7-DOF arm: the elbow's swivel is
+free): the posture is a cost on the task's null space only, ``½ w |P (q' - k (q_nom - q))|²`` with ``P = I - A⁺ A``
+from the EE task's own weighted rows restricted to that arm's joints (damped pseudo-inverse). P is a symmetric
+projector, so this is ``H += w P``, ``c -= w P v``: a motion along it leaves the task's velocity unchanged, so the
+posture never trades EE error for posture (it needs no ``tie`` gating and converges at rest, the EE still), in the one
+QP: the joint box, the lead bound, the reach and the base coupling stay hard rows and bind it as everything else. A
+second (lexicographic) QP would double the solves per tick and repeat those rows; the projection gives the same
+priority for the unconstrained part. A 6-joint arm keeps the weighted posture term (its null space is empty).
+
 - **lead bound** (per arm joint): the next command within ``lead`` (= ``lead_torque / kp``, at most the arm's
   ``max_lead``) of ``q_ref``, the measured joints extrapolated by their measured velocity over the measurement's
   age + ``lead_delay``: ``|q_cmd + q' ds - q_ref| <= lead`` (the window is the union of the ones around the
@@ -60,7 +69,7 @@ import pinocchio as pin
 import qpsolvers
 
 from .model import WbcModel
-from .spec import Config, EEHint, Hints, effective_limits
+from .spec import Config, EEHint, Hints, effective_limits, fit
 from .targets import Target
 
 C8 = math.cos(math.pi / 8)
@@ -186,23 +195,31 @@ class QPController(Controller):
         # per arm (joint_vel, joint_acc): the arm's own (the arm config's soft defaults until the node applies the
         # joint-channel welcome), narrowed by the config's when it gives them
         from ..arm.config import DEFAULT_SOFT
-        self.caps = {k: self.arm_caps(len(v), DEFAULT_SOFT.joint_vel, DEFAULT_SOFT.joint_acc)
+        from ...robots.arm_types import load as arm_type
+        types = {k: arm_type(model.ees[k].arm_type) for k in model.arm_v}     # None: the reBot's defaults
+        self.caps = {k: self.arm_caps(len(v), DEFAULT_SOFT.joint_vel if types[k] is None else types[k].joint_vel,
+                                      DEFAULT_SOFT.joint_acc if types[k] is None else
+                                      np.asarray(types[k].joint_acc, float) / 2)
                      for k, v in model.arm_v.items()}
-        # per arm the servo's kp (Nm/rad) and the arm's max_lead (rad): the arm's default profile until the node
-        # applies the arm's own (GET /gains, the welcome)
+        # per arm the servo's kp (Nm/rad) and the arm's max_lead (rad): the arm's default profile (an arm type's own
+        # gains) until the node applies the arm's own (GET /gains, the welcome)
         from .spec import default_arm_gains
         kp, ml, self.kp_source = default_arm_gains()
-        self.kp = {k: kp[:len(v)].copy() for k, v in model.arm_v.items()}
+        self.kp = {k: (kp[:len(v)].copy() if types[k] is None else np.asarray(types[k].kp, float))
+                   for k, v in model.arm_v.items()}
         self.max_lead = {k: ml for k in model.arm_v}
         self.active = False                                   # base deadband state
         self.solves = 0
+        from .humanlike import Humanlike
+        self.human = Humanlike(model, cfg)                    # the redundant arms' null-space posture terms
 
     def reset(self) -> None:
         self.active = False
+        self.human.psi_star.clear()
 
     def arm_caps(self, n: int, arm_vel, arm_acc) -> tuple:
         """(joint_vel, joint_acc) from the arm's limits and the config's optional narrower ones."""
-        vm, a = np.asarray(arm_vel, float)[:n], np.asarray(arm_acc, float)[:n]
+        vm, a = fit(arm_vel, n), fit(arm_acc, n)
         if self.cfg.joint_vel is not None:
             vm = np.minimum(vm, np.asarray(self.cfg.joint_vel, float)[:n])
         if self.cfg.joint_acc is not None:
@@ -212,7 +229,7 @@ class QPController(Controller):
     def lead(self, ee: str) -> np.ndarray:
         """The lead bound per joint (rad): lead_torque / kp, at most the arm's max_lead."""
         kp = self.kp[ee]
-        return np.minimum(np.asarray(self.cfg.lead_torque, float)[:len(kp)] / kp, self.max_lead[ee])
+        return np.minimum(fit(self.cfg.lead_torque, len(kp)) / kp, self.max_lead[ee])
 
     def lead_ref(self, ee: str, e: "EEState"):
         """(q_ref, its velocity): the measured joints extrapolated by their measured velocity (capped at the joint
@@ -397,6 +414,23 @@ class QPController(Controller):
         groups: list = []          # (kind, G, h): G x <= h, x the velocity
         dmax = 0.0
         manip_rows, reach_rows, task_rows, lead_rows = [], [], [], []
+        human = self.human
+        prox: dict = {}
+        nulls: dict = {}
+        if human.arms and cfg.null_mode == "humanlike":
+            human.cfg = cfg
+            human.prepare(q)
+            # each redundant arm's self-motion directions: the null space of its TCP Jacobian (the proximity and
+            # swivel attractors move along them only)
+            nulls = {}
+            for k in human.arms:
+                if k in snap.ees and snap.ees[k].target is not None:
+                    Ja = m.jacobian(q, k)[:, m.arm_v[k]]
+                    _, sv, Vt = np.linalg.svd(Ja)
+                    nulls[k] = Vt[int(np.sum(sv > 1e-6 * max(sv[0], 1e-12))):].T
+            prox, clear = human.proximity(nulls)
+            diag["arm_clearance"] = clear
+            diag["proximity"] = {k: float(sum(w for w, _ in v)) for k, v in prox.items()}
         for name, e in snap.ees.items():
             iv = m.arm_v[name]
             x_prev[iv] = e.v_prev
@@ -446,8 +480,46 @@ class QPController(Controller):
             # EE speed, so a satisfied task (or a hold) never makes the arm move on its own (no self-motion)
             tie = min(1.0, (float(np.linalg.norm(vd[:3])) + 0.1 * float(np.linalg.norm(vd[3:]))) / cfg.tie_speed)
             diag.setdefault("tie", {})[name] = tie
-            H[np.ix_(iv, iv)] += (cfg.w_arm + hint.posture_weight + lam) * np.eye(len(iv))
-            c[iv] -= tie * hint.posture_weight * cfg.k_posture * (e.posture - e.q_cmd)
+            if len(iv) > 6:                           # a redundant arm (a 6-joint arm keeps the weighted term)
+                # redundant: the posture in the task's null space (module docstring, "Null-space posture")
+                if cfg.null_mode == "humanlike" and name in human.arms:
+                    # the human-like terms (humanlike.py): (w, v) attractors, their weighted sum on the null space
+                    terms = prox.get(name, []) + human.terms(name, snap.base, vd[:3], snap.dt or dt, diag,
+                                                                  nulls.get(name))
+                    wn = float(sum(w for w, _ in terms))
+                    vp = sum((w * v for w, v in terms), np.zeros(len(iv))) / wn if wn > 0 else np.zeros(len(iv))
+                else:                                       # "nominal": the fixed nominal posture (the hint's)
+                    wn = cfg.w_null_posture * hint.posture_weight / max(cfg.posture_weight, 1e-12)
+                    vp = cfg.k_posture * (e.posture - e.q_cmd)
+                n_ = float(np.linalg.norm(vp))
+                if n_ > cfg.null_posture_speed:
+                    vp = vp * (cfg.null_posture_speed / n_)
+                # saturation in the null space: a joint within null_limit_margin of a limit that the projected
+                # motion would push further into it is taken out of the projector (its column dropped, its row and
+                # column zero) and the projection redone. Projecting with it in asks for motion the joint box then
+                # refuses, and the remainder is paid for by the EE task (a 10 mm steady error with OpenArm joint6 at
+                # its limit, before this); a joint moving away from its limit stays in
+                lo_, hi_ = m.arm_limits(name)
+                free = np.ones(len(iv), bool)
+                Aa = A[:, iv]
+                for _ in range(len(iv)):
+                    Pn = np.zeros((len(iv), len(iv)))
+                    if free.sum() > Aa.shape[0]:
+                        Af = Aa[:, free]
+                        Pn[np.ix_(free, free)] = np.eye(int(free.sum())) - Af.T @ np.linalg.solve(
+                            Af @ Af.T + 1e-6 * np.eye(Af.shape[0]), Af)
+                    vn = Pn @ vp
+                    bad = free & (((vn > 0) & (hi_ - e.q_cmd < cfg.null_limit_margin)) |
+                                  ((vn < 0) & (e.q_cmd - lo_ < cfg.null_limit_margin)))
+                    if not bad.any():
+                        break
+                    free &= ~bad
+                H[np.ix_(iv, iv)] += (cfg.w_arm + lam) * np.eye(len(iv)) + wn * Pn
+                c[iv] -= wn * Pn @ vp
+                diag.setdefault("null_posture", {})[name] = float(np.linalg.norm(Pn @ (e.posture - e.q_cmd)))
+            else:
+                H[np.ix_(iv, iv)] += (cfg.w_arm + hint.posture_weight + lam) * np.eye(len(iv))
+                c[iv] -= tie * hint.posture_weight * cfg.k_posture * (e.posture - e.q_cmd)
             if cfg.w_manip > 0 and mu > 1e-12:
                 c[iv] -= tie * cfg.w_manip * (g / mu)
             # manipulability floor: grad w . q' >= -eta (w - w_min) / (w_i - w_min)
