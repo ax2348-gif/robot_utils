@@ -254,9 +254,9 @@ class Scene extends Surface {
     line(Bw([h, 0, fz1]), Bw([h + 0.07, 0, fz1]), ink, 2.5);
     // every arm (D.arms: {name: {frames, gap, enabled, at, mirror}}, drawn on the description frame of that name;
     // D.arm: the one arm, on the frame arm)
-    const FB = (desc && desc.frames_in_base) || {};
+    const armFB = (desc && desc.frames_in_base) || {};
     const arms = D.arms || {arm: D.arm || {}};
-    for (const [name, A0] of Object.entries(arms)){ const Ta = FB[name], A = A0 || {};
+    for (const [name, A0] of Object.entries(arms)){ const Ta = armFB[name], A = A0 || {};
       if (!Ta) continue;
       const armLive = A.frames && performance.now() - (A.at || 0) < 1000;
       const col = armLive ? (A.enabled ? C.live : ink) : C.muted;
