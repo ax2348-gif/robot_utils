@@ -588,6 +588,22 @@ def test_wbc_proc_node_enables_and_releases_two_arms():
             stop(s)
 
 
+def test_lenient_timing_ordering_sim_ge_wbc_ge_arm_node():
+    """The stall limits in a sim on macOS: the sim's arm watchdog and the WBC's arm_stale outlast what the arm node
+    forgives (its lenient ctl_heartbeat), so a stall it rides out faults nothing downstream; strict / Linux unchanged."""
+    from robot_utils.nodes.arm.config import LENIENT_TIMING as ARM
+    from robot_utils.nodes.sim.world import default_config, resolve_timing
+    from robot_utils.nodes.wbc.__main__ import apply_timing
+    from robot_utils.nodes.wbc.spec import make_config
+    sim = resolve_timing(default_config(), "darwin", ["arm_left", "arm_right"])
+    wbc = make_config(apply_timing(None, "auto", "darwin"))
+    assert min(sim["arm_watchdogs"].values()) >= ARM["ctl_heartbeat"] + 0.5
+    assert wbc.arm_stale >= ARM["ctl_heartbeat"] + 0.5
+    assert apply_timing(None, "auto", "linux") is None and apply_timing({"arm_stale": 0.3}, "strict", "darwin") == \
+        {"arm_stale": 0.3}
+    assert apply_timing({"arm_stale": 5.0}, "lenient", "linux")["arm_stale"] == 5.0      # never lowered
+
+
 # -- the rigid scene and the goal ghosts, per arm --------------------------------------------------------------------
 
 def test_scene3d_has_both_arms_and_a_goal_ghost_per_arm(bworld, tmp_path):

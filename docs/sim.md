@@ -506,7 +506,9 @@ with `{` (the chunk sizes), as `tests/test_sim_stack.py` does.
 `components.arms.<name>.watchdog` over `components.arm`'s) and the SPARKs' heartbeat. Ordering rule: the lenient arm
 watchdog is at least the arm node's lenient control-process stall limit (`ctl_heartbeat` 2 s, arm/config.py
 LENIENT_TIMING) + 0.5 s, i.e. 2.5 s, whatever the config says (world.resolve_timing): otherwise a stall the node
-forgives drops the motors here and the node then faults on a motor reporting disabled while on.
+forgives drops the motors here and the node then faults on a motor reporting disabled while on. The WBC follows the
+same rule (`--timing`, auto = lenient on macOS: `arm_stale` 2.5 s, `ctl_heartbeat` 2 s; the robot, a Pi, keeps its
+0.2 s): measured 2026-11-24, a 678 ms arm-node tick on a loaded Mac with two dynamic arms faulted the strict WBC.
 
 YAML layers (default_sim.yaml, the robot profile's `sim:`, `--config`, overrides) merge with nodes/common/merge.py: a
 dict merges, anything else replaces, a `null` deletes the key (the same rule as the description's layers).
