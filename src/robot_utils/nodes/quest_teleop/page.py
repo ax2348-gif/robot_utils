@@ -178,7 +178,7 @@ RU.sse("events", s => {
   $("#hands").innerHTML = ["left", "right"].map(k => { const h = hands[k] || {};
     const g = h.gripper === null || h.gripper === undefined ? null : Math.max(0, Math.min(1, h.gripper));
     return `<div class="hand"><div class="clutch ${h.valid ? "valid" : ""} ${h.engaged ? "engaged" : ""}" title="${h.engaged ? "clutch engaged" : "clutch released"}"></div>
-      <div style="flex:1"><div>${k}${k === s.config.hand ? ' <span class="ru-muted">(arm)</span>' : ""}</div>
+      <div style="flex:1"><div>${k}${s.config.hands ? (s.config.hands[k] ? ` <span class="ru-muted">(${s.config.hands[k]}${((s.teleop || {}).hands || {})[k] && s.teleop.hands[k].base ? ", base" : ""})</span>` : "") : k === s.config.hand ? ` <span class="ru-muted">(${s.config.ee === "arm" ? "arm" : s.config.ee})</span>` : ""}</div>
       <div class="ru-muted" style="font-size:12px">${!h.valid ? "not tracked" : h.engaged ? "engaged" : h.needs_release ? "release first" : "released"}</div>
       <div class="grip" title="trigger ${g === null ? "–" : g.toFixed(2)}"><i style="left:calc(${g === null ? 0 : g * 100}% - 1px);${g === null ? "display:none" : ""}"></i></div></div></div>`; }).join("");
   // WBC
