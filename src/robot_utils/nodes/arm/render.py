@@ -50,9 +50,9 @@ def _font(px: int):
 
 def box_edges(frames: Sequence, gap: float) -> list:
     """World-space segments of the arm's boxes: [(kind, a, b)], kind = "base" | "link" | "jaw".
-    ``frames``: 8 (pos, R) pairs as /links gives them (joint1..joint6 frames, end_link, tcp)."""
+    ``frames``: N + 2 (pos, R) pairs as /links gives them (joint1..jointN frames, end_link, tcp)."""
     I = (np.zeros(3), np.eye(3))
-    F = {"base": I, "end": frames[-2], **{f"link{i + 1}": frames[i] for i in range(min(6, len(frames) - 2))}}
+    F = {"base": I, "end": frames[-2], **{f"link{i + 1}": frames[i] for i in range(len(frames) - 2)}}
     out = []
 
     def add(T, b, sy, kind):

@@ -221,7 +221,8 @@ class DescriptionNode:
         from ..swerve.constants import FRAME, FRAME_BOTTOM_Z, FRAME_TOP_Z, MODULES, TOP_RAIL_BOTTOM_Z, TOP_Z
         robot = {"frame_size": FRAME, "frame_z": [FRAME_BOTTOM_Z, FRAME_TOP_Z], "top_rail_z": [TOP_RAIL_BOTTOM_Z, TOP_Z],
                  "top_z": TOP_Z,
-                 "modules": [{"name": m.name, "x": m.x, "y": m.y} for m in MODULES]}
+                 "modules": [{"name": m.name, "x": m.x, "y": m.y} for m in MODULES],
+                 "bodies": self._base_bodies(d)}
         from ...robots import ProfileError, arms_of
         try:
             arms = [{"name": a.name, "frame": a.frame, "mirror": a.mirror} for a in arms_of(d)]
@@ -267,6 +268,21 @@ class DescriptionNode:
         if p is None:
             raise KeyError(f"the model has no mesh {component}/{path}")
         return p
+
+    @staticmethod
+    def _base_bodies(d: dict) -> list:
+        """The description's procedural boxes on base_link (e.g. a torso: the OpenArm's column and shoulder block), for
+        drawing: [{name, size [x, y, z] m, T 4x4 in base}]. The base, cameras and URDF parts are drawn otherwise."""
+        from .frames import frame_T
+        out = []
+        for name, c in (d.get("components") or {}).items():
+            if not isinstance(c, dict) or c.get("source") != "procedural" or c.get("type") != "box" \
+                    or c.get("parent") not in ("base_link", "base"):
+                continue
+            m = c.get("mount") or {}
+            T = frame_T({"xyz": m.get("xyz", [0, 0, 0]), "rpy": m.get("rpy", [0, 0, 0])})
+            out.append({"name": name, "size": [float(v) for v in c["size"]], "T": np.round(T, 9).tolist()})
+        return out
 
     def model_bundle(self, opts) -> tuple[bytes, str]:
         """(zip: robot.urdf with relative mesh paths + meshes + model.json, model_version)."""

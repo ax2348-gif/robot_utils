@@ -163,7 +163,8 @@ loadDesc().then(refreshImg); loadCals(); setInterval(loadDesc, 5000);
 // or arm_left / arm_right) at 5 Hz and the gripper gap; read only. Without it the 3D view shows the mount alone.
 (async () => { for (;;){ const names = ((DESC && DESC.arms) || [{name: "arm"}]).map(a => a.name);
   await Promise.all(names.map(async n => { try { const [l, gr] = await Promise.all([RU.api("../" + n + "/links"), RU.api("../" + n + "/gripper")]);
-    ARMS[n] = {frames: l.frames, gap: (gr.gap_mm ?? NaN) / 1000, at: performance.now(), mirror: !!l.mirror}; } catch (_) {} }));
+    ARMS[n] = {frames: l.frames, gap: (gr.gap_mm ?? NaN) / 1000, at: performance.now(), mirror: !!l.mirror,
+              boxes: l.boxes || null}; } catch (_) {} }));
   drawViews(); await new Promise(r => setTimeout(r, 200)); } })();
 </script></body></html>
 """

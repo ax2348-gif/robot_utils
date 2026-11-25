@@ -468,6 +468,9 @@ def create_app(node: ArmNode, start: bool = True, sim: bool = False) -> FastAPI:
         out = {"frames": node.links(), "names": [f"joint{i}" for i in range(1, C.N + 1)] + ["end_link", "tcp"]}
         if getattr(node, "mirror", False):
             out["mirror"] = True                   # a mirrored arm (robots/): drawings mirror its boxes in y
+        if C.ARM_TYPE is not None:                 # another arm type: its own boxes (geometry.py ARM_BOXES)
+            from .geometry import ARM_BOXES
+            out["boxes"] = ARM_BOXES
         return out
 
     # -- settings ---------------------------------------------------------------------------------------

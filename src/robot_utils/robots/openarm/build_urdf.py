@@ -53,7 +53,7 @@ def _box(parent, tag: str, name: str, c, size) -> None:
 
 def gripper(robot: ET.Element) -> None:
     """The reBot gripper on link7 (end_link, the fingers): ARM_BOXES geometry, the reBot URDF's end_link inertia."""
-    from ...nodes.arm.geometry import ARM_BOX_NAMES, ARM_BOXES
+    from ...nodes.arm.geometry import REBOT_BOX_NAMES as ARM_BOX_NAMES, REBOT_BOXES as ARM_BOXES
     j = ET.SubElement(robot, "joint", name="end_joint", type="fixed")
     ET.SubElement(j, "origin", xyz=_f([0, 0, -FLANGE_TO_TIPS]), rpy=_f([0, math.pi / 2, 0]))   # x -> flange -z
     ET.SubElement(j, "parent", link="link7")

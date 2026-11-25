@@ -129,6 +129,13 @@ class SwerveModule(BaseModel):
     y: float = Field(description="m, wheel contact point left of base.")
 
 
+class BaseBody(BaseModel):
+    """A procedural box on base_link (the description's component), for drawing."""
+    name: str = Field(description="The component's name.")
+    size: list[float] = Field(description="m, x y z.")
+    T: list[list[float]] = Field(description="4x4 pose of its centre in base (row-major).")
+
+
 class RobotGeometry(BaseModel):
     """The swerve base's geometry (swerve.constants), for drawing the robot."""
     frame_size: float = Field(description="m, side of the square chassis frame (17 in).")
@@ -139,6 +146,8 @@ class RobotGeometry(BaseModel):
                                      "plate sits.")
     modules: list[SwerveModule] = Field(description="The four swerve modules (wheels), FL, FR, RR, RL order "
                                                     "as in swerve.constants.")
+    bodies: list[BaseBody] = Field(default_factory=list, description="The description's procedural boxes on "
+                                   "base_link (a torso on the base, e.g. the OpenArm's column and shoulder block).")
 
 
 class NominalPose(BaseModel):

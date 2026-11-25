@@ -363,14 +363,16 @@ projector and the projection redone (otherwise the joint box refuses that motion
     world's down; OpenArm's joint origins 2 / 4 / 6 as S / E / W, the arm type's `geometry`), so no spherical-joint
     assumption. The attractor moves along the arm's self-motion only (`v = N (Nᵀ∇ψ) k (ψ*-ψ) / |Nᵀ∇ψ|²`, N the
     TCP Jacobian's null space). `swivel_dir`: **`head`** (default; u from the wrist to a head point `swivel_head`,
-    base_link (0.12, 0, 1.0): the "bring the hand toward the face / look at the hand" direction of the human studies;
-    gives a moderate elbow-out swivel, ~30-40° at the nominal hand poses), **`torso`** (u to the torso centre
-    `swivel_torso`: elbows further out, ~70°, for pulling toward the body), **`motion`** (u along the hand's wanted
+    base_link, the OpenArm profile's (0.12, 0, 1.229): its human-scale eye height; the "bring the hand toward the
+    face / look at the hand" direction of the human studies; gives a moderate elbow-out swivel, ψ* ≈ 50° at the
+    nominal hand pose, vs 61° for the fixed nominal posture), **`torso`** (u to the torso centre `swivel_torso`,
+    the profile's (0.12, 0, 0.95): elbows further out, ≈ 83°, for pulling toward the body), **`motion`** (u along the hand's wanted
     velocity, blended in above 5 cm/s, the head direction while slow: the elbow turns to move the hand easily where
     it is going).
   - **Effort** (`w_effort` 0.3, `k_effort` 1): down the self-motion gradient of `log Σ (τ_g,i / τ_max,i)²`, the
     gravity torque the arm holds relative to each joint's torque limit (pinocchio's gravity derivatives): the "lazy"
-    elbow-down-and-slightly-out posture (alone: ψ ≈ 15° at the nominal hand pose).
+    elbow-down-and-slightly-out posture (alone: ψ ≈ 19-21° at the nominal hand pose, Σ(τ/τmax)² 0.034 / 0.038 vs
+    the nominal posture's 0.042 / 0.047; with the defaults the elbow settles at ψ ≈ 48°, 2° below ψ*).
   - **Joint centering** (`w_center` 0.1, `k_center` 0.1 rad/s): toward mid-range on the shoulder and wrist joints
     (the arm type's `geometry.centering`; not the elbow), a light RULA-like comfort term.
   - **Arm proximity** (`w_arm_proximity`, 0 = off; per robot profile: the OpenArm's `wbc:` block sets 30; off with
@@ -387,13 +389,15 @@ projector and the projection redone (otherwise the joint box refuses that motion
   `w_null_posture`; kept for comparison.
 
 Tests (`tests/test_openarm.py`): the EE error history with every null-space term on matches the one with none,
-within 2 mm on 0.07 m reaches (the transient; the reach itself to < 1 mm); the elbow settles on ψ* within 2° (swivel
+within 2 mm on 0.07 m reaches (the transient; the reach itself to < 1 mm), and while the hands sweep fast (a ~2.4
+cm lag behind reactive targets) within 5 mm (measured 3.2-3.7 mm: the null-space motion shares the joints' speed /
+acceleration caps); the elbow settles on ψ* within 2° (swivel
 alone) / 6° (with effort and centering) for three hand poses; ψ* and ψ change by < 0.5° per 10 ms tick as the hands
 sweep (and the model is continuous along a dense line of hand poses); an elbow pushed ±0.4 (scaled) along the
 self-motion returns within 1.5°, the hand within 1 mm; effort alone holds less gravity torque than the nominal
 posture at four hand poses (mean ratio < 0.95); with targets drawing the left forearm onto the right elbow the
-proximity term keeps the smallest upper-arm / forearm clearance larger (6 → 14 mm minimum, 11 → 41 mm settled) with
-the hands still on target; far apart it changes nothing (identical joints tick for tick).
+proximity term keeps the smallest upper-arm / forearm clearance larger (17.2 → 19.7 mm during the reach, where the
+elbow's swivel speed is capped; 27.1 → 42.4 mm settled) with the hands still on target; far apart it changes nothing (identical joints tick for tick).
 
 Known limits of v1 (measured in the tests): a velocity-level QP can end in a local minimum with the arm at a joint
 limit (a target behind and below the base): the error stays, reported (`limited_by` joint_limit), no yank. With

@@ -22,6 +22,9 @@ joint_acc: [20.0, 20.0, 20.0, 20.0, 60.0, 60.0, 60.0]
 # the arm node's jam detection: |measured torque - gravity model| bands (N m per joint): ESTIMATES, scaled from the
 # reBot's draft bands (1.0-4.0 N m on its DM4340 joints, 0.6-0.8 on its DM4310s) by the motors' torque
 jam_bands: [6.0, 6.0, 4.0, 4.0, 0.8, 0.8, 0.6]
+# the arm page's view centre (m, the arm's base_link): the arm hangs from its shoulder, its workspace below and ahead
+# (the reBot's, standing on its plate: 0.12, 0, 0.2)
+view_centre: [0.2, 0.0, -0.3]
 # the WBC's human-like posture of the redundant arm (nodes/wbc/humanlike.py): the shoulder, elbow and wrist points are
 # joint origins (indices into joint1..joint7): joint2 (on joint1's axis: the shoulder centre), joint4 (the elbow),
 # joint6 (= joint7's origin: the wrist centre). Upper arm 0.22 m, forearm 0.216 m.

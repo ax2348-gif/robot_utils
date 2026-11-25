@@ -15,7 +15,16 @@ import numpy as np
 
 from .geometry import ARM_BOXES, ARM_BOX_NAMES
 
-LINK_INDEX = {"link1": 0, "link2": 1, "link3": 2, "link4": 3, "link5": 4, "link6": 5, "end": 6}
+
+
+def frame_of(frames: list, name: str) -> np.ndarray:
+    """A box frame's 4x4 among ``frames`` (joint1..jointN, end_link, tcp): ``linkN`` = jointN's, ``end`` = end_link's,
+    ``base`` = the arm frame."""
+    if name == "base":
+        return np.eye(4)
+    if name == "end":
+        return frames[-2]
+    return frames[int(name[4:]) - 1]
 
 # The finger prong (geometry.py, "jaw" box, finger frame = end_link moved gap/2 along y): its inner face
 # is at y = 0 of the finger frame, it runs from the fingertip (x = 0) back to x = -58.9 mm, 13.6 mm thick,
@@ -56,7 +65,7 @@ def finger_frames(E: np.ndarray, gap: float) -> dict:
 def body(frames: list, gap: float) -> dict:
     """Gripper points, finger geometry and every arm box at one configuration, in the arm frame.
 
-    frames: 8 4x4 arrays (joint1..6, end_link, tcp) in the arm frame; gap: m (clipped to [0, 0.057]).
+    frames: N + 2 4x4 arrays (joint1..N, end_link, tcp) in the arm frame; gap: m (clipped to [0, 0.057]).
     Returns numpy values; the node turns them into JSON in both frames.
     """
     g = float(min(max(gap, 0.0), 0.057))
@@ -79,6 +88,6 @@ def body(frames: list, gap: float) -> dict:
             for side, (F, sgn) in finger_frames(E, g).items():
                 boxes.append((f"{side} {n}", "finger", _box_corners(F, b, sgn), _box_pose(F, b, sgn)))
             continue
-        T = np.eye(4) if b[0] == "base" else frames[LINK_INDEX[b[0]]]
+        T = frame_of(frames, b[0])
         boxes.append((n, b[0], _box_corners(T, b), _box_pose(T, b)))
     return {"gap": g, "end_link": E, "tcp": TCP, "approach": x, "jaw_axis": y, "up": z, "jaws": jaws, "boxes": boxes}

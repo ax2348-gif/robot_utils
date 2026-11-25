@@ -45,6 +45,7 @@ class ArmType:
     # term (upper arm and forearm only)
     geometry: Optional[dict] = None
     jam_bands: tuple = ()       # the arm node's jam detection bands (N m per joint)
+    view_centre: tuple = (0.12, 0.0, 0.2)   # m, arm frame: where the arm page's view centres (its workspace)
 
     def public(self) -> dict:
         return asdict(self)
@@ -69,7 +70,8 @@ def load(name: str, urdf: Optional[str] = None) -> Optional[ArmType]:
     return ArmType(name=r["name"], dof=int(r["dof"]), kp=t(r["kp"]), kd=t(r["kd"]), tau_scale=t(r["tau_scale"]),
                    torque_max=t(r["torque_max"]), gripper_torque_max=float(r["gripper_torque_max"]),
                    joint_vel=t(r["joint_vel"]), joint_acc=t(r["joint_acc"]), g_kp=g_kp, g_kd=g_kd, urdf=urdf,
-                   geometry=r.get("geometry"), jam_bands=t(r["jam_bands"]))
+                   geometry=r.get("geometry"), jam_bands=t(r["jam_bands"]),
+                   view_centre=t(r.get("view_centre", (0.12, 0.0, 0.2))))
 
 
 def current() -> Optional[dict]:
@@ -87,3 +89,54 @@ def joint_limits(urdf: str, joints) -> dict:
         lim = r.find(f"joint[@name='{n}']/limit")
         out[n] = (float(lim.get("lower")), float(lim.get("upper")))
     return out
+
+
+@lru_cache(maxsize=None)
+def arm_boxes(urdf: str) -> tuple[list, list]:
+    """(boxes, names) of an arm type's arm drawn as boxes, in arm/geometry.py's ARM_BOXES format ``[frame, cx, cy,
+    cz, sx, sy, sz]`` (mm, axis-aligned in the frame): ``base`` and ``link1``..``linkN`` each the bounding box of
+    that link's collision meshes in its frame (the URDF's collision origins applied; a link without geometry, the
+    OpenArm's link7 flange, has none), then the reBot gripper's own ``end`` and ``finger`` boxes (the gripper these
+    arms carry). The frames are the arm node's GET links frames: link i's is joint i's (a URDF joint's frame is its
+    child link's), ``end`` = end_link."""
+    import math
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    import numpy as np
+
+    from ..nodes.arm.geometry import REBOT_BOX_NAMES, REBOT_BOXES
+    from ..nodes.description.model import _mesh_points
+    root = ET.parse(urdf).getroot()
+    boxes, names = [], []
+    for lk in root.findall("link"):
+        n = lk.get("name")
+        frame = "base" if n == "base_link" else n
+        if frame != "base" and not (n.startswith("link") and n[4:].isdigit()):
+            continue
+        pts = []
+        for col in lk.findall("collision"):
+            mesh = col.find("geometry/mesh")
+            if mesh is None:
+                continue
+            o = col.find("origin")
+            xyz = [float(v) for v in ((o.get("xyz") if o is not None else None) or "0 0 0").split()]
+            r, p, y = [float(v) for v in ((o.get("rpy") if o is not None else None) or "0 0 0").split()]
+            cr, sr, cp, sp, cy, sy = math.cos(r), math.sin(r), math.cos(p), math.sin(p), math.cos(y), math.sin(y)
+            Rm = np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+                           [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr], [-sp, cp * sr, cp * cr]])
+            scale = [float(v) for v in (mesh.get("scale") or "1 1 1").split()]
+            P = _mesh_points((Path(urdf).parent / mesh.get("filename")).resolve(), scale)
+            with np.errstate(all="ignore"):     # spurious FP flags from Accelerate's matmul (macOS)
+                pts.append(P @ Rm.T + np.asarray(xyz))
+        if not pts:
+            continue
+        P = np.vstack(pts) * 1000.0
+        lo, hi = P.min(axis=0), P.max(axis=0)
+        boxes.append([frame, *[round(float(v), 1) for v in (lo + hi) / 2], *[round(float(v), 1) for v in hi - lo]])
+        names.append("mount" if frame == "base" else frame)
+    for b, n in zip(REBOT_BOXES, REBOT_BOX_NAMES):
+        if b[0] in ("end", "finger"):
+            boxes.append(list(b))
+            names.append(n)
+    return boxes, names

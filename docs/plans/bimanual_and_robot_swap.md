@@ -154,14 +154,29 @@ flange instead of OpenArm's pinch gripper.
   README (source, licence, what was changed) and the generator `build_urdf.py` (upstream's xacro-expanded example
   URDF, no xacro needed). Upstream's own left and right models (no mirroring), their inertias and joint limits
   (efforts 40/40/27/27/7/7/7 N m), collision STLs as visuals (the visual meshes are COLLADA).
-- **Mounting**: each arm's `base_link` at x 0.12, y ±0.03 (OpenArm's body places its arms 0.03 m off its centre
-  line), **0.70 m** above the floor. OpenArm's own body would put them at 0.92 m on our base: too high for a 0.30 m
-  tabletop or the rings. Reach was checked by sampling the arm's kinematics within its limits (fingertips 0.30-0.36 m
-  above the floor, the tool within 60° of down): out to x 0.62 m, 95 % within 0.54 m in line with the shoulder; on
-  the rings (fingertips 0-5 cm above the ring top, tool within 45° of down, 60k samples per arm): right arm 112 / 21
-  hits on the outer / inner ring, left 71 / 17 (the reBot bimanual: 169 / 83). The rings now centre on the robot
+- **Mounting, human scale** (owner's rule): the shoulders at the shoulder height of a human whose arms are
+  OpenArm's size. OpenArm's upper arm (joint2's origin, the shoulder centre, to joint4's, the elbow) is 0.220 m, its
+  forearm (to joint6's origin, the wrist centre) 0.216 m (the URDF). Winter's anthropometric segment lengths (D. A.
+  Winter, *Biomechanics and Motor Control of Human Movement*, 4th ed. 2009, after Drillis & Contini 1966): upper arm
+  0.186 H, forearm 0.146 H, shoulder height 0.818 H. Shoulder to wrist 0.436 m = 0.332 H gives **H = 1.313 m** and
+  **shoulder height 1.074 m** (each arm's `base_link`: the shoulder centre lies in its plane), x 0.12, y ±0.03
+  (OpenArm's body places its arms 0.03 m off its centre line). The torso (column + shoulder block, procedural) spans
+  the base's top (0.222 m) to 1.164 m; the head camera at the human's eye height 0.936 H = 1.229 m, pitched 40° down.
+  The work surface (table top, rings) follows the robot: the sim config's new `scene.work_top` (the reBot's mount +
+  0.08 = 0.302 m by default), the profile's **0.70 m** (a standing light-work surface 10-15 cm below this human's
+  elbow, 0.632 H = 0.83 m). At the old 0.302 m these arms cannot reach the surface ahead of the base at all (the
+  fingertips go no lower than ~0.44 m). Reach at 0.70 m (fingertips 0-5 cm above it, the tool within 45° of down;
+  sampled within the joint limits): out to x 0.63 m ahead of the base centre, 95 % within 0.44 m; on the rings (60k
+  samples per arm): right 119 / 17 hits on the outer / inner ring, left 92 / 22. The rings centre on the robot
   profile's right arm mount (`World.ring_mount_y`, from the model's `frames_in_base`): the reBot's −0.146 m as
-  before, the OpenArm's −0.03 m.
+  before, the OpenArm's −0.03 m. The nominal posture (start pose): fingertips 0.34 m ahead of and 0.30 m below the
+  shoulder (7 cm over the surface), the tool 50° down, the elbows out.
+- **Block views** (the description page's 3D / top / side / front wireframes, the arm page's view, the description
+  node's `variant=boxes` model, the agent render): an arm type's own boxes (`arm_types.arm_boxes`: each link's
+  collision-mesh bounds, then the reBot gripper's boxes on end_link), served by its arm node's `GET links` (`boxes`)
+  and used per arm; any joint count (end_link = the second-to-last frame); the torso drawn under the arms (GET
+  description's `robot.bodies`). Before, OpenArm was drawn with the reBot's arm boxes on its frames, the gripper on
+  joint 7, and the arms floated over the base.
 - **Arm type seam** (`robots/arm_types.py`, `robots/openarm/arm_type.yaml`): DOF, MIT gains (OpenArm's), torque
   limits (the Damiao motors: DM8009 joints 1-2, DM4340 3-4, DM4310 5-7), the arm node's speed / acceleration caps,
   jam bands, the gripper (the reBot's), the WBC's human-like geometry. `rebot` keeps every existing path. The arm
