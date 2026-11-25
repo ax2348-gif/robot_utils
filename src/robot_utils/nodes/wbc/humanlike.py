@@ -152,6 +152,7 @@ class Humanlike:
     def prepare(self, q: np.ndarray) -> None:
         """Kinematics, joint Jacobians and the gravity derivatives at q (once per tick, before terms())."""
         m = self.m
+        self._planned_this_tick = False                   # at most one swivel trace per tick (the arms in turn)
         self._qa = {k: np.array(q[m.arm_q[k]]) for k in self.arms}
         pin.forwardKinematics(m.model, m.data, q)
         pin.computeJointJacobians(m.model, m.data, q)
@@ -226,8 +227,48 @@ class Humanlike:
                             out[arm].append((w, along(N.get(arm), g, dd)))
         return out, best
 
-    def terms(self, name: str, base, v_hand: np.ndarray, dt: float, diag: dict, N=None) -> list:
-        """[(w, v)]: the swivel, effort and centering attractors of the arm ``name`` (arm joints, rad/s)."""
+    def _planner(self, name):
+        from .swivel_feasible import SwivelPlanner
+        pl = self.__dict__.setdefault("_planners", {})
+        if name not in pl:
+            a, mdl = self.arms[name], self.m.model
+            pl[name] = SwivelPlanner(self.m, name, mdl.names[a.S], mdl.names[a.E], mdl.names[a.W], a.sign)
+        return pl[name]
+
+    def _feasible_target(self, name, base, tg, psi_pref, t):
+        """The limit-aware swivel target (swivel_feasible.py) for the target pose (the lookahead: while tracking it is
+        the hand's own pose): the human-like preference clipped into the elbow's room within the joint limits. The room
+        is re-planned every ``swivel_plan_period`` s (the arms in turn), the preference clipped into it every tick;
+        (psi target or None, status, room)."""
+        cfg, m = self.cfg, self.m
+        cache = self.__dict__.setdefault("_feas", {})
+        c = cache.get(name)
+        due = c is None or t - c["t"] >= cfg.swivel_plan_period or t < c["t"]
+        if due and not self.__dict__.get("_planned_this_tick"):
+            from .swivel_feasible import choose
+            x, y, yaw = base
+            Tb = pin.SE3(pin.rpy.rpyToMatrix(0.0, 0.0, yaw), np.array([x, y, 0.0])).inverse()
+            Tg = Tb * pin.SE3(np.asarray(tg.R, float), np.asarray(tg.p, float))
+            lo, hi = m.arm_limits(name)
+            tr = self._planner(name).trace(self._qa[name], Tg, lo, hi, cfg.null_limit_margin)
+            room, status = choose(tr, psi_pref)
+            c = cache[name] = {"t": t, "room": room, "status": status}
+            self._planned_this_tick = True
+        if c is None:
+            return None, "pending", None                  # not planned yet (the other arm's turn)
+        if c["room"] is None:
+            return None, "unreachable", None
+        a, b = c["room"]
+        mid = 0.5 * (a + b)
+        pref = mid + wrap(psi_pref - mid)                  # the preference, unwrapped near the room
+        tgt = min(max(pref, a), b)
+        status = c["status"] if c["status"] == "re-posing" else ("ok" if tgt == pref else "limited")
+        return tgt, status, (a, b)
+
+    def terms(self, name: str, base, v_hand: np.ndarray, dt: float, diag: dict, N=None, tg=None,
+              t: float = 0.0) -> list:
+        """[(w, v)]: the swivel, effort, centering and joint-limit attractors of the arm ``name`` (arm joints, rad/s).
+        ``tg``: the arm's target this tick (the limit-aware swivel's lookahead pose)."""
         cfg, m = self.cfg, self.m
         a = self.arms[name]
         iv = m.arm_v[name]
@@ -251,6 +292,12 @@ class Humanlike:
                     u = u / max(np.linalg.norm(u), 1e-9)
             lo, hi = math.radians(cfg.swivel_range[0]), math.radians(cfg.swivel_range[1])
             tgt = swivel_target(S, E, W, u, a.sign, lo, hi, cfg.swivel_beta)
+            status, room = "ok", None
+            if cfg.swivel_limit_aware and tg is not None:
+                psi_t, status, room = self._feasible_target(name, base, tg, tgt, t)
+                if status != "pending":
+                    # no feasible arm angle at the target pose (this branch): hold the elbow where it is
+                    tgt = psi if psi_t is None else psi + wrap(psi_t - psi)
             prev = self.psi_star.get(name)
             ps = tgt if prev is None else prev + min(1.0, dt / cfg.swivel_tau) * wrap(tgt - prev)
             self.psi_star[name] = ps
@@ -261,7 +308,7 @@ class Humanlike:
             pm = swivel_angles(S - dS, E - dE, W - dW, a.sign)
             grad = np.angle(np.exp(1j * (pp - pm))) / (2 * h)
             out.append((cfg.w_swivel, along(N, grad, cfg.k_swivel * wrap(ps - psi))))
-            diag.setdefault("swivel", {})[name] = {"psi": psi, "psi_star": ps}
+            diag.setdefault("swivel", {})[name] = {"psi": psi, "psi_star": ps, "status": status, "room": room}
         if cfg.w_effort > 0:
             tg = self._g[iv] / a.tau_max
             eff = float(tg @ tg)
@@ -277,4 +324,16 @@ class Humanlike:
             mid, half = 0.5 * (lo_ + hi_), np.maximum(0.5 * (hi_ - lo_), 1e-3)
             v[a.center] = cfg.k_center * (mid - qa)[a.center] / half[a.center]
             out.append((cfg.w_center, v))
+        if cfg.w_limit > 0:
+            # joint-limit repulsion: within limit_band of a limit, the joint is moved away along the self-motion at
+            # limit_speed s with weight w_limit s^2 (s = (band - distance) / band): exactly zero outside the band
+            lo_, hi_ = m.arm_limits(name)
+            qa = self._qa[name]
+            for i in range(len(iv)):
+                for dist, away in ((qa[i] - lo_[i], 1.0), (hi_[i] - qa[i], -1.0)):
+                    if dist < cfg.limit_band:
+                        s = min(1.0, (cfg.limit_band - dist) / cfg.limit_band)
+                        g = np.zeros(len(iv))
+                        g[i] = away
+                        out.append((cfg.w_limit * s * s, along(N, g, cfg.limit_speed * s)))
         return out

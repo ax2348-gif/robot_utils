@@ -128,25 +128,15 @@ class Config:
     w_arm_proximity: float = 0.0
     proximity_clearance: float = 0.05
     proximity_speed: float = 0.2    # m/s: the wanted separation speed at contact (s = 1)
-    # reconfiguration out of a joint-limit local minimum (a redundant arm; wbc/reconfigure.py): stalled = the EE
-    # error above reconf_err / reconf_rot, not improving over reconf_stall_s, a joint within reconf_limit_band of a
-    # limit; then an IK for the target (reconf_seeds random seeds + the nominal posture, reconf_iters iterations per
-    # tick) and a joint-space attractor (weight reconf_weight, gain reconf_k, at most reconf_speed rad/s per joint)
-    reconfigure: bool = True
-    reconf_err: float = 0.005       # m
-    reconf_rot: float = 0.0524      # rad (3 deg)
-    reconf_stall_s: float = 0.4     # s
-    reconf_limit_band: float = 0.02  # rad
-    reconf_seeds: int = 12
-    reconf_iters: int = 20          # IK iterations per tick (each ~50 us)
-    reconf_weight: float = 5.0
-    reconf_k: float = 2.0           # 1/s
-    reconf_speed: float = 1.0       # rad/s
-    reconf_abort_pos: float = 0.05  # m: the target moved this far from the one searched for: abort
-    reconf_abort_rot: float = 0.35  # rad
-    reconf_timeout: float = 6.0     # s
-    reconf_excursion: float = 0.25  # m: the hand leaving its target by this much more than when the move began: abort
-    reconf_cooldown: float = 2.0    # s between attempts
+    # limit-aware swivel (wbc/swivel_feasible.py): the swivel target clipped into the elbow's room within the joint
+    # limits (minus null_limit_margin) at the target pose, re-planned every swivel_plan_period s (the arms in turn)
+    swivel_limit_aware: bool = False  # opt-in: measured no coverage gain, up to 18 ms p99 per tick (docs/wbc.md)
+    swivel_plan_period: float = 0.1  # s
+    # joint-limit repulsion in the null space: within limit_band of a limit, away at limit_speed s (rad/s), weight
+    # w_limit s^2 (s = (band - distance) / band); exactly zero outside the band (0 = off)
+    w_limit: float = 0.0            # opt-in: 10 measured no gain (docs/wbc.md "Near the joint limits")
+    limit_band: float = 0.15        # rad
+    limit_speed: float = 0.5        # rad/s
     k_posture: float = 1.0          # 1/s
     tie_speed: float = 0.05         # m/s: posture and manipulability act fully at this desired EE speed, scaled
                                     # down below it (0 when the task is satisfied: no self-motion)
@@ -250,7 +240,7 @@ def make_config(changes: Optional[dict] = None, base: Optional[Config] = None) -
         raise ValueError("swivel_dir must be head, torso or motion")
     if not c.swivel_range[0] < c.swivel_range[1]:
         raise ValueError("swivel_range must be [low, high] degrees, low < high")
-    nonneg = ("w_min", "w_null_posture", "w_swivel", "w_effort", "w_center", "w_arm_proximity", "lead_delay", "w_manip", "w_base_free", "lm_singular", "posture_weight", "w_base_flat",
+    nonneg = ("w_min", "w_null_posture", "w_swivel", "w_effort", "w_center", "w_arm_proximity", "w_limit", "lead_delay", "w_manip", "w_base_free", "lm_singular", "posture_weight", "w_base_flat",
               "w_base_flat_yaw", "base_start_charge")   # 0 = off
     pos = [f.name for f in fields(Config) if f.type in ("float", float) and f.name not in ("damping", "reach")]
     for k in pos:

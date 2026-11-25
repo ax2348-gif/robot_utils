@@ -233,6 +233,7 @@ class WbcNode:
         kp0, ml0, _ = default_arm_gains()
         check_lead_torque(self.cfg.lead_torque, kp0, ml0)
         self.lead_binds = 0                 # ticks the lead bound bound (any joint; since start)
+        self._posture_status: dict = {}       # EE -> the elbow's last limit-aware status (events on change)
         self.clock = clock
         self.name = name
         self.swerve_target, self.estimator_target = swerve, estimator
@@ -892,6 +893,18 @@ class WbcNode:
                 self.limited_counts[out.limited_by] = self.limited_counts.get(out.limited_by, 0) + 1
             if out.diag.get("lead_binding"):
                 self.lead_binds += 1
+            for e, sw in (out.diag.get("swivel") or {}).items():     # the elbow's limit-aware status: an event on change
+                st_ = sw.get("status")
+                prev = self._posture_status.get(e)
+                if st_ in ("ok", "limited", "re-posing", "unreachable") and st_ != prev:
+                    self._posture_status[e] = st_
+                    if prev is not None or st_ != "ok":
+                        msg = {"ok": "elbow back at its human-like angle",
+                               "limited": "elbow held inside its room: the human-like angle is beyond the joint limits",
+                               "re-posing": "elbow re-posing into its room within the joint limits (the hand stays)",
+                               "unreachable": "this hand pose is unreachable from this arm configuration within the "
+                                              "joint limits (another IK branch would need the hand to move)"}[st_]
+                        self.events.add(f"{e}: {msg}", "warn" if st_ == "unreachable" else "info")
             self.state = ("idle" if not self.armed else "holding" if why_hold else
                           "tracking" if any(t is not None for t in targets.values()) else "idle")
             self._hold_reason = why_hold
@@ -1398,7 +1411,21 @@ class WbcNode:
             lead_dev=None if ld is None else [float(x) for x in ld["dev"]],
             kp=None if ctl is None or ctl.kp.get(e) is None else [float(x) for x in ctl.kp[e]],
             max_lead=None if ctl is None else ctl.max_lead.get(e),
-            lead=None if ctl is None or e not in ctl.kp else [float(x) for x in ctl.lead(e)])
+            lead=None if ctl is None or e not in ctl.kp else [float(x) for x in ctl.lead(e)],
+            posture=self._posture_doc(e, out))
+
+    @staticmethod
+    def _posture_doc(e: str, out) -> Optional[dict]:
+        """A redundant arm's elbow (docs/wbc.md "Null-space posture"): its swivel, the target, the limit-aware status
+        (ok | limited: the human-like angle is outside the elbow's room within the joint limits, re-posing: the elbow
+        is moving back into it, unreachable: no arm angle of this branch fits the target within the limits) and the
+        room (rad); None for a 6-joint arm."""
+        sw = ((out.diag.get("swivel") or {}).get(e) if out is not None else None)
+        if not sw:
+            return None
+        r = lambda v: None if v is None else round(float(v), 4)    # noqa: E731
+        return {"psi": r(sw.get("psi")), "psi_target": r(sw.get("psi_star")), "status": sw.get("status"),
+                "room": None if sw.get("room") is None else [r(v) for v in sw["room"]]}
 
     # -- runtime config ------------------------------------------------------------------------------
 
@@ -1566,7 +1593,8 @@ def arm_block(sn: dict, now: float, target) -> dict:
                      "torque": (r6(np.asarray(sn["kp"]) * np.asarray(dev))
                                 if dev is not None and sn["kp"] is not None else None),
                      "binding": sn["lead_binding"],
-                     "binds": sn["lead_binds"]}}
+                     "binds": sn["lead_binds"]},
+            "posture": sn.get("posture")}
 
 
 @dataclass

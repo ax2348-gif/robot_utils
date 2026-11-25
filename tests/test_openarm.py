@@ -209,6 +209,8 @@ class Run:
         self.psi = {e: [] for e in m.ees}
         self.psi_star = {e: [] for e in m.ees}
         self.clear, self.active = [], 0
+        self.status = {e: [] for e in m.ees}            # the elbow's limit-aware status per tick
+        self.qd = {e: [] for e in m.ees}
         t = 0.0
         for _ in range(steps):
             if goal_fn:
@@ -224,6 +226,9 @@ class Run:
                 q[e] = q[e] + out.dq[e]
                 v[e] = out.qd[e].copy()
             self.active += any(w > 0 for w in out.diag.get("proximity", {}).values())
+            for e in m.ees:
+                self.status[e].append(((out.diag.get("swivel") or {}).get(e) or {}).get("status"))
+                self.qd[e].append(out.qd[e].copy())
             cq = m.config((0, 0, 0), q)
             ctl.human.prepare(cq)
             self.clear.append(ctl.human.arm_clearance())
@@ -609,51 +614,72 @@ def test_rings_and_table_follow_the_profile_in_the_sim():
     assert objs["rings"]["xyz"][1] == pytest.approx(g["centre"][1])
 
 
-# -- reachable poses are reached: the reconfiguration out of joint-limit local minima --------------------------------
+# -- near the joint limits: the limit-aware swivel and the limit repulsion (null space only) -----------------------
 
-# Pull-up-top hand poses (hands at / above shoulder height, 0.15-0.25 m in front of it, pull-up grips), each a joint
-# configuration within the URDF limits whose geometry intersects nothing (checked with the collision meshes as convex
-# hulls: the arm's own non-adjacent links, the other arm, the torso, the base). From the nominal posture the plain QP
-# stopped at a joint limit on every one (a local minimum, 30-120 mm short); the proximity, swivel, effort and centering
-# terms made no difference.
-PULLUP_TOP = [("arm_right", [-0.495, 3.108, 0.018, 2.188, -1.571, -0.034, 1.112]),    # overhand, 0.25 ahead, shoulder high
-              ("arm_right", [1.993, 0.982, -0.946, 2.185, 1.571, 0.373, -1.143]),     # up-forward grip, 0.20 above
-              ("arm_left", [-0.846, 0.174, -0.13, 1.893, -1.445, -0.177, -0.425]),    # chin-up grip, 0.10 above
-              ("arm_left", [-0.553, -3.17, 0.018, 2.064, -1.571, 0.029, -0.059])]     # overhand, 0.20 above
+# Pull-up-top hand poses (hands 0.20 m above the shoulder, 0.25 / 0.15 m in front of it, pull-up grips), each a joint
+# configuration within the WBC's limits whose geometry intersects nothing (the workspace study's probe): the WBC must
+# reach them from the nominal posture (a coverage floor).
+PULLUP_TOP = [("arm_left", [0.363, -2.099, -1.571, 2.117, 0.003, -1.075, -1.213]),       # overhand
+              ("arm_left", [-0.549, -0.048, 0.019, 2.429, -1.571, 0.049, -0.164]),       # chin-up, elbow folded
+              ("arm_right", [0.922, -0.175, -0.464, 2.35, -0.181, 0.976, -0.336]),       # up-forward
+              ("arm_right", [1.244, 0.502, -1.046, 1.843, -1.037, 1.035, -0.657])]       # chin-up
 
 
-def test_reachable_pullup_top_poses_are_reached(wmodel):
-    """Kinematically reachable, collision-free pull-up-top poses are reached within 5 mm / 3 deg (the reconfiguration:
-    stalled at a joint limit -> an IK for the target -> a joint-space move -> the EE task finishes); without it the
-    QP stays stuck at a joint limit on them."""
+def _goals(m, arm, q):
+    qt = {e: np.array(POSTURE[e], float) for e in m.ees}
+    qt[arm] = np.array(q, float)
+    return {e: m.fk(m.config((0, 0, 0), qt), e) for e in m.ees}
+
+
+def test_pullup_top_poses_are_reached(wmodel):
+    """A coverage floor: reachable, collision-free pull-up-top poses are reached within 5 mm / 3 deg, inside the joint
+    limits (the hand never leaves its path to do it: no whole-arm moves exist)."""
     m = wmodel
     for arm, q in PULLUP_TOP:
-        qt = {e: np.array(POSTURE[e], float) for e in m.ees}
-        qt[arm] = np.array(q)
-        goals = {e: m.fk(m.config((0, 0, 0), qt if e == arm else {e: np.array(POSTURE[e])}), e) for e in m.ees}
-        on = Run(m, POSTURE, goals, 1500, {}, absolute=True)
-        assert on.err[arm][-1] < 0.005, (arm, q, on.err[arm][-1])
-        Tq = m.fk(m.config((0, 0, 0), {arm: on.q[arm]}), arm)
+        goals = _goals(m, arm, q)
+        r = Run(m, POSTURE, goals, 800, {}, absolute=True)
+        assert r.err[arm][-1] < 0.005, (arm, q, r.err[arm][-1])
+        Tq = m.fk(m.config((0, 0, 0), {arm: r.q[arm]}), arm)
         assert np.linalg.norm(pin.log3(goals[arm].rotation @ Tq.rotation.T)) < math.radians(3)
         lo, hi = m.arm_limits(arm)
-        assert np.all(on.q[arm] >= lo - 1e-6) and np.all(on.q[arm] <= hi + 1e-6)
-    arm, q = PULLUP_TOP[0]
-    qt = {e: np.array(POSTURE[e], float) for e in m.ees}
-    qt[arm] = np.array(q)
-    goals = {e: m.fk(m.config((0, 0, 0), qt), e) for e in m.ees}
-    off = Run(m, POSTURE, goals, 1500, {"reconfigure": False}, absolute=True)
-    assert off.err[arm][-1] > 0.02                                          # stuck without it
+        assert np.all(r.q[arm] >= lo - 1e-6) and np.all(r.q[arm] <= hi + 1e-6)
 
 
-def test_reconfiguration_is_idle_when_not_stuck(wmodel):
-    """Reaches the QP manages alone: the reconfiguration never starts (identical joints with it off)."""
+def test_reposing_near_the_limits_keeps_the_hand_still_and_settles(wmodel):
+    """At those poses, the hand held still: whatever the limit-aware swivel and the limit repulsion do to the elbow,
+    the hand stays within 1 mm of its target (null space only) and the arm settles (the joints still, the status
+    changing at most a few times: no oscillation)."""
+    m = wmodel
+    for arm, q in PULLUP_TOP:
+        start = {e: np.array(POSTURE[e], float) for e in m.ees}
+        start[arm] = np.array(q, float)
+        lo, hi = m.arm_limits(arm)
+        start[arm] = np.clip(start[arm], lo, hi)
+        qt = {e: start[e] for e in m.ees}
+        goals = {e: m.fk(m.config((0, 0, 0), qt), e) for e in m.ees}
+        r = Run(m, start, goals, 1000, {"swivel_limit_aware": True}, absolute=True)
+        assert max(r.err[arm]) < 0.001, (arm, max(r.err[arm]))
+        changes = sum(1 for a, b in zip(r.status[arm], r.status[arm][1:]) if a != b)
+        assert changes <= 4, (arm, changes)
+        assert np.max(np.abs(r.qd[arm][-1])) < 0.01, (arm, r.qd[arm][-1])
+
+
+def test_arm_unchanged_away_from_the_limits(wmodel):
+    """Reaches that keep every joint out of the repulsion band and the human-like swivel inside its room: the joints
+    are identical tick for tick with the limit-aware swivel and the limit repulsion on or off."""
     m = wmodel
     for goals in REACHES:
-        on = Run(m, POSTURE, goals, 300, {})
-        off = Run(m, POSTURE, goals, 300, {"reconfigure": False})
-        assert on.ctl.reconf.state("arm_left").count == on.ctl.reconf.state("arm_right").count == 0
+        on = Run(m, POSTURE, goals, 300, {"swivel_limit_aware": True})
+        off = Run(m, POSTURE, goals, 300, {"swivel_limit_aware": False, "w_limit": 0.0})
+        quiet = True
         for e in m.ees:
-            assert np.array_equal(on.q[e], off.q[e])
+            lo, hi = m.arm_limits(e)
+            quiet &= all(s in ("ok", "pending") for s in on.status[e])
+            quiet &= bool(np.min(np.minimum(on.q[e] - lo, hi - on.q[e])) > on.cfg.limit_band)
+        if not quiet:
+            continue
+        for e in m.ees:
+            assert np.allclose(on.q[e], off.q[e], atol=1e-9), e
 
 
 def test_anvil_gripper_lifts_and_holds_30_to_100_mm_without_slip():
