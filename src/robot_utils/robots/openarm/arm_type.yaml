@@ -1,0 +1,38 @@
+# OpenArm v2.0 arm with the reBot parallel gripper (README.md): what the arm node, the sim and the WBC need of an arm
+# that is not the reBot (robots/arm_types.py). Joint order joint1..joint7.
+name: openarm_v2
+dof: 7
+# the MIT gains: OpenArm's own (openarm_description assets/arm/openarm_v2.0/config/control/control_gains.yaml)
+kp: [70.0, 70.0, 70.0, 60.0, 10.0, 10.0, 10.0]
+kd: [2.75, 2.5, 2.0, 2.0, 0.7, 0.6, 0.5]
+tau_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]   # the gravity feedforward: the model's torque (no calibration yet)
+# torque limits at the output (N m): OpenArm's joint efforts (config/joint/joint_limits.yaml), the peak torques of the
+# Damiao motors they match: DM8009 (joints 1-2), DM4340 (3-4), DM4310 (5-7) (openarm_can supports these; the mapping
+# is inferred from the efforts, not from a joint -> motor table)
+torque_max: [40.0, 40.0, 27.0, 27.0, 7.0, 7.0, 7.0]
+# the gripper: the reBot's (its DM4310, its gains: the reBot soft profile's)
+gripper: rebot
+gripper_torque_max: 7.0
+gripper_kp: 1.0                       # the gripper's MIT gains: the reBot soft profile's (rebotarm_dm_soft.yaml)
+gripper_kd: 0.05
+# the arm node's hard joint speed / acceleration caps: our policy, as the reBot's (OpenArm's motors allow 16.8 rad/s
+# on joints 1-2, 5.4 on 3-4, 20.9 on 5-7: joint_limits.yaml velocity, the motors' maxima, never raised past them)
+joint_vel: [2.0, 2.0, 2.0, 2.0, 6.0, 6.0, 6.0]
+joint_acc: [20.0, 20.0, 20.0, 20.0, 60.0, 60.0, 60.0]
+# the arm node's jam detection: |measured torque - gravity model| bands (N m per joint): ESTIMATES, scaled from the
+# reBot's draft bands (1.0-4.0 N m on its DM4340 joints, 0.6-0.8 on its DM4310s) by the motors' torque
+jam_bands: [6.0, 6.0, 4.0, 4.0, 0.8, 0.8, 0.6]
+# the WBC's human-like posture of the redundant arm (nodes/wbc/humanlike.py): the shoulder, elbow and wrist points are
+# joint origins (indices into joint1..joint7): joint2 (on joint1's axis: the shoulder centre), joint4 (the elbow),
+# joint6 (= joint7's origin: the wrist centre). Upper arm 0.22 m, forearm 0.216 m.
+geometry:
+  shoulder: 1
+  elbow: 3
+  wrist: 5
+  centering: [0, 1, 2, 4, 5, 6]        # the comfort term: the shoulder and wrist joints (not the elbow)
+  # the arm-proximity term's capsules: the upper arm (shoulder -> elbow) and the forearm (elbow -> wrist, ending
+  # `trim` m short of the wrist centre); the wrist and the gripper are left out (hands come together freely).
+  # Radii: the links' housings (DM8009 / DM4340 bodies, ~0.10 / 0.08 m across), about
+  capsules:
+    - {name: upper_arm, from: 1, to: 3, radius: 0.05}
+    - {name: forearm, from: 3, to: 5, radius: 0.045, trim: 0.04}

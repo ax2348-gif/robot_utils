@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, create_model
 
 from ..common.realtime import RealtimeOut
 from ..common.server import EStopState, Event, LockOut
+from .config import N
 from .node import FIELD_DOC, FIELDS, PHASES, SOURCES, STATES, UNITS
 
 ArmState = Literal[tuple(STATES)]
@@ -267,7 +268,7 @@ def _tick_docs() -> dict:
             elif (n := resolve(p, parts[0])) is not None:
                 names.append(n)
         for n in names:
-            for i in range(1, 7):
+            for i in range(1, N + 1):
                 out.setdefault(n.replace("<i>", str(i)), doc)
     return out
 
@@ -281,7 +282,7 @@ _TICK_EXTRA = {
     "progress": "of that motion: 0..1 over its planned duration", "g_qd": "gripper motor velocity",
     "g_tau": "gripper motor torque reading", "g_tau_est": "gripper torque the MIT law applies",
     "g_force_max": "squeeze force limit in force", "g_limiting": "1 while the force limit holds the squeeze back",
-    "g_status": "gripper motor's Damiao status code", **{f"j{i}_t_mos": "motor driver (MOS) temperature" for i in range(1, 7)},
+    "g_status": "gripper motor's Damiao status code", **{f"j{i}_t_mos": "motor driver (MOS) temperature" for i in range(1, N + 1)},
 }
 _UNIT_WORDS = {"enum": "index (see doc)", "bool": "1 or 0", "count": "count", "id": "id", "": "unitless", "C": "°C"}
 

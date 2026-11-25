@@ -699,6 +699,8 @@ class ModelArm(BaseModel):
     tcp: list[float] = Field(description="Default TCP offset in the end link, m.")
     side: Optional[str] = Field(None, description="left | right: the side of the robot (the hand that drives it in "
                                                   "two-hand teleop); null with one arm.")
+    type: str = Field("rebot", description="The arm type (robots/arm_types.py): rebot, openarm_v2, ...")
+    posture: Optional[list[float]] = Field(None, description="The nominal posture (rad; the WBC's null-space posture).")
 
 
 class ModelOut(BaseModel):

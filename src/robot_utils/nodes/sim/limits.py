@@ -56,6 +56,15 @@ def arm_limits(settings=None) -> dict:
             "gripper_torque_max": float(g_tau)}                                # N m, the gripper motor
 
 
+def type_limits(arm_type) -> dict:
+    """``arm_limits`` of an arm that is not the reBot (robots/arm_types.py ArmType): its own caps and torque limits;
+    the gripper is the reBot's (its squeeze cap)."""
+    from ..arm import config as C
+    return {"joint_speed_max": np.asarray(arm_type.joint_vel, float), "finger_force_max": float(C.HARD_MAX_FORCE),
+            "joint_torque_max": np.asarray(arm_type.torque_max, float),
+            "gripper_torque_max": float(arm_type.gripper_torque_max)}
+
+
 def robot_limits() -> dict:
     return {**swerve_limits(), **arm_limits()}
 

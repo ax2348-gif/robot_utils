@@ -184,6 +184,21 @@ class Arm:
         self.pending = collections.deque()    # dynamic: (due sim time, cmd, gcmd) frames in transport
 
 
+class _UrdfGravity:
+    """The gravity torque of an arm's joints from its URDF (pinocchio; an arm type's node model): ``gravity(q)``."""
+
+    def __init__(self, urdf: str, n: int):
+        import pinocchio as pin
+        self.pin, self.n = pin, n
+        self.model = pin.buildModelFromUrdf(urdf)
+        self.data = self.model.createData()
+
+    def gravity(self, q) -> np.ndarray:
+        qq = self.pin.neutral(self.model)
+        qq[:self.n] = q
+        return np.asarray(self.pin.computeGeneralizedGravity(self.model, self.data, qq))[:self.n].copy()
+
+
 class ArmIndex:
     """Where one arm lives in the compiled model (``World._index``): its joints' qpos / qvel addresses and actuators,
     its gripper finger's."""
@@ -210,7 +225,8 @@ def arm_specs(model_info: Optional[dict]) -> list:
         if not a.get("gripper"):
             raise SimError(f"arm {a.get('name')!r}: the sim's arm model needs a gripper joint")
         out.append({"name": a["name"], "prefix": a["prefix"], "joints": list(a["joints"]), "gripper": a["gripper"],
-                    "mirror": bool(a.get("mirror"))})
+                    "mirror": bool(a.get("mirror")), "type": a.get("type") or "rebot", "file": a.get("file"),
+                    "component": a.get("component"), "frame": a.get("frame"), "ee_link": a.get("ee_link")})
     return out
 
 
@@ -288,6 +304,20 @@ class World:
     def gravity_fit(self) -> Optional[dict]:
         """The primary arm's gravity fit (dynamic fidelity)."""
         return self.gravity_fits.get(self.primary_arm)
+
+    def arm_limits(self, name: str) -> dict:
+        """One arm's limits: the reBot's from its robot config (self.limits), another arm type's from its own
+        (robots/arm_types.py; limits.type_limits). Never from the sim config."""
+        cache = self.__dict__.setdefault("_arm_lims", {})
+        if name not in cache:
+            spec = next(a for a in self.arm_specs if a["name"] == name)
+            if spec.get("type", "rebot") == "rebot":
+                cache[name] = self.limits
+            else:
+                from ...robots.arm_types import load
+                from .limits import type_limits
+                cache[name] = {**self.limits, **type_limits(load(spec["type"]))}
+        return cache[name]
 
     def arm_cfg(self, name: str) -> dict:
         """One arm's sim config: ``components.arm`` with ``components.arms.<name>`` merged over it (cached: the
@@ -386,7 +416,8 @@ class World:
                 continue
             for jn in arm["joints"]:
                 self._servo(spec, jn, jn, float(ac["servo"]["kp"]), float(ac["servo"]["kv"]), None)
-            self._servo(spec, f"{arm['name']}_finger", arm["gripper"], 2000.0, 40.0, self.limits["finger_force_max"])
+            self._servo(spec, f"{arm['name']}_finger", arm["gripper"], 2000.0, 40.0,
+                        self.arm_limits(arm["name"])["finger_force_max"])
             # the URDF's finger effort (8 N, MuJoCo's actuatorfrcrange) is no gripper limit: it capped the servo
             # far below finger_force_max (4 N per jaw: held objects dropped)
             next(j for j in spec.joints if j.name == arm["gripper"]).actfrclimited = mujoco.mjtLimited.mjLIMITED_FALSE
@@ -459,7 +490,7 @@ class World:
         arm's equal the URDF's 27 / 7 N m; the finger's URDF 8 N is no motor limit: the 4310 pushes ~875 N there).
         ``arm``: one arm's spec (``arm_specs``); its config ``arm_cfg``."""
         dc = self.arm_cfg(arm["name"])["dynamic"]
-        L = self.limits
+        L = self.arm_limits(arm["name"])
         joints = {j.name: j for j in spec.joints}
         for i, jn in enumerate(arm["joints"]):
             j = joints[jn]
@@ -486,7 +517,7 @@ class World:
         d.qvel[:] = 0.0
         mujoco.mj_forward(m, d)
         g = m.opt.gravity
-        A = np.zeros((6, 4 * len(ids)))
+        A = np.zeros((len(ix.v), 4 * len(ids)))
         jp, jr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
         for k, b in enumerate(ids):
             mujoco.mj_jacBody(m, d, jp, jr, b)
@@ -512,7 +543,13 @@ class World:
         dc = self.arm_cfg(name)["dynamic"]
         m = self.m
         d = mujoco.MjData(m)
-        bodies = [ix.prefix + n for n in GRAVITY_FIT_LINKS]
+        spec = next(a for a in self.arm_specs if a["name"] == name)
+        if spec.get("type", "rebot") == "rebot":
+            bodies = [ix.prefix + n for n in GRAVITY_FIT_LINKS]
+        else:                                 # every moving link after the first joint (a massless flange left out)
+            bodies = [m.body(int(m.jnt_bodyid[m.joint(j).id])).name for j in ix.joints[1:]]
+            ee = spec.get("ee_link") or ix.prefix + "end_link"      # the model's (prefixed) end link
+            bodies = [b for b in bodies if m.body_mass[m.body(b).id] > 0.01 and b != ee] + [ee]
         ids = [m.body(n).id for n in bodies]
         urdf = None
         if ix.mirror:                                         # the node's model of a mirrored arm: its mirrored URDF
@@ -520,8 +557,14 @@ class World:
             sp = next(a for a in (self.model_info.get("arms") or []) if a["name"] == name)
             urdf = ArmSpec(name=name, component=sp.get("component", name), prefix=ix.prefix, file=sp["file"],
                            mirror=True, frame=sp.get("frame", name)).urdf_path()
-        kin = ArmKinematics({}, urdf=urdf)
-        scale = C.load_profile(C.DEFAULT_PROFILE).tau_scale
+        if spec.get("type", "rebot") == "rebot":
+            kin = ArmKinematics({}, urdf=urdf)
+            scale = C.load_profile(C.DEFAULT_PROFILE).tau_scale
+        else:                                 # another arm type: its URDF's gravity (its node's model) x its tau_scale
+            from ...robots.arm_types import load
+            from ..description.model import resolve_file
+            kin = _UrdfGravity(str(resolve_file(spec["file"])), len(ix.joints))
+            scale = np.asarray(load(spec["type"]).tau_scale, float)
         jid = [m.joint(n).id for n in ix.joints]
         lo, hi = m.jnt_range[jid, 0], m.jnt_range[jid, 1]
         phi0 = np.concatenate([[m.body_mass[b], *(m.body_mass[b] * m.body_ipos[b])] for b in ids])
@@ -549,8 +592,8 @@ class World:
             raise SimError(f"{name} gravity fit: implausible masses {np.round(masses, 3).tolist()}")
         Av, bv = grid(1, n)                                   # validation poses
         with np.errstate(all="ignore"):
-            r0 = (Av @ phi0 - bv).reshape(n, 6)
-            r1 = (Av @ phi - bv).reshape(n, 6)
+            r0 = (Av @ phi0 - bv).reshape(n, len(ix.v))
+            r1 = (Av @ phi - bv).reshape(n, len(ix.v))
         for k, bname in enumerate(bodies):
             sb = self.spec.body(bname)
             sb.mass = float(masses[k])
@@ -649,6 +692,14 @@ class World:
                 jj = m.joint(f"obj_{name}_free")
                 self.obj_idx[name] = (m.body(f"obj_{name}").id, int(jj.qposadr[0]), int(jj.dofadr[0]))
 
+    def ring_mount_y(self) -> Optional[float]:
+        """The y (base_link) the rings centre on: the robot profile's right arm's mount (one arm: its own), from the
+        model's ``frames_in_base``; None (the reBot's, scene.arm_mount_y) without a model description."""
+        arms = self.model_info.get("arms") or []
+        pick = next((a for a in arms if a.get("side") == "right"), arms[0] if arms else None)
+        T = (self.model_info.get("frames_in_base") or {}).get(pick.get("base_link")) if pick else None
+        return None if T is None else float(T[1][3])
+
     def start_objects(self) -> list:
         """The scene at start: the default tabletop (scene.py) when ``scene.tabletop``, then ``scene.objects``."""
         sc = self.cfg.get("scene") or {}
@@ -661,7 +712,7 @@ class World:
             out += cabinet_scene()
         if sc.get("rings"):
             from .scene import rings_scene
-            out += rings_scene(**(sc.get("rings_setup") or {}))
+            out += rings_scene(**{"mount_y": self.ring_mount_y(), **(sc.get("rings_setup") or {})})
         if sc.get("revolving_door"):
             from .scene import revolving_door_scene
             out += revolving_door_scene()
@@ -1091,7 +1142,7 @@ class World:
         if a.enabled and a.cmd is not None:
             q, _, kp, _, _ = a.cmd
             target = np.where(kp > 0, q, a.q_ref)     # kp = 0 (floating): hold where it is
-            vmax = self.limits["joint_speed_max"] * dt
+            vmax = self.arm_limits(name)["joint_speed_max"] * dt
             a.q_ref = a.q_ref + np.clip(target - a.q_ref, -vmax, vmax)
         d.ctrl[ix.a] = a.q_ref
         d.qfrc_applied[ix.v] = d.qfrc_bias[ix.v]      # gravity / bias feedforward
@@ -1118,13 +1169,14 @@ class World:
         q_m = d.qpos[ix.q]
         if self._settling:                # a reset puts the arm at its start pose: held there, as a teleport
             sc = self.arm_cfg(name)["servo"]
-            q, qd, tau = a.q_ref, np.zeros(6), d.qfrc_bias[ix.v].copy()
-            kp, kd = np.full(6, float(sc["kp"])), np.full(6, float(sc["kv"]))
+            nj = len(ix.joints)
+            q, qd, tau = a.q_ref, np.zeros(nj), d.qfrc_bias[ix.v].copy()
+            kp, kd = np.full(nj, float(sc["kp"])), np.full(nj, float(sc["kv"]))
         elif a.enabled and a.cmd is not None:
             q, qd, kp, kd, tau = a.cmd
             a.q_ref = np.where(kp != 0, q, q_m)
         else:
-            q = qd = kp = kd = tau = np.zeros(6)
+            q = qd = kp = kd = tau = np.zeros(len(ix.joints))
             a.q_ref = q_m.copy()
         m.actuator_biasprm[ix.a, 1] = -kp
         m.actuator_biasprm[ix.a, 2] = -kd

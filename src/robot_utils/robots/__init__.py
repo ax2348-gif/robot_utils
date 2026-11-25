@@ -91,6 +91,17 @@ class ArmSpec:
     tcp: tuple = REBOT_TCP
     base_link: str = "base_link"      # the arm URDF's root link (its mount)
     side: Optional[str] = None        # left | right: which side of the robot (the teleop's hand mapping); None: one arm
+    type: str = "rebot"                # the arm type (robots/arm_types.py): rebot, or e.g. openarm_v2
+    posture: Optional[tuple] = None   # the nominal posture (rad, the WBC's null-space posture; None: the WBC's own)
+
+    @property
+    def dof(self) -> int:
+        return len(self.joints)
+
+    def arm_type(self):
+        """Its ``robots.arm_types.ArmType`` (None for the reBot), with its URDF."""
+        from .arm_types import load
+        return load(self.type, self.urdf_path())
 
     @property
     def model_joints(self) -> list[str]:
@@ -121,7 +132,10 @@ class ArmSpec:
         """A URDF file for the arm node's own kinematics: None = the arm driver's (rebot_ctl's hardware config);
         a mirrored arm gets its mirrored URDF written to a cache file (named by its content)."""
         if not self.mirror:
-            return None
+            if self.type == "rebot":
+                return None                       # rebot_ctl's own (its hardware config's URDF)
+            from ..nodes.description.model import resolve_file
+            return str(resolve_file(self.file))
         text = self.urdf_text()
         d = Path(tempfile.gettempdir()) / "robot_utils-urdf"
         d.mkdir(parents=True, exist_ok=True)
@@ -136,7 +150,8 @@ class ArmSpec:
         return {"name": self.name, "component": self.component, "prefix": self.prefix, "file": self.file,
                 "mirror": self.mirror, "frame": self.frame, "joints": self.model_joints,
                 "ee_link": self.model_ee_link, "base_link": self.model_base_link, "gripper": self.model_gripper,
-                "tcp": list(self.tcp), "side": self.side}
+                "tcp": list(self.tcp), "side": self.side, "type": self.type,
+                "posture": None if self.posture is None else list(self.posture)}
 
 
 def arms_of(description: dict) -> list[ArmSpec]:
@@ -158,7 +173,9 @@ def arms_of(description: dict) -> list[ArmSpec]:
                            mirror=bool(c.get("mirror", False)), frame=frame,
                            joints=tuple(a.get("joints") or REBOT_JOINTS), ee_link=a.get("ee_link", REBOT_EE_LINK),
                            gripper=a.get("gripper", REBOT_GRIPPER), tcp=tuple(a.get("tcp") or REBOT_TCP),
-                           base_link=a.get("base_link", "base_link"), side=_side(name, a.get("side"))))
+                           base_link=a.get("base_link", "base_link"), side=_side(name, a.get("side")),
+                           type=str(a.get("type", "rebot")),
+                           posture=None if a.get("posture") is None else tuple(float(v) for v in a["posture"])))
     return out
 
 
@@ -176,6 +193,7 @@ class Profile:
     sim: dict = field(default_factory=dict)
     stack: dict = field(default_factory=dict)
     sim_only: bool = False
+    wbc: dict = field(default_factory=dict)      # the WBC's config defaults for this robot (wbc/spec.py Config keys)
 
     @property
     def arms(self) -> list[ArmSpec]:
@@ -201,4 +219,5 @@ def load(name: Optional[str] = None) -> Profile:
     name = name or default_name()
     raw = _raw(name)
     return Profile(name=name, doc=str(raw.get("doc") or "").strip(), description=_description(name),
-                   sim=raw.get("sim") or {}, stack=raw.get("stack") or {}, sim_only=bool(raw.get("sim_only")))
+                   sim=raw.get("sim") or {}, stack=raw.get("stack") or {}, sim_only=bool(raw.get("sim_only")),
+                   wbc=raw.get("wbc") or {})

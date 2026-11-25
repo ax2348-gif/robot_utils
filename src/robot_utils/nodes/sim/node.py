@@ -192,14 +192,15 @@ class SimNode:
 
     def tasks(self) -> dict:
         from .scene import tasks
-        return {"tasks": [{"name": k, "title": v["title"]} for k, v in tasks(self.world.cfg.get("scene")).items()],
+        return {"tasks": [{"name": k, "title": v["title"]}
+                          for k, v in tasks(self.world.cfg.get("scene"), self.world.ring_mount_y()).items()],
                 "current": getattr(self, "task", None)}
 
     def set_task(self, name: str) -> dict:
         """Switch to a task: its objects replace the scene's, the headset view goes to its anchor. The world is not
         reset (that would leave the estimator behind: a reset belongs with the teleop's A, which resets both)."""
         from .scene import tasks
-        ts = tasks(self.world.cfg.get("scene"))
+        ts = tasks(self.world.cfg.get("scene"), self.world.ring_mount_y())
         if name not in ts:
             raise KeyError(f"no task {name!r} (one of {', '.join(ts)})")
         out = self.world.load_scene(ts[name]["objects"]())

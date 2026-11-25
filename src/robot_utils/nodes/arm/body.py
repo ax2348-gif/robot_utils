@@ -60,7 +60,7 @@ def body(frames: list, gap: float) -> dict:
     Returns numpy values; the node turns them into JSON in both frames.
     """
     g = float(min(max(gap, 0.0), 0.057))
-    E, TCP = frames[6], frames[7]
+    E, TCP = frames[-2], frames[-1]          # joint1..N, end_link, tcp
     x, y, z = E[:3, 0], E[:3, 1], E[:3, 2]
     jaws = {}
     for name, (F, sgn) in finger_frames(E, g).items():

@@ -52,18 +52,32 @@ def main() -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
 
     from ...robots import load as load_robot
-    from . import config as C
-    from .server import create_app
-
     robot = load_robot(args.robot)
     arm = robot.arm(args.name)
+    arm_type = arm.arm_type()                      # None: the reBot (rebot_ctl's config)
+    if arm_type is not None:
+        # another arm type (robots/arm_types.py): in the environment before arm/config.py is imported, so N, the gains
+        # and the limits are its, here and in the control process (spawned: it inherits the environment)
+        import json
+        import os
+
+        from ...robots.arm_types import ENV
+        os.environ[ENV] = json.dumps(arm_type.public())
+    from . import config as C
+    from .server import create_app
+    if arm_type is not None and not args.sim:
+        p.error(f"arm {arm.name!r}: arm type {arm.type!r} has no hardware driver here (sim only); use --sim")
     if not args.sim and (robot.sim_only or arm.mirror):
         p.error(f"robot {robot.name!r}, arm {arm.name!r}: sim only (a mirrored arm needs a per-joint sign map in its "
                 "driver: not built); use --sim")
 
     if args.sim:
-        from reBotArm_control_py.actuator.rebotarm import joint_limits, load_cfg
-        limits = joint_limits(load_cfg(C.PROFILES[args.profile]))
+        if arm_type is None:
+            from reBotArm_control_py.actuator.rebotarm import joint_limits, load_cfg
+            limits = joint_limits(load_cfg(C.PROFILES[args.profile]))
+        else:                                      # the arm's URDF limits (as its driver would enforce them)
+            from ...robots.arm_types import joint_limits as urdf_limits
+            limits = urdf_limits(arm_type.urdf, arm.joints)
         if args.sim == "toy":
             from .bus import SimBus
             factory = functools.partial(SimBus, limits=limits)    # picklable: built in the control process
