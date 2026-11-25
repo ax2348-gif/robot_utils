@@ -84,7 +84,7 @@ def world_from(source: str, config: dict, robot=None) -> World:
     log.info("camera serials %s; camera mounts %s", serials, mounts or "nominal (no description node)")
     return World(urdf, assets, config, {"source": how, "model_version": info.get("model_version"),
                                         "camera_serials": serials, "camera_mounts": mounts,
-                                        "arms": info.get("arms")})
+                                        "arms": info.get("arms"), "frames_in_base": info.get("frames_in_base")})
 
 
 class SimNode:

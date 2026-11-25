@@ -6,11 +6,14 @@
 # joints 1-2, DM4340 27 N m on 3-4, DM4310 7 N m on 5-7; robots/openarm/arm_type.yaml), its own gravity fit (to its
 # arm node's model: OpenArm's URDF with the reBot gripper) and its own watchdog. The tabletop is the default scene.
 #
+# Human scale (the profile): shoulders at 1.074 m, the work surface (table top, rings) at 0.70 m (the profile's
+# sim.scene.work_top). Reach there (fingertips 0-5 cm above the surface, tool within 45 deg of down; sampled with the
+# arm's kinematics): x up to 0.63 m ahead of the base centre, 95 % within 0.44 m (the table spans x 0.256-0.856 m).
 # The rings scene with this robot: deploy/sim/sim_rings_dynamic.yaml with --robot openarm_bimanual. The rings centre
-# on the right arm's mount (y = -0.03 m; World.ring_mount_y, from the robot profile). Both arms reach the outer ring and
-# onto the inner one from the start pose (sampled: fingertips 0-5 cm above the ring top, tool within 45 deg of down:
-# right 112 / 21 hits on the outer / inner ring in 60k samples, left 71 / 17; the reBot bimanual's 169 / 83), the
-# inner ring's far side with the base driving in (the WBC's base coupling).
+# on the right arm's mount (y = -0.03 m; World.ring_mount_y, from the model's frames_in_base). Both arms reach the
+# outer ring and onto the inner one from the start pose (60k samples per arm: right 119 / 17 hits on the outer / inner
+# ring, left 92 / 22; the reBot bimanual at its 0.302 m: 169 / 83), the inner ring's far side with the base driving in
+# (the WBC's base coupling).
 components:
   arm:
     fidelity: dynamic

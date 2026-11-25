@@ -2,12 +2,17 @@
 # "How the OpenArm torso slots in"): two 7-DOF OpenArm arms, left and right as OpenArm ships them (no mirroring here),
 # each with the reBot parallel gripper on its wrist flange instead of OpenArm's pinch gripper.
 #
-# Mounting: a torso (a column and a shoulder block, procedural) on the base's front half; each arm's base_link where
-# OpenArm's body places it relative to the body's centre line (y = +-0.03), at SHOULDER_Z = 0.70 m above the floor and
-# x = 0.12 m. OpenArm's own body would put the shoulders at 0.92 m on our base (its arm mounts 0.697 m above its base
-# plate): too high for the 0.30 m tabletop / rings (the fingertips then reach only ~0.15 m ahead at that height). Reach
-# at 0.70 m (sampled with the arm's kinematics, tool within 60 deg of straight down, fingertips 0.30-0.36 m up): x up
-# to 0.62 m (95 % within 0.54 m in line with the shoulder), so the outer ring and the inner ring's near edge.
+# Mounting, human scale (owner's rule, 2026-11-24): the shoulders at the shoulder height of a human whose arms are
+# OpenArm's size. OpenArm's upper arm (shoulder centre = joint2's origin to the elbow = joint4's) is 0.220 m and its
+# forearm (elbow to the wrist centre = joint6's origin) 0.216 m (the URDF). Winter's anthropometric segment lengths
+# (D. A. Winter, Biomechanics and Motor Control of Human Movement, 4th ed., 2009, Fig. 4.1; after Drillis & Contini
+# 1966): upper arm 0.186 H, forearm 0.146 H, shoulder height 0.818 H. Shoulder to wrist: 0.436 m = 0.332 H, so
+# H = 1.313 m and the shoulder height 0.818 H = 1.074 m (from the upper arm alone H would be 1.18 m, from the forearm
+# 1.48 m: OpenArm's forearm is long for its upper arm; the sum is the rule's "shoulder to wrist"). The shoulder centre
+# lies in the plane of each arm's base_link (joint1's axis meets joint2's origin there), so base_link z = 1.074 m.
+# x = 0.12 m (the torso on the base's front half), y = +-0.03 m (where OpenArm's body places its arms relative to its
+# centre line; the shoulder centres then 0.306 m apart). For comparison OpenArm's own body on our base would put them
+# at 0.92 m. The work surface (table top, rings) follows: scene.work_top below.
 doc: OpenArm v2.0 bimanual (7-DOF arms, reBot parallel grippers) on the swerve base (sim only)
 sim_only: true
 description:
@@ -17,34 +22,36 @@ description:
       arm: null
       arm_left:
         parent: base
-        xyz: [0.12, 0.03, 0.70]
+        xyz: [0.12, 0.03, 1.074]
         rpy: [0.0, 0.0, 0.0]
         doc: left arm base (OpenArm base_link), its body-side mount; axes as base
       arm_right:
         parent: base
-        xyz: [0.12, -0.03, 0.70]
+        xyz: [0.12, -0.03, 1.074]
         rpy: [0.0, 0.0, 0.0]
         doc: right arm base (OpenArm base_link), its body-side mount; axes as base
     cameras:
       camera:
         nominal:
-          xyz: [0.0, 0.0, 1.0]                  # above the torso (its top at 0.79 m)
-          rpy: [-1.5707963, 0.0, -1.5707963]
+          # at the human's eye height (Winter: 0.936 H = 1.229 m), over the torso, pitched 40 deg down onto the work
+          # surface (0.70 m) ahead of the base
+          xyz: [0.12, 0.0, 1.229]
+          rpy: [-2.2689280, 0.0, -1.5707963]
     components:
       arm: null
       torso:
         source: procedural
         type: box
         parent: base_link
-        mount: {xyz: [0.12, 0.0, 0.46], rpy: [0.0, 0.0, 0.0]}   # 0.222 (the base's top) .. 0.70 m
-        size: [0.06, 0.06, 0.476]
+        mount: {xyz: [0.12, 0.0, 0.6032], rpy: [0.0, 0.0, 0.0]}   # 0.222 (the base's top) .. 0.984 m (the block)
+        size: [0.06, 0.06, 0.7618]
         mass: 3.0                                  # ESTIMATE (OpenArm's body: 3.73 kg with its base plate)
-        doc: torso column (stands in for OpenArm's body column, shortened)
+        doc: torso column (stands in for OpenArm's body column)
       shoulders:
         source: procedural
         type: box
         parent: base_link
-        mount: {xyz: [0.12, 0.0, 0.70], rpy: [0.0, 0.0, 0.0]}
+        mount: {xyz: [0.12, 0.0, 1.074], rpy: [0.0, 0.0, 0.0]}  # centred on the shoulders: 0.984 .. 1.164 m
         size: [0.15, 0.06, 0.18]                   # OpenArm's chest cover, about
         mass: 0.7                                  # ESTIMATE
         doc: shoulder block (OpenArm's chest cover, about); the arms' base_links on its sides
@@ -71,29 +78,37 @@ description:
         side: left
         type: openarm_v2
         joints: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
-        # the nominal posture (the start pose, the WBC's "ready" / null_mode nominal): fingertips 0.30 m ahead, 0.38 m
-        # below the shoulder, 0.17 m out, the tool pitched 60 deg down from forward (straight down needs a ~80 deg
-        # wrist bend: joint7 then sits 0.2 rad from its limit and the elbow can hardly swivel), the elbow out (0.27 m
-        # from the centre line) and 0.16 m below the shoulder, every joint >= 23 % of its range from its limits
-        posture: [-0.108, -0.761, 0.606, 1.676, 0.843, -0.413, -0.831]
+        # the nominal posture (the start pose, the WBC's "ready" / null_mode nominal): fingertips 0.34 m ahead of and
+        # 0.30 m below the shoulder (0.77 m up: 7 cm over the 0.70 m work surface), 0.17 m out, the tool pitched 50 deg
+        # down from forward (straight down needs a ~80 deg wrist bend: joint7 then sits 0.2 rad from its limit and the
+        # elbow can hardly swivel), the elbow out (0.29 m from the centre line) and 0.15 m below the shoulder, every
+        # joint >= 20 % of its range from its limits
+        posture: [-0.192, -0.828, 0.525, 1.853, 0.859, -0.455, -0.915]
       arm_right:
         side: right
         type: openarm_v2
         joints: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
-        posture: [0.108, 0.761, -0.606, 1.676, -0.835, 0.422, 0.827]
+        posture: [0.192, 0.828, -0.525, 1.853, -0.857, 0.457, 0.914]
 sim:
+  scene:
+    # the work surface (table top, rings) at human scale: a standing light-work surface 10-15 cm below the elbow
+    # (ergonomics, e.g. Grandjean, Fitting the Task to the Man); this human's elbow is at 0.818 H - 0.186 H = 0.632 H
+    # = 0.83 m, so 0.70 m. Reach there (fingertips 0-5 cm above it, the tool within 45 deg of down; sampled): x up to
+    # 0.63 m ahead of the base centre, 95 % within 0.44 m; at the reBot's 0.302 m the fingertips do not reach the
+    # surface ahead of the base at all (lowest ~0.44 m)
+    work_top: 0.70
   components:
     arms:
       # 7 joints: the start pose (the nominal posture) and the motors' estimates per joint (DM8009, DM8009, DM4340,
       # DM4340, DM4310 x 3: the reBot's 4340 / 4310 values, the 8009 as the 4340 x 1.5; ESTIMATES)
       arm_left:
-        start_q: [-0.108, -0.761, 0.606, 1.676, 0.843, -0.413, -0.831]
+        start_q: [-0.192, -0.828, 0.525, 1.853, 0.859, -0.455, -0.915]
         dynamic:
           armature: [0.045, 0.045, 0.03, 0.03, 0.001, 0.001, 0.001]
           viscous: [0.15, 0.15, 0.1, 0.1, 0.02, 0.02, 0.02]
           coulomb: [0.5, 0.5, 0.4, 0.4, 0.05, 0.05, 0.05]
       arm_right:
-        start_q: [0.108, 0.761, -0.606, 1.676, -0.835, 0.422, 0.827]
+        start_q: [0.192, 0.828, -0.525, 1.853, -0.857, 0.457, 0.914]
         dynamic:
           armature: [0.045, 0.045, 0.03, 0.03, 0.001, 0.001, 0.001]
           viscous: [0.15, 0.15, 0.1, 0.1, 0.02, 0.02, 0.02]
@@ -106,3 +121,7 @@ stack:
 wbc:
   w_arm_proximity: 30.0
   proximity_clearance: 0.05
+  # the swivel model's head and torso points (base_link), at the human scale above (H = 1.313 m; Winter): the eyes
+  # at 0.936 H = 1.229 m, the torso's centre (mid-chest, between the shoulders 0.818 H and the hips 0.530 H) ~0.95 m
+  swivel_head: [0.12, 0.0, 1.229]
+  swivel_torso: [0.12, 0.0, 0.95]

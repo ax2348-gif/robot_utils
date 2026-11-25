@@ -152,7 +152,8 @@ rings turning in opposite directions about a vertical axis, red and blue objects
   arm mount's line (y −0.146 m, the mount plate is flush with the right face), so the arm reaches radially over the
   outer ring onto the inner one. The mount comes from the robot profile (`World.ring_mount_y`: its right arm's
   `base_link` in the model's `frames_in_base`; one arm: its own): the reBot's −0.146 m, the OpenArm bimanual's
-  −0.03 m (`deploy/sim/sim_openarm_dynamic.yaml` has its reach numbers). Along that line the outer ring spans x 0.256–0.456 and the inner ring x 0.466–0.766.
+  −0.03 m (`deploy/sim/sim_openarm_dynamic.yaml` has its reach numbers). The surface height is `scene.work_top`
+  (default null: the reBot's mount + 0.08 = 0.302 m; the table top too); the human-scale OpenArm profile sets 0.70 m. Along that line the outer ring spans x 0.256–0.456 and the inner ring x 0.466–0.766.
 - **reach** (IK on the model's joint ranges, fingertip 5 mm above the surface at the mount's y, no arm geom touching
   the ring surface): straight down to **x 0.60 m** (the first **13 cm** of the inner ring), tilted 15° outward to
   **x 0.68 m** (21 cm). The same at other surface heights: 0.26 m → 0.62 / 0.68, 0.34 m → 0.58 / 0.66, 0.38 m →

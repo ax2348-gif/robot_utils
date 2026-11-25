@@ -706,13 +706,14 @@ class World:
         out = []
         if sc.get("tabletop"):
             from .scene import tabletop
-            out += tabletop()
+            out += tabletop(sc.get("work_top"))
         if sc.get("cabinet"):
             from .scene import cabinet_scene
             out += cabinet_scene()
         if sc.get("rings"):
             from .scene import rings_scene
-            out += rings_scene(**{"mount_y": self.ring_mount_y(), **(sc.get("rings_setup") or {})})
+            out += rings_scene(**{"mount_y": self.ring_mount_y(), "top": sc.get("work_top"),
+                                  **(sc.get("rings_setup") or {})})
         if sc.get("revolving_door"):
             from .scene import revolving_door_scene
             out += revolving_door_scene()
