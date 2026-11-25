@@ -4,9 +4,10 @@ Goal: the stack and the sim run a robot chosen by configuration: today's single-
 (first a mirrored second reBot arm in the sim, then the OpenArm torso), and later simulators and benchmarks that
 are not our robot. Robot-specific knowledge sits behind one interface where that is cheap.
 
-Status: step 1 (the robot profile, the mirrored bimanual variant through the description, the sim world, the arm
-nodes and the sim stack) is built on `feat/bimanual`. The WBC's model and QP work with two end effectors (tested),
-but the WBC **node** and the teleop still run one arm; see "Order" below.
+Status (`feat/bimanual`): steps 1 to 4 below are built: the robot profile, the mirrored bimanual variant through the
+description, the sim world and the arm nodes, the WBC node with N arms, two-hand Quest teleop, the pages,
+agent_interface, collect and the sim stack. `--robot rebot_bimanual` runs the whole sim stack on two arms (smoke-run
+end to end with the fake headset). Step 5 (a real bimanual robot) and the OpenArm torso remain.
 
 ## What is robot-specific today
 
@@ -48,7 +49,7 @@ end to end.
   `--arm` = one arm node; single `arm_http`, `channel`, `arm_state`, `arm_lease_id`, `gap_max`, `Peers`,
   e-stop fan-out; the literal key `"arm"` in ~110 places of `node.py` and ~30 in `proc_node.py` /
   `control_proc.py` (commands, resync, gripper, lead bound, enable, limits, `/state`); `POSTURES` and stream
-  columns `q_cmd1..6`; one `arm_age`; no arm-arm collision row (`controller.py` LIMITED).
+  columns `q_cmd1..6`; one `arm_age`.
 
 **Quest teleop** (`nodes/quest_teleop/`, `tools/quest_teleop/`): `Config(hand="right", ee="arm")`: one
 `Engagement` clutched by that hand's grip, gripper = that hand's trigger, output `{"ees": {cfg.ee: ...}}`,
@@ -116,22 +117,29 @@ them.
 
 ## Order to get there
 
-1. **Profile + description + sim + arm nodes + stack** (built, this branch).
-2. **WBC node, N arms** (the math is done and tested with two EEs on the bimanual model): build the model with
-   `ee_specs(robot)` / the model's `arms` (`EESpec.from_arm`, built); turn `arm_http`, `channel`, `arm_state`,
-   `arm_lease_id`, `gap_max`, `Peers`, the e-stop fan-out into dicts by EE; loop over EEs in enable / disable /
-   send / resync / `_measured` / gripper (node.py, and the control process's pending enable: one `ArmChannel` per
-   arm); per-EE `arm_age`; `--arm` becomes the profile's arms. Add an arm-arm minimum-distance row (two reBot arms
-   can collide in front of the robot; the QP has none). Datagram, hint and stream formats need no change.
-   Conflict note: node.py / proc_node.py / control_proc.py are the tuned real-time path; do this as its own branch
-   with the WBC tests plus a two-arm sim run.
-3. **Teleop, two hands**: `hand -> ee` map (`{"left": "arm_left", "right": "arm_right"}`), one `Engagement` per
-   hand merged into one datagram, each hand's trigger its gripper; the base reference (head walk, stick offset)
-   anchored to the head or to the first engaged hand (decision); oplog columns per EE; e-stop to every arm.
-   Buttons stay global.
-4. **Pages, agent_interface, collect**: landing page and `viz_scene` draw every `kind: arm` / every model arm;
-   description page per arm; `agent_interface` routes `/arms/{name}/...` with a lease and geometry per arm;
-   collect's default streams from the profile's arms.
+1. **Profile + description + sim + arm nodes + stack** (built).
+2. **WBC node, N arms** (built). The model's EEs come from the profile (`ee_specs(robot)`, `EESpec.from_arm`);
+   `resolve_arms` maps each EE to its arm node (a one-EE model: `--arm` as before; several: the instance named as
+   the EE). The arm's HTTP client, lease, joint channel, state, gains, limits and gap are dicts by EE (the primary,
+   the first, under the old one-arm names); every check, hold, resync, pause, enable, disable and e-stop covers
+   every arm; the armed latch and the base are shared, so one arm's fault holds both. The control process owns every
+   arm's joint channel. The datagram, hint and stream formats were already per EE; `arm_age` is the oldest arm's;
+   /state keeps `arm` (the primary) and adds `arms` with several. No arm-arm collision term (decided: the WBC
+   does not need one). The single-arm robot is unchanged (same fields, same /state, the WBC tests pass).
+3. **Teleop, two hands** (built). `Config.hands` (`left -> arm_left`, `right -> arm_right`, the default on a
+   two-arm robot) runs one `TeleopCore` per hand (`MultiCore`): each grip clutches its own arm, each trigger is its
+   own gripper, a released arm rides with the base, a hand that is not valid only rides. The base: no hand engaged,
+   the sticks; one hand engaged, that hand's engagement (today's semantics); both engaged, the **first-engaged
+   hand** keeps the base until it releases, then the other hand's engagement takes over (its base reference tracked
+   the same head and stick motion since its own engagement, so it continues where the base is, up to the base's
+   tracking error at that engagement). The page's mode / headless / top speed apply to both hands. `--hand` /
+   `--ee` select one-hand teleop on a two-arm robot (default `arm_right`); the e-stop goes to every arm. The oplog
+   keeps one `ee_*` set (the right arm's).
+4. **Pages, agent_interface, collect** (built). Arm page, landing page and description page draw every arm on its
+   description frame (`GET /links` says `mirror` for a mirrored arm); the WBC page shows each EE; the teleop page
+   labels each hand's arm. agent_interface: `/arm/*` stays the first arm, `/arms/{name}/*` drives each with its own
+   lease, enable / disable / e-stop cover all, `GET /arms`. collect's default streams record each arm
+   (`--robot-profile`).
 5. **The real bimanual robot**: its profile, `frontend/nodes.yaml` instances, per-arm hardware config (serial
    bridge / CAN channel per arm node: the `--channel` already exists).
 
@@ -164,9 +172,13 @@ the same sockets (arm protocol: hello, enable, disable, gripper_motor, check_gri
 2. **Selecting a robot**: `--robot` + `$ROBOT_UTILS_ROBOT` (built). Alternative: the description node is the only
    place that knows, everything else asks it (`GET /model` `arms`): the sim already does; the arm node uses its
    own `--robot` because it needs its URDF before the description node is up (could fetch it instead).
-3. **Which hand drives which arm**: left hand -> `arm_left`, right -> `arm_right` (natural for third-person
-   facing the robot's back), or mirrored when facing the robot. And which arm the current single-hand teleop
-   drives on the bimanual robot until two-hand teleop exists.
-4. **Mirrored convention**: same q = mirrored pose (built; shares limits, postures, gravity tuning). The real
-   OpenArm likely ships left / right URDFs with its own convention; the profile takes either.
-5. **Admin lock**: both arm instances share the `arm` lock (locking one locks both). Per-arm locks are a small change.
+Decided (2026-11-24): naming `arm_left` / `arm_right`; selection by `--robot` / `$ROBOT_UTILS_ROBOT`; left hand ->
+`arm_left`, right -> `arm_right` (third person), one-hand teleop on the bimanual robot drives `arm_right`; the
+mirrored convention as built; the shared `arm` admin lock for now; no arm-arm collision term in the WBC.
+
+Still open:
+1. **The base with both hands engaged**: first-engaged hand (built). Alternatives: the head alone (no hand anchors
+   link 1), or the midpoint of both engagements' references.
+2. **Per-arm admin locks** when one arm must be locked while the other works.
+3. **The real OpenArm convention**: the vendor's left / right URDFs probably have their own joint conventions; the
+   profile takes them as they are (`mirror: false`).

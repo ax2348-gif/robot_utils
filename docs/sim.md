@@ -226,13 +226,17 @@ connections per origin (the sim page uses 2: `events`, `viz/stream`).
 
 ```bash
 python -m robot_utils.nodes.sim.stack --robot rebot_bimanual --port 8095 --runtime-dir /tmp/bm   # two arms
+# next to another stack, with the fake headset (tools/quest_teleop/fake_headset.py --port 9396 --scenario two_hands)
+python -m robot_utils.nodes.sim.stack --robot rebot_bimanual --port 8095 --runtime-dir /tmp/bm --wbc-udp-port 9495 \
+    --quest 127.0.0.1:9396 --nodes description,sim,arm,swerve,estimator,wbc,quest_teleop
 ```
 
 `--robot NAME` (robot profiles, `src/robot_utils/robots/`; default `$ROBOT_UTILS_ROBOT`, else `rebot`) runs that
-robot: the stack writes a registry for it (`<runtime dir>/robot/stack_nodes.<robot>.yaml`): description and sim get
-`--robot`, the `arm` instance becomes one arm node per arm of the robot (`arm_left`, `arm_right`), and the instances
-the robot cannot run yet (its profile's `stack.without`: today `wbc`, `quest_teleop`, `agent_interface` for the
-bimanual robot) are left out. The world simulates every arm of the model (the description's `arms`, in
+robot: the stack writes a registry for it (`<runtime dir>/robot/stack_nodes.<robot>.yaml`): the nodes that read the
+profile (description, sim, wbc, quest_teleop, agent_interface) get `--robot`, the `arm` instance becomes one arm node
+per arm of the robot (`arm_left`, `arm_right`; `arm` in `--nodes` means all of them), and the instances the robot
+cannot run (its profile's `stack.without`; none for the bimanual robot) are left out. `--wbc-udp-port` moves the WBC's
+datagrams off 9410, `--quest` points quest_teleop at another headset stream, and its AR view follows `--port`. The world simulates every arm of the model (the description's `arms`, in
 model.json): one `Arm` each, one backend socket each (`<arm>.sock`; the one-arm robot keeps `arm.sock`),
 `/state` `arms` (and `arm`: the primary one), robot_state.v1 overlay `arms`. Per-arm sim config:
 `components.arms.<name>` over `components.arm`. docs/plans/bimanual_and_robot_swap.md.
