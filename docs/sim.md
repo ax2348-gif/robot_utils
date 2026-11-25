@@ -222,6 +222,21 @@ first, then the landing page (tested: no socket left behind). If the description
 launcher prints its last log lines and stops. The landing page's proxy streams fine, but browsers allow 6
 connections per origin (the sim page uses 2: `events`, `viz/stream`).
 
+### Another robot (`--robot`)
+
+```bash
+python -m robot_utils.nodes.sim.stack --robot rebot_bimanual --port 8095 --runtime-dir /tmp/bm   # two arms
+```
+
+`--robot NAME` (robot profiles, `src/robot_utils/robots/`; default `$ROBOT_UTILS_ROBOT`, else `rebot`) runs that
+robot: the stack writes a registry for it (`<runtime dir>/robot/stack_nodes.<robot>.yaml`): description and sim get
+`--robot`, the `arm` instance becomes one arm node per arm of the robot (`arm_left`, `arm_right`), and the instances
+the robot cannot run yet (its profile's `stack.without`: today `wbc`, `quest_teleop`, `agent_interface` for the
+bimanual robot) are left out. The world simulates every arm of the model (the description's `arms`, in
+model.json): one `Arm` each, one backend socket each (`<arm>.sock`; the one-arm robot keeps `arm.sock`),
+`/state` `arms` (and `arm`: the primary one), robot_state.v1 overlay `arms`. Per-arm sim config:
+`components.arms.<name>` over `components.arm`. docs/plans/bimanual_and_robot_swap.md.
+
 ## The robot's calibrations in the sim
 
 The sim's camera mounts come from the description node it loads the model from, with `mounts=calibrated`. In the

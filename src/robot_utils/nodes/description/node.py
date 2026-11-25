@@ -112,8 +112,12 @@ class Job:
 class DescriptionNode:
     def __init__(self, data_dir: str, swerve_url: Optional[str] = "swerve",
                  camera_io: Optional[Callable[[str], object]] = None,
-                 swerve_io: Optional[Callable[[str], object]] = None):
-        self.store = Store(data_dir)
+                 swerve_io: Optional[Callable[[str], object]] = None, robot: Optional[str] = None):
+        """``robot``: the robot profile (robots/; default $ROBOT_UTILS_ROBOT, else rebot): the description it
+        starts from, under the data dir's live overrides."""
+        from ...robots import load as load_robot
+        self.profile = load_robot(robot)
+        self.store = Store(data_dir, base=self.profile.description)
         self.swerve_url = swerve_url
         self.camera_io = camera_io or HttpCameraIO
         self.swerve_io = swerve_io or HttpSwerveIO
@@ -131,7 +135,7 @@ class DescriptionNode:
     # -- lifecycle -----------------------------------------------------------------------------
 
     def start(self):
-        self.events.add(f"description node started (data: {self.store.dir})")
+        self.events.add(f"description node started (robot {self.profile.name!r}; data: {self.store.dir})")
         self._poller.start()
 
     def close(self):
@@ -218,7 +222,7 @@ class DescriptionNode:
         robot = {"frame_size": FRAME, "frame_z": [FRAME_BOTTOM_Z, FRAME_TOP_Z], "top_rail_z": [TOP_RAIL_BOTTOM_Z, TOP_Z],
                  "top_z": TOP_Z,
                  "modules": [{"name": m.name, "x": m.x, "y": m.y} for m in MODULES]}
-        return {"frames": frames, "frames_in_base": in_base, "robot": robot, "cameras": cams,
+        return {"frames": frames, "frames_in_base": in_base, "robot": robot, "profile": self.profile.name, "cameras": cams,
                 "conventions": {"base": "floor level, centre of the wheels; x forward, y left, z up",
                                 "optical": "x right, y down, z out of the lens",
                                 "transform": "p_parent = R p_child + t; rpy = fixed-axis X, Y, Z (URDF), rad"}}

@@ -10,7 +10,8 @@ lights and scene objects. Every physics step it first runs the per-component con
   each torque-capped at what the duty / current limits allow, make the wheels turn; wheel-floor friction moves the free chassis. A
   disabled drive coasts (no torque); a disabled steer holds its angle. Soft wheel contact is the
   modules' compliance.
-- **arm** (kinematic fidelity): the joint reference follows the MIT position setpoint within
+- **arms** (kinematic fidelity; one ``Arm`` per arm of the model: ``model_info["arms"]`` from the description's
+  model.json, else the one arm ``arm``; each with its own backend socket, node.py): the joint reference follows the MIT position setpoint within
   arm node's hard joint speed caps (a joint sent kp = 0 holds); a stiff servo plus a gravity / bias feedforward
   (``qfrc_bias`` as a joint torque, so the chassis carries the arm's weight) keeps the joints on it.
   The gripper's reference follows its goal at ``gripper_speed``; the fingers are force-capped.
@@ -42,6 +43,8 @@ GAP_PER_RAD = 0.016                  # m of jaw gap per rad of the gripper motor
 GRIPPER_OPEN_RAD = -3.1              # fully open (arm/config.py); 0 = closed
 FINGER_TRAVEL = 0.0285               # m, each finger (the arm URDF's finger_left limit)
 ARM_JOINTS = [f"arm_joint{i}" for i in range(1, 7)]
+# the arms when the model info names none (a bundle without `arms`, a World built directly): the one reBot arm `arm`
+DEFAULT_ARMS = [{"name": "arm", "prefix": "arm_", "joints": ARM_JOINTS, "gripper": "arm_finger_left", "mirror": False}]
 MODULE_JOINT = re.compile(r"^base_(\w+)_steer$")
 ROBOT_CONTYPE, ROBOT_CONAFFINITY = 2, 1      # the robot never collides with itself
 WORLD_CONTYPE, WORLD_CONAFFINITY = 1, 3      # floor and objects collide with the robot and each other
@@ -66,8 +69,9 @@ def default_config() -> dict:
     return yaml.safe_load(resources.files(__package__).joinpath("default_sim.yaml").read_text())
 
 
-def load_config(path: Optional[str] = None, overrides: Optional[dict] = None) -> dict:
-    cfg = default_config()
+def load_config(path: Optional[str] = None, overrides: Optional[dict] = None, robot: Optional[dict] = None) -> dict:
+    """default_sim.yaml, then ``robot`` (a robot profile's ``sim:``), the file ``path``, ``overrides``."""
+    cfg = _merge(default_config(), robot or {})
     if path:
         with open(path) as f:
             cfg = _merge(cfg, yaml.safe_load(f) or {})
@@ -131,6 +135,35 @@ class Arm:
         self.frames = 0
 
 
+class ArmIndex:
+    """Where one arm lives in the compiled model (``World._index``): its joints' qpos / qvel addresses and actuators,
+    its gripper finger's."""
+
+    def __init__(self, m, spec: dict):
+        self.name, self.prefix, self.mirror = spec["name"], spec["prefix"], bool(spec.get("mirror"))
+        self.joints = list(spec["joints"])
+        self.q = np.array([m.joint(n).qposadr[0] for n in self.joints])
+        self.v = np.array([m.joint(n).dofadr[0] for n in self.joints])
+        self.a = np.array([m.actuator(n).id for n in self.joints])
+        fj = m.joint(spec["gripper"])
+        self.finger_q, self.finger_v = int(fj.qposadr[0]), int(fj.dofadr[0])
+        self.finger_a = m.actuator(f"{self.name}_finger").id
+
+
+def arm_specs(model_info: Optional[dict]) -> list:
+    """The arms to simulate: the model info's ``arms`` (GET /model's, robots.ArmSpec.public()), else DEFAULT_ARMS."""
+    arms = (model_info or {}).get("arms")
+    if not arms:
+        return [dict(a) for a in DEFAULT_ARMS]
+    out = []
+    for a in arms:
+        if not a.get("gripper"):
+            raise SimError(f"arm {a.get('name')!r}: the sim's arm model needs a gripper joint")
+        out.append({"name": a["name"], "prefix": a["prefix"], "joints": list(a["joints"]), "gripper": a["gripper"],
+                    "mirror": bool(a.get("mirror"))})
+    return out
+
+
 class World:
     def __init__(self, urdf: str, assets: dict, config: Optional[dict] = None, model_info: Optional[dict] = None):
         self.cfg = config or default_config()
@@ -141,6 +174,7 @@ class World:
                            "(swerve/constants.py, arm/config.py; docs/sim.md)")
         self.limits = robot_limits()
         self.model_info = model_info or {}
+        self.arm_specs = arm_specs(self.model_info)
         self.lock = threading.RLock()
         self.objects: dict = {}           # name -> spec dict (shape, size, mass, pose at add / reset)
         self.wrenches: list = []          # [body id, until (sim s), wrench 6]
@@ -156,7 +190,7 @@ class World:
         self.d = mujoco.MjData(self.m)
         self._index()
         self.modules = [Module(n) for n in self.module_names]
-        self.arm = Arm(self.cfg["components"]["arm"]["start_q"])
+        self.arms = {n: Arm(self.arm_cfg(n)["start_q"]) for n in self.arm_ix}
         self.swerve_last = -math.inf
         tc = self.cfg.get("time") or {}
         self.rtf = float(tc.get("rtf", 1.0))
@@ -170,6 +204,41 @@ class World:
         self.rtf_measured = 0.0
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+
+    # -- arms ------------------------------------------------------------------------------------
+
+    @property
+    def primary_arm(self) -> Optional[str]:
+        """``arm`` when the model has it, else the first arm: what the one-arm names (``arm``, ``arm_q``, ``arm_op``
+        without ``arm=``, /state ``arm``) refer to."""
+        if not self.arm_ix:
+            return None
+        return "arm" if "arm" in self.arm_ix else next(iter(self.arm_ix))
+
+    @property
+    def arm(self) -> "Arm":
+        return self.arms[self.primary_arm]
+
+    @arm.setter
+    def arm(self, value: "Arm") -> None:
+        self.arms[self.primary_arm] = value
+
+    def arm_cfg(self, name: str) -> dict:
+        """One arm's sim config: ``components.arm`` with ``components.arms.<name>`` merged over it (cached: the
+        physics step reads it)."""
+        cache = self.__dict__.setdefault("_arm_cfgs", {})
+        if name not in cache:
+            c = self.cfg["components"]
+            cache[name] = _merge(c["arm"], (c.get("arms") or {}).get(name) or {})
+        return cache[name]
+
+    def _arm(self, name: Optional[str]) -> tuple:
+        """(name, Arm, ArmIndex) of an arm by name (None: the primary arm)."""
+        name = name or self.primary_arm
+        if name not in self.arm_ix:
+            raise SimError("the model has no arm" if not self.arm_ix else
+                           f"no arm {name!r} (arms: {', '.join(self.arm_ix)})")
+        return name, self.arms[name], self.arm_ix[name]
 
     # -- model -----------------------------------------------------------------------------------
 
@@ -234,15 +303,20 @@ class World:
                 self._servo(spec, f"steer_{mm.group(1)}", j.name, float(s["kp"]), float(s["kv"]), L["steer_torque_max"])
                 self._servo(spec, f"wheel_{mm.group(1)}", f"base_{mm.group(1)}_wheel_joint", 0.0, float(w["kv"]),
                             L["wheel_torque_max"], velocity=True)
-        ac = self.cfg["components"]["arm"]
-        if ac.get("fidelity", "kinematic") != "kinematic":
-            raise SimError(f"arm fidelity {ac.get('fidelity')!r} is not built yet (kinematic only)")
         names = {j.name for j in spec.joints}
-        if set(ARM_JOINTS) <= names:
-            for jn in ARM_JOINTS:
+        declared = bool(self.model_info.get("arms"))
+        for arm in list(self.arm_specs):
+            if not set(arm["joints"]) <= names or arm["gripper"] not in names:
+                if declared:
+                    raise SimError(f"arm {arm['name']!r}: the model lacks its joints")
+                self.arm_specs.remove(arm)               # the default arm on a model without one
+                continue
+            ac = self.arm_cfg(arm["name"])
+            if ac.get("fidelity", "kinematic") != "kinematic":
+                raise SimError(f"arm fidelity {ac.get('fidelity')!r} is not built yet (kinematic only)")
+            for jn in arm["joints"]:
                 self._servo(spec, jn, jn, float(ac["servo"]["kp"]), float(ac["servo"]["kv"]), None)
-            if "arm_finger_left" in names:
-                self._servo(spec, "arm_finger", "arm_finger_left", 2000.0, 40.0, self.limits["finger_force_max"])
+            self._servo(spec, f"{arm['name']}_finger", arm["gripper"], 2000.0, 40.0, self.limits["finger_force_max"])
         # cameras: MuJoCo looks along -z with y up; the optical frame looks along +z with y down
         w_max, h_max = 640, 480
         for cam, cc in (self.cfg.get("cameras") or {}).items():
@@ -275,16 +349,17 @@ class World:
         mimic coupling of the right finger is stiffened (``contact.fingers.mimic_solref``): one pinion drives both."""
         from ..description.model import arm_box_geometry
         fc = (self.cfg.get("contact") or {}).get("fingers") or {}
-        boxes = arm_box_geometry()
-        for link in ("finger_left_link", "finger_right_link"):
-            body = spec.body(f"arm_{link}")
+        for arm, link in ((a, lk) for a in self.arm_specs for lk in ("finger_left_link", "finger_right_link")):
+            boxes = arm_box_geometry(arm.get("mirror", False))     # a mirrored arm's link frames are mirrored too
+            px = arm["prefix"]
+            body = spec.body(f"{px}{link}")
             if body is None:
                 continue
             for g in list(body.geoms):
                 if g.contype or g.conaffinity:
                     spec.delete(g)
             for name, c, size in boxes.get(link, []):
-                g = body.add_geom(name=f"arm_{link}_{name}_collision", type=mujoco.mjtGeom.mjGEOM_BOX,
+                g = body.add_geom(name=f"{px}{link}_{name}_collision", type=mujoco.mjtGeom.mjGEOM_BOX,
                                   pos=c, size=[v / 2 for v in size], group=3)
                 g.contype, g.conaffinity = ROBOT_CONTYPE, ROBOT_CONAFFINITY
                 g.condim = int(fc.get("condim", 3))
@@ -330,14 +405,12 @@ class World:
             self.mod.append({"sq": int(s.qposadr[0]), "sv": int(s.dofadr[0]), "wq": int(w.qposadr[0]),
                              "wv": int(w.dofadr[0]), "sa": m.actuator(f"steer_{n}").id,
                              "wa": m.actuator(f"wheel_{n}").id, "r": float(m.geom_size[geom][0])})
-        self.has_arm = all(n in names for n in ARM_JOINTS)
-        if self.has_arm:
-            self.arm_q = np.array([m.joint(n).qposadr[0] for n in ARM_JOINTS])
-            self.arm_v = np.array([m.joint(n).dofadr[0] for n in ARM_JOINTS])
-            self.arm_a = np.array([m.actuator(n).id for n in ARM_JOINTS])
-            fj = m.joint("arm_finger_left")
-            self.finger_q, self.finger_v = int(fj.qposadr[0]), int(fj.dofadr[0])
-            self.finger_a = m.actuator("arm_finger").id
+        self.arm_ix = {a["name"]: ArmIndex(m, a) for a in self.arm_specs}
+        self.has_arm = bool(self.arm_ix)
+        if self.has_arm:                    # the primary arm's addresses under the one-arm names
+            ix = self.arm_ix[self.primary_arm]
+            self.arm_q, self.arm_v, self.arm_a = ix.q, ix.v, ix.a
+            self.finger_q, self.finger_v, self.finger_a = ix.finger_q, ix.finger_v, ix.finger_a
         self.imu_adr = {}                   # camera -> (accel adr, gyro adr) in sensordata
         for cam in (self.cfg.get("cameras") or {}):
             try:
@@ -514,12 +587,12 @@ class World:
             d.qpos[self.base_q + 3:self.base_q + 7] = yaw_quat(float(st.get("yaw", 0.0)))
             for i, mod in enumerate(self.modules):
                 mod.__init__(mod.name)
-            prev = self.arm if self.has_arm else None
-            if self.has_arm:
+            prev = dict(self.arms)
+            for name, ix in self.arm_ix.items():
                 # the arm's motors don't power off on a reset (real ones wouldn't): a fresh Arm settles the
                 # pose (motors off, so no watchdog), then the enable state and fault carry over below
-                self.arm = Arm(self.cfg["components"]["arm"]["start_q"])
-                d.qpos[self.arm_q] = self.arm.q_ref
+                self.arms[name] = Arm(self.arm_cfg(name)["start_q"])
+                d.qpos[ix.q] = self.arms[name].q_ref
             for name, o in self.objects.items():
                 b, qa, _ = self.obj_idx[name]
                 if qa is None:
@@ -532,9 +605,9 @@ class World:
             self.wrenches = []
             mujoco.mj_forward(m, d)
             self._settle()
-            if prev is not None:
-                a = self.arm
-                a.enabled, a.g_enabled, a.fault, a.frames = prev.enabled, prev.g_enabled, prev.fault, prev.frames
+            for name, old in prev.items():
+                a = self.arms[name]
+                a.enabled, a.g_enabled, a.fault, a.frames = old.enabled, old.g_enabled, old.fault, old.frames
                 a.last_frame = 0.0       # the clock restarted at 0: the watchdog counts from the reset
             if count:
                 self.reset_seq += 1
@@ -582,11 +655,12 @@ class World:
         self.wrenches = [w for w in self.wrenches if d.time < w[1]]
         for w in self.wrenches:
             d.xfrc_applied[w[0]] = w[2]
-        if self.has_arm:
-            self._arm_control(dt)
+        for name in self.arm_ix:
+            self._arm_control(dt, name)
 
-    def _arm_control(self, dt: float) -> None:
-        d, a, ac = self.d, self.arm, self.cfg["components"]["arm"]
+    def _arm_control(self, dt: float, name: Optional[str] = None) -> None:
+        name, a, ix = self._arm(name)
+        d, ac = self.d, self.arm_cfg(name)
         if a.enabled and d.time - a.last_frame > float(ac["watchdog"]):
             a.enabled, a.g_enabled, a.fault = False, False, 0xD
         if a.enabled and a.cmd is not None:
@@ -594,14 +668,14 @@ class World:
             target = np.where(kp > 0, q, a.q_ref)     # kp = 0 (floating): hold where it is
             vmax = self.limits["joint_speed_max"] * dt
             a.q_ref = a.q_ref + np.clip(target - a.q_ref, -vmax, vmax)
-        d.ctrl[self.arm_a] = a.q_ref
-        d.qfrc_applied[self.arm_v] = d.qfrc_bias[self.arm_v]      # gravity / bias feedforward
+        d.ctrl[ix.a] = a.q_ref
+        d.qfrc_applied[ix.v] = d.qfrc_bias[ix.v]      # gravity / bias feedforward
         if a.enabled and a.g_enabled and a.gcmd is not None:
             g_q, _, g_kp, _, g_tau = a.gcmd
             goal = g_q if g_kp > 0 else (0.0 if g_tau > 0 else GRIPPER_OPEN_RAD if g_tau < 0 else a.g_ref)
             gs = float(ac["gripper_speed"]) * dt
             a.g_ref = min(0.0, max(GRIPPER_OPEN_RAD, a.g_ref + max(-gs, min(gs, goal - a.g_ref))))
-        d.ctrl[self.finger_a] = min(FINGER_TRAVEL, max(0.0, -a.g_ref * GAP_PER_RAD / 2))
+        d.ctrl[ix.finger_a] = min(FINGER_TRAVEL, max(0.0, -a.g_ref * GAP_PER_RAD / 2))
 
     # -- time ------------------------------------------------------------------------------------------
 
@@ -717,18 +791,17 @@ class World:
 
     # -- arm backend -------------------------------------------------------------------------------------
 
-    def arm_op(self, op: str, a: dict) -> dict:
-        if not self.has_arm:
-            raise SimError("the model has no arm")
+    def arm_op(self, op: str, a: dict, arm: Optional[str] = None) -> dict:
+        """One request of an arm backend (``arm``: which arm; None = the primary one)."""
+        name, arm, ix = self._arm(arm)
         with self.lock:
-            arm = self.arm
             if op == "hello":
-                return {"joints": ARM_JOINTS, "fidelity": "kinematic",
-                        "reply_latency": float(self.cfg["components"]["arm"]["reply_latency"])}
+                return {"arm": name, "joints": ix.joints, "fidelity": "kinematic",
+                        "reply_latency": float(self.arm_cfg(name)["reply_latency"])}
             if op == "enable":
                 arm.enabled = arm.g_enabled = True
                 arm.fault = 0
-                arm.q_ref = self.d.qpos[self.arm_q].copy()
+                arm.q_ref = self.d.qpos[ix.q].copy()
                 arm.last_frame = float(self.d.time)
                 arm.cmd = arm.gcmd = None
             elif op == "disable":
@@ -740,8 +813,8 @@ class World:
                     arm.gcmd = None
             elif op == "check_gripper":
                 arm.g_ref = 0.0
-                self.d.qpos[self.finger_q] = 0.0
-                self.d.ctrl[self.finger_a] = 0.0
+                self.d.qpos[ix.finger_q] = 0.0
+                self.d.ctrl[ix.finger_a] = 0.0
             elif op == "send":
                 if arm.enabled:
                     arm.cmd = tuple(np.asarray(a[k], float) for k in ("q", "qd", "kp", "kd", "tau"))
@@ -752,25 +825,29 @@ class World:
                 return {"t": float(self.d.time)}
             elif op != "read":
                 raise SimError(f"unknown arm op {op!r}")
-            return self._arm_reading()
+            return self._arm_reading(name)
 
-    def _arm_reading(self) -> dict:
-        d, arm = self.d, self.arm
-        tau = d.actuator_force[self.arm_a] + d.qfrc_applied[self.arm_v]
-        f = float(d.qpos[self.finger_q])
-        status = [arm.fault or (1 if arm.enabled else 0)] * 6 + [1 if arm.g_enabled else 0]
-        return {"t": float(d.time), "q": d.qpos[self.arm_q].tolist(), "qd": d.qvel[self.arm_v].tolist(),
+    def _arm_reading(self, name: Optional[str] = None) -> dict:
+        name, arm, ix = self._arm(name)
+        d = self.d
+        tau = d.actuator_force[ix.a] + d.qfrc_applied[ix.v]
+        f = float(d.qpos[ix.finger_q])
+        status = [arm.fault or (1 if arm.enabled else 0)] * len(ix.joints) + [1 if arm.g_enabled else 0]
+        return {"t": float(d.time), "q": d.qpos[ix.q].tolist(), "qd": d.qvel[ix.v].tolist(),
                 "tau": tau.tolist(), "status": status, "g_q": -2 * f / GAP_PER_RAD,
-                "g_qd": -2 * float(d.qvel[self.finger_v]) / GAP_PER_RAD,
-                "g_tau": float(d.actuator_force[self.finger_a]) * GAP_PER_RAD / 2, "q_ref": arm.q_ref.tolist(),
+                "g_qd": -2 * float(d.qvel[ix.finger_v]) / GAP_PER_RAD,
+                "g_tau": float(d.actuator_force[ix.finger_a]) * GAP_PER_RAD / 2, "q_ref": arm.q_ref.tolist(),
                 "g_ref": arm.g_ref}
 
-    def arm_lost(self) -> None:
-        """The arm backend's connection closed: like a lost bus, the motors stop being commanded."""
+    def arm_lost(self, arm: Optional[str] = None) -> None:
+        """An arm backend's connection closed: like a lost bus, that arm's motors stop being commanded."""
         with self.lock:
-            if self.has_arm and self.arm.enabled:
-                self.arm.enabled = self.arm.g_enabled = False
-                self.arm.fault = 0xD
+            if not self.has_arm:
+                return
+            a = self._arm(arm)[1]
+            if a.enabled:
+                a.enabled = a.g_enabled = False
+                a.fault = 0xD
 
     # -- swerve backend --------------------------------------------------------------------------------
 
@@ -847,10 +924,14 @@ class World:
                                 **{k: round(v, 6) for k, v in self.module_states()["modules"][mod.name].items()}}
                                for mod in self.modules],
                    "objects": [self.object_state(n) for n in self.objects]}
-            if self.has_arm:
-                a = self.arm
-                out["arm"] = {"enabled": a.enabled, "gripper_enabled": a.g_enabled, "fault": a.fault,
-                              "q": [round(float(x), 6) for x in self.d.qpos[self.arm_q]],
+            arms = {}
+            for name, ix in self.arm_ix.items():
+                a = self.arms[name]
+                arms[name] = {"enabled": a.enabled, "gripper_enabled": a.g_enabled, "fault": a.fault,
+                              "q": [round(float(x), 6) for x in self.d.qpos[ix.q]],
                               "q_ref": [round(float(x), 6) for x in a.q_ref],
-                              "gap_mm": round(2 * float(self.d.qpos[self.finger_q]) * 1000, 3), "frames": a.frames}
+                              "gap_mm": round(2 * float(self.d.qpos[ix.finger_q]) * 1000, 3), "frames": a.frames}
+            if arms:
+                out["arm"] = arms[self.primary_arm]          # the primary arm (one-arm clients)
+                out["arms"] = arms
             return out

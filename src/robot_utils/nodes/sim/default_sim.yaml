@@ -52,6 +52,9 @@ components:
     watchdog: 0.1                # s without an MIT frame while enabled -> status 0xD (the Damiao motors' CAN timeout,
                                  # as the arm node expects it: node.py LATE_WARN)
     start_q: [0.0, -0.3, -0.6, 0.0, 0.0, 0.0]
+  # per arm (robots/: the model's arms, e.g. arm_left / arm_right): keys of `arm` above merged over it for that arm
+  # (a mirrored arm uses the same start_q: the same q is the mirrored pose)
+  arms: {}
 
 # Cameras (rendered offscreen): link = the model link the image is taken from (optical frame: x right, y down,
 # z out of the lens). Profiles as the camera node's catalog keys; delay = camera-to-host latency (measured).

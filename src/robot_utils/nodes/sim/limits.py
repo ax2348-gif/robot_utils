@@ -65,6 +65,10 @@ def refuse_overrides(cfg: dict) -> list:
                 break
         if d is not None:
             out.append(".".join(path))
+    for name, a in (((cfg.get("components") or {}).get("arms")) or {}).items():   # per-arm overrides (robots/)
+        for k in ("joint_speed_max", "finger_force_max"):
+            if isinstance(a, dict) and k in a:
+                out.append(f"components.arms.{name}.{k}")
     return sorted(out)
 
 

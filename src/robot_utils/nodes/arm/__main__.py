@@ -1,5 +1,5 @@
-"""python -m robot_utils.nodes.arm [--name arm] [--profile soft|safe] [--channel PORT] [--sim [world[=NAME|DIR]]]
-[--control process|thread] [--port 8106]
+"""python -m robot_utils.nodes.arm [--name arm] [--robot NAME] [--profile soft|safe] [--channel PORT]
+[--sim [world[=NAME|DIR]]] [--control process|thread] [--port 8106]
 
 Runs the arm node (docs/arm.md): the 100 Hz control loop and its HTTP API, on the unix socket
 <runtime dir>/robot/<name>.sock = http://<robot>/nodes/<name>/ through the robot's port-80 proxy.
@@ -7,6 +7,10 @@ The serial bridge comes from the profile's hardware yaml (rebot_ctl config; ``se
 ``--channel`` overrides it. ``--sim`` runs a simulated arm (no hardware); ``--sim world`` runs it on the
 MuJoCo sim world (the sim node ``sim``; ``world=NAME`` another instance, ``world=DIR`` its socket directory;
 docs/sim.md).
+``--robot`` (robots/; default $ROBOT_UTILS_ROBOT, else rebot) says which arm of the robot this instance runs: the
+arm named as the instance (``--name arm_left``; a one-arm robot's arm serves any name). It gives the arm's
+kinematics (a mirrored arm's mirrored URDF), its description frame and, with ``--sim world``, its backend socket
+(``<arm>.sock``). A sim-only robot or a mirrored arm refuses hardware.
 Nothing moves until a lease holder enables it; the first enable closes the gripper to check it.
 
 The control loop and the bus run in their own process (``--control process``, the default: docs/arm.md "Processes"),
@@ -32,6 +36,7 @@ def main() -> None:
     p.add_argument("--control", choices=("process", "thread"), default="process",
                    help="where the control loop and the bus run: their own process (default) or a thread of the "
                         "server process")
+    p.add_argument("--robot", default=None, help="robot profile (robots/; default $ROBOT_UTILS_ROBOT, else rebot)")
     p.add_argument("-v", "--verbose", action="store_true")
     add_serve_args(p, "arm")
     args = p.parse_args()
@@ -42,8 +47,15 @@ def main() -> None:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
 
+    from ...robots import load as load_robot
     from . import config as C
     from .server import create_app
+
+    robot = load_robot(args.robot)
+    arm = robot.arm(args.name)
+    if not args.sim and (robot.sim_only or arm.mirror):
+        p.error(f"robot {robot.name!r}, arm {arm.name!r}: sim only (a mirrored arm needs a per-joint sign map in its "
+                "driver: not built); use --sim")
 
     if args.sim:
         from reBotArm_control_py.actuator.rebotarm import joint_limits, load_cfg
@@ -54,13 +66,14 @@ def main() -> None:
         else:
             from ..sim.backends import world_socket
             from ..sim.backends.arm import WorldArmBus
-            path = world_socket(args.sim, "arm")       # ValueError: a bad --sim value
+            path = world_socket(args.sim, arm.name)    # ValueError: a bad --sim value
             factory = functools.partial(WorldArmBus, limits=limits, socket_path=path)
     else:
         from .bus import HardwareBus
         factory = functools.partial(HardwareBus, C.PROFILES[args.profile], channel=args.channel)
     kw = dict(profile=args.profile, settings=C.load_settings(),
-              joint_socket=socket_path(args.name + ".joint"))   # internal joint channel (docs/arm.md)
+              joint_socket=socket_path(args.name + ".joint"),   # internal joint channel (docs/arm.md)
+              urdf=arm.urdf_path(), arm_frame=arm.frame, robot=robot.name)
     if args.control == "process":
         from .proc_node import ProcNode
         node = ProcNode(factory, **kw, log_level=logging.DEBUG if args.verbose else logging.INFO)
@@ -69,7 +82,8 @@ def main() -> None:
         node = ArmNode(factory, **kw)
     app = create_app(node, sim=bool(args.sim))
     kind = {None: "hardware", "toy": "sim"}.get(args.sim, f"sim {args.sim}")
-    serve(app, args, banner=f"arm node {args.name!r} ({kind}, profile {args.profile}; control loop: {args.control})")
+    serve(app, args, banner=f"arm node {args.name!r} (robot {robot.name}, arm {arm.name}{' (mirrored)' if arm.mirror else ''}; "
+                            f"{kind}, profile {args.profile}; control loop: {args.control})")
 
 
 if __name__ == "__main__":
