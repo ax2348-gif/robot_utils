@@ -241,6 +241,14 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
             raise HTTPException(400, "state must be 'on' or 'off'")
         return node.set_elbow_hint(state == "on")
 
+    @app.post("/tether/{state}", tags=["control"],
+              summary="Stick tether (`on` | `off`): engaged, the stick offset leads the WBC's commanded base by at "
+                      "most 5 cm / 0.1 rad and the arm keeps the commanded base's heading; from the next grip")
+    async def set_tether(state: str):
+        if state not in ("on", "off"):
+            raise HTTPException(400, "state must be 'on' or 'off'")
+        return node.set_tether(state == "on")
+
     @app.post("/headless/{state}", tags=["control"], summary="Headless left stick (`on` | `off`, third person, "
                                                               "registered): the stick moves along the operator's facing")
     async def set_headless(state: str):

@@ -65,7 +65,9 @@ canvas.ru-plot{width:100%;height:70px}
         <span class="ru-muted" id="sending"></span></div>
       <div class="ctl"><button class="ru" id="mode3">Third person</button><button class="ru" id="mode1">First person</button>
         <span class="ru-muted" id="modenote">applies from the next grip</span></div>
-      <div class="ctl"><button class="ru" id="headless">Headless left stick: on</button></div>
+      <div class="ctl"><button class="ru" id="headless">Headless left stick: on</button>
+        <button class="ru" id="tether" title="Engaged: the stick offset leads the robot's commanded base by at most 5 cm / 0.1 rad (the arm keeps the base's heading), so the arm does not reach ahead while the base accelerates. Applies from the next grip.">Stick tether: on</button>
+        <span class="ru-muted" id="tethernote"></span></div>
       <div class="ctl" id="mirrorrow" hidden title="Which arm each hand drives: decided when the first hand engages, locked until both release. Auto mirrors when the robot faces you (headings more than 90° apart).">pairing
         <button class="ru" data-mirror="off">Off</button><button class="ru" data-mirror="auto">Auto</button><button class="ru" data-mirror="straight">Straight</button><button class="ru" data-mirror="mirror">Mirror</button>
         <span class="ru-muted" id="mirrornote"></span></div>
@@ -132,8 +134,9 @@ $("#stop").onclick = () => call("stop");
 $("#qup").onclick = () => call("quest/up");
 $("#qdown").onclick = () => call("quest/down");
 $("#mode3").onclick = () => call("mode/third");
-let headlessOn = true;
+let headlessOn = true, tetherOn = true;
 $("#headless").onclick = () => call("headless/" + (headlessOn ? "off" : "on"));
+$("#tether").onclick = () => call("tether/" + (tetherOn ? "off" : "on"));
 $("#mode1").onclick = () => call("mode/first");
 document.querySelectorAll("[data-mirror]").forEach(b => b.onclick = () => call("mirror/" + b.dataset.mirror));
 for (const k of ["head", "chest", "hips"]) $("#hs-" + k).onclick = () => call("hint_source/" + k);
@@ -204,6 +207,11 @@ RU.sse("events", s => {
   $("#headless").textContent = "Headless left stick: " + (headlessOn ? "on" : "off");
   $("#headless").classList.toggle("live", headlessOn);
   $("#headless").disabled = s.config.mode !== "third";
+  tetherOn = s.config.tether !== false;
+  $("#tether").textContent = "Stick tether: " + (tetherOn ? "on" : "off");
+  $("#tether").classList.toggle("live", tetherOn);
+  const TT = T.tether;
+  $("#tethernote").textContent = TT ? "xy " + TT.xy + " · yaw " + TT.yaw + " · lead " + (TT.lead_m * 100).toFixed(1) + " cm, " + TT.lead_rad.toFixed(2) + " rad" : "";
   const A = s.sim_aids;
   $("#simaids").hidden = !A;
   simNode = s.config.sim && !s.config.sim.includes("/") ? s.config.sim : null;
