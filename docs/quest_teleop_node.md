@@ -16,7 +16,7 @@ Options: `--wbc` (instance name or URL; default `wbc`), `--arm`, `--swerve` (ins
 `--ssh-host` (default `quest`: this machine's
 `~/.ssh/config`), `--quest` / `--quest-port` (the headset's stream; default: the ssh host's `HostName` from
 `ssh -G`, port 9391), `--ar` (below), `--scheme` (default `body-frozen`), `--hand`, `--ee`, `--no-head-walk`,
-`--no-gripper`, `--no-tether` (below), `--stale-ms` (as `teleop.py`), `--ctl-timeout` (overall limit of one quest
+`--no-gripper`, `--tether` (below), `--stale-ms` (as `teleop.py`), `--ctl-timeout` (overall limit of one quest
 up / down, default 240 s), `--wait` (quest up waits this long for the stream, default 30 s), `--data-dir` (the event log, default
 `~/.local/share/robot_utils/quest_teleop/`), `--log-cap-mb` (its size cap, 200), `--sim` (the sim node, instance or
 URL, when the stack is a sim: A resets it; default `none`), `--reset-timeout` (5 s), `--max-speed` /
@@ -37,7 +37,7 @@ grace window, and one toggle per transient class (`input_stale`, `input_late`, `
 (`enabled`, `grace_s`, `hold_max_s`, `classes`), applied at once. The operator stream's `tier` column: 0 disarmed, 1
 hold, 2 armed.
 
-**Stick tether** (on; `--no-tether`, the page's "Stick tether" toggle, `POST /tether/{on|off}`; from the next
+**Stick tether** (off by default since 2026-11-26, the stick ramp instead; `--tether`, the page's "Stick tether" toggle, `POST /tether/{on|off}`; from the next
 grip). Engaged, the stick offset leads the WBC's commanded base by at most 5 cm / 0.1 rad (zero while the base brakes
 from the stick, frozen without a fresh WBC row), and the arm keeps the commanded base's heading for the stick's yaw,
 so the arm does not reach ahead while the base accelerates and does not swing back when it brakes. The base hint's

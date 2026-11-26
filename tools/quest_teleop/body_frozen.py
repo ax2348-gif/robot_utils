@@ -437,8 +437,8 @@ class Config:
     # stick's full scale at its speed cap, a base that starts late (latency, steering, the start charge) could never
     # close the gap, and the arm trailed it until the stick was released
     stick_accel_frac: float = 0.75    # open_wbc: stick_accel / stick_alpha = this x the WBC's max_accel / max_alpha
-    stick_speed_frac: float = 0.85    # engaged: the stick's full scale = this x stick_max_speed / stick_max_omega (the
-                                      # WBC's caps stay at those)
+    stick_speed_frac: float = 1.0     # engaged: the stick's full scale = this x stick_max_speed / stick_max_omega (the
+                                      # WBC's caps stay at those); open_wbc sets 0.85 with the ramp
     mirror: str = "off"               # two hands: the hand-to-arm pairing, MIRROR_MODES (``MultiCore.set_mirror``)
     # the base hint's source (module docstring; hint_source.py): head (the default, raw) | chest | hips
     hint_source: str = "head"

@@ -288,6 +288,8 @@ def open_wbc(wbc: WbcClient, cfg: Config) -> dict:
     assert_caps(wbc, top_speed_caps(cfg))
     try:                                  # the engaged stick ramps at the base's own limits (body_frozen ``_shape``)
         cur = wbc.get_config()
+        if cfg.stick_shape:
+            cfg.stick_speed_frac = 0.85   # headroom: the base's speed cap above the engaged stick's full scale
         if cfg.stick_shape and cur.get("max_accel"):
             cfg.stick_accel = cfg.stick_accel_frac * float(cur["max_accel"])
         if cfg.stick_shape and cur.get("max_alpha"):
@@ -360,9 +362,9 @@ def main(argv=None) -> int:
                     help="third person: the left stick moves the robot along its own forward instead of the "
                          "operator's facing (headless, the default)")
     ap.add_argument("--no-gripper", action="store_true")
-    ap.add_argument("--no-tether", action="store_true",
-                    help="engaged: the stick offset is the raw stick integral (no stick tether to the WBC's commanded "
-                         "base; body_frozen.py)")
+    ap.add_argument("--tether", action="store_true",
+                    help="engaged: hold the stick offset near the WBC's commanded base (the stick tether; off by "
+                         "default: the stick ramp instead; body_frozen.py)")
     ap.add_argument("--max-speed", type=float, default=Config.stick_max_speed,
                     help="m/s: the left stick's full deflection and the base hint's clamp (default %(default)s)")
     ap.add_argument("--max-omega", type=float, default=Config.stick_max_omega,
@@ -377,7 +379,7 @@ def main(argv=None) -> int:
     cfg = Config(hand=args.hand, ee=(hands or {}).get(args.hand, args.ee), hands=hands, head_walk=not args.no_head_walk,
                  mode=args.mode, headless=not args.no_headless, gripper=not args.no_gripper,
                  mirror=args.mirror if hands else "off", elbow_hint=args.elbow_hint,
-                 tether=not args.no_tether)
+                 tether=args.tether)
     try:
         set_top_speed(cfg, args.max_speed, args.max_omega)
     except ValueError as e:

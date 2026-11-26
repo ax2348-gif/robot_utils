@@ -17,7 +17,7 @@ tools/quest_teleop/quest_down          # stop the headset's telemetry
 
 `teleop.py` options: `--hand left|right` (the hand that drives the arm, default right), `--ee` (default `arm`),
 `--no-head-walk` (engaged: the base hint follows only the stick offset), `--stale-ms` (default 200),
-`--max-latency-ms` (default 150), `--min-rate` (default 30 Hz), `--no-gripper`, `--no-tether` (the raw stick
+`--max-latency-ms` (default 150), `--min-rate` (default 30 Hz), `--no-gripper`, `--tether` (off by default: the ramp instead; the raw stick
 offset, below), `--udp-host`, `--max-speed` /
 `--max-omega` (the top speed: the sticks' full deflection and the hint clamp, asserted as the WBC's caps for the
 lease and restored at the end; docs/quest_teleop_node.md). Ctrl-C stops sending, disables, restores the WBC caps
@@ -227,7 +227,7 @@ behind, the base about 18 mm (the same QP test). `Config(feedforward=False)` tur
   robot base frame at integration time (stick forward = robot forward), yaw from the right stick, tethered (below).
   Stand still and drive with the sticks, walk and let the robot mirror, or both. Whatever the sticks achieved is in
   the base pose the next engagement captures, so nothing carries over.
-- **The stick tether** (`Config.tether`, on; `--no-tether`; read at each grip; body_frozen.py, "The stick tether").
+- **The stick tether** (`Config.tether`, off by default since 2026-11-26: the stick ramp instead; `--tether`; read at each grip; body_frozen.py, "The stick tether").
   Integrated raw, the offset moved the reference (and the EE target on it) at full stick speed at once while the
   WBC accelerates the base at 1 m/s²: the reference led by up to v²/2a (0.32 m at 0.8 m/s; 0.27 rad turning), the
   arm reached for it and swung back when the base braked past it. Tethered, each frame: the lead of the reference
