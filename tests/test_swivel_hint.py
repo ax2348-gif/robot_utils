@@ -94,7 +94,7 @@ def _ramp(t, t0, t1):
     return min(max((t - t0) / (t1 - t0), 0.0), 1.0)
 
 
-@pytest.mark.parametrize("d,gain", [(0.5, 1.0), (-0.5, 1.0), (0.25, 2.0)])
+@pytest.mark.parametrize("d,gain", [(0.5, 1.0), (-0.6, 1.0), (0.25, 2.0)])
 def test_the_hint_moves_the_elbow_and_the_hand_stays(wmodel, d, gain):
     """Hand held still; the operator engages (dpsi 0) and turns d over 0.5 s: the right elbow moves gain d from where
     it was at the engagement (to within 0.02 rad in 3 s), the hand within 0.5 mm, the other arm as without a hint."""
@@ -108,6 +108,7 @@ def test_the_hint_moves_the_elbow_and_the_hand_stays(wmodel, d, gain):
     assert np.allclose(r.q["arm_left"], plain.q["arm_left"], atol=1e-6)
     pp = np.array(plain.psi_cont["arm_right"])
     assert abs(pp[-1] - pp[0] - gain * d) > 0.25                            # the model alone goes elsewhere
+    # (-0.6: from the OpenArm posture re-solved for Anvil's J6 range the model alone swings the elbow -0.27 rad)
 
 
 def test_ee_tracking_unchanged_while_the_hint_steers(wmodel):

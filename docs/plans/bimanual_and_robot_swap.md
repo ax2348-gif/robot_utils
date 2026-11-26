@@ -146,6 +146,15 @@ them.
 
 ## How the OpenArm torso slots in (built, sim only: `openarm_bimanual`)
 
+**Update 2026-11-25: Anvil's URDF** (branch `feat/anvil-urdf`; robots/openarm/README.md). The arms and gripper now come
+from Anvil's own OpenArm v2 bimanual URDF (the owner's copy, no licence included: not for collaborator releases):
+Anvil's meshes (multi-material OBJs), inertials, limits and gripper, in our conventions, J1 still Enactic's window.
+What that changes below: J6 is Anvil's **left −45..+70°, right −70..+45°** (the 70° side tilts the fingertips toward
+the wrist camera; the "ulnar" inference below had the sign reversed); the gripper is Anvil's URDF's (0-100 mm, the
+hand 0.7 kg, the TCP 22.5 mm behind the fingertips, boxes measured from its meshes), not estimates; the collisions are
+Anvil's convex decompositions (the gripper as boxes); the nominal posture was re-solved for the J6 range. The text
+below describes the first build.
+
 Branch `feat/openarm-7dof`. The robot profile `robots/openarm_bimanual.yaml` ("OpenArm 2.0, Anvil wrist (J6
 -45..+70°) and gripper, Enactic J1 window"): the swerve base, a procedural torso (column + shoulder block) and two
 **OpenArm v2.0** 7-DOF arms with the Anvil OpenArm 2.0's wrist range and **Anvil's Customizable Gripper** on the
@@ -223,7 +232,9 @@ hulls, as MuJoCo collides them; the arm's own non-adjacent links, the other arm,
 intersecting at the nominal posture and in > 95 % of samples disabled as model artefacts: the two arms' overlapping
 base_links, the left link1 in the shoulder block, the wrist camera on its hand). 96 % of configurations are
 collision-free; 6800 cells of 5 cm per arm (850 l), 5.5 of 26 tool directions per cell on average. Anvil vs standard
-J6: positions ±3 % (sampling noise), tool directions per cell +16 % with the Anvil wrist.
+J6: positions ±3 % (sampling noise), tool directions per cell +16 % with the Anvil wrist. (Measured on Enactic's
+geometry with the inferred J6 sign; Anvil's URDF has it reversed, so these numbers need a re-run. The "left link1 in
+the shoulder block" artefact was the old left arm's unmirrored base_link / link1 meshes, fixed with Anvil's model.)
 
 **Two references.** The full-limit one above, and the **WBC-consistent** one: a target counts only if it is
 reachable within the limits the WBC uses (the URDF's narrowed by `LIMIT_MARGIN` 2°; the arm node's welcome applies

@@ -3,8 +3,8 @@ mimicking the left; one motor through a pinion and racks). What the arm node's g
 and contacts, the URDF, the block views and the WBC need of one.
 
 - ``rebot``: the reBot arm's own gripper (arm/config.py, arm/geometry.py: unchanged; the reBot arm keeps it).
-- ``anvil``: Anvil's Customizable Gripper, as on the Anvil OpenArm 2.0 (robots/openarm/README.md): 0-110 mm,
-  linear direct drive, a DM-J4310-2EC motor (below: what is stated, what is derived).
+- ``anvil``: Anvil's gripper, as in Anvil's OpenArm v2 URDF (robots/openarm/README.md): 0-100 mm (the URDF), linear
+  direct drive, a DM-J4310-2EC motor (below: what is Anvil's, what is derived).
 
 The frame is the reBot's end_link convention: origin at the fingertips midway between the jaws, x out of the
 fingertips (the approach), y the jaw travel (the left jaw at +y), z completing it. Boxes are arm/geometry.py's
@@ -68,38 +68,47 @@ def _rebot() -> GripperType:
         doc="the reBot arm's gripper (rebot_ctl): 49.6 mm of gap at the calibrated open angle, 57 mm finger travel")
 
 
-# anvil: Anvil's Customizable Gripper (docs.anvil.bot/products/customizable-gripper and .../technical-reference/
-# controlling-the-customizable-gripper, read 2026-11-25). Stated there: 0-110 mm operating range, a linear direct
-# mechanism, a DM-J4310-2EC motor, 0 rad fully closed (0 mm) to -2.858 rad (-163.8 deg) fully open (110 mm), 150 N
-# rated / 350 N max gripping force, 0.72 kg (0.658 kg without the camera mount: docs.anvil.bot/products/openarm), and
-# the arm's reach 480 mm without the gripper, 650 mm with it (so ~170 mm flange to fingertips).
-# Derived here:
-# - linear: 110 mm over 2.858 rad = 38.49 mm of gap per motor rad, i.e. an equivalent pinion radius of 19.25 mm, each
-#   finger 55 mm of travel;
-# - force (an INFERENCE): the DM-J4310-2EC gives ~3 N m rated, 7 N m peak; tau / r is 156 N / 364 N, Anvil's 150 / 350 N,
-#   so Anvil's figure is the sum of both fingers' forces. The arm node's convention is the squeeze (each jaw's force,
-#   tau / 2 r): its default 75 N and its hard cap 175 N are Anvil's rated / max;
-# - gains: the reBot gripper's MIT gains x (19.25 / 8)^2, the same squeeze per mm of gap error;
-# - geometry: NOT measured from Anvil's CAD (github.com/anvil-robotics/anvil-gripper-hw, not fetched): boxes derived
-#   from the numbers above and the motor's size, ESTIMATES. Flange to fingertips 170 mm: the motor block (60 long,
-#   70 x 70: the DM-J4310 is ~56 across), the guide (18 long, 160 wide: the fingers' outer faces at 110 mm open are
-#   2 x (55 + 22) apart), each finger a carriage on the guide and a finger 75 long, 22 thick, 40 wide. Masses split
-#   0.598 kg (the base) + 2 x 0.03 kg (the fingers) = 0.658 kg (without the camera mount).
+# anvil: Anvil's gripper as on Anvil's OpenArm v2 bimanual URDF (robots/openarm/anvil/, the owner's copy, 2026-11-25;
+# robots/openarm/README.md "The gripper"). Geometry, mass and inertia are Anvil's URDF's, measured in end_link (its
+# hand at the fine tips: robots/openarm/build_urdf.py):
+# - stroke: each finger 0..0.05 m (the URDF's finger_joint1 / 2), 100 mm of gap; the fine tips meet at q = 0 (their
+#   pads overlap 1 mm at the very tip, 3 mm apart at the root). Anvil's docs (docs.anvil.bot/products/customizable-
+#   gripper, read 2026-11-25) say 0-110 mm: the URDF is authoritative here (the docs' figure may be the standard
+#   fingers'; the URDF carries the fine tips);
+# - the motor law (stated by Anvil's docs: a DM-J4310-2EC, linear direct drive, 0 rad fully closed to -2.858 rad fully
+#   open): the URDF's 100 mm over the docs' 2.858 rad, 34.99 mm of gap per motor rad, an equivalent pinion radius of
+#   17.50 mm (with the docs' 110 mm it would be 19.25 mm);
+# - force (an INFERENCE, unchanged): Anvil's 150 N rated / 350 N max gripping force is both fingers' sum (the motor's
+#   ~3 / 7 N m over the pinion is 171 / 400 N of total squeeze at 17.5 mm); the arm node's squeeze is each jaw's: its
+#   default 75 N and hard cap 175 N. The URDF's finger effort (10 N) and velocity (1 m/s) are placeholders, no limit
+#   anywhere in our stack (the sim lifts the URDF's finger effort);
+# - gains: the reBot gripper's MIT gains x (17.50 / 8)^2, the same squeeze per mm of gap error;
+# - masses: the hand 0.7 kg (with the wrist camera; Anvil's docs: 0.72 kg), each finger 0.036 kg; inertias the URDF's
+#   (end_inertia: the diagonal in end_link axes; the URDF carries the full tensors);
+# - flange to fingertips 0.152 m (link7's flange face to the fine tips), joint-7 axis to fingertips 0.2026 m; Anvil's
+#   docs' 480 / 650 mm reach without / with the gripper implies 170 mm;
+# - the TCP: Anvil's hand_tcp, 22.5 mm behind the fingertips;
+# - boxes: bounded from Anvil's visual meshes (the sim's jaw contact uses them: world.py ``_jaws``). The pad's inner
+#   face is taken flat at y = 0 (the fine tip's leans in: 0 at the front 40 mm, 1-3 mm behind); the jaw is the front
+#   40 mm (inner face at y = 0, 9 mm thick, the tip's height), the jaw back the rear 38 mm (1 mm off the face, the
+#   pad's full 31.7 mm thickness).
 ANVIL = GripperType(
     name="anvil",
-    boxes=(("end", -140.0, 0.0, 0.0, 60.0, 70.0, 70.0),         # motor block (DM-J4310-2EC) behind the flange
-           ("end", -101.0, 0.0, 0.0, 18.0, 160.0, 30.0),        # finger guide
-           ("finger", -83.5, 15.0, 0.0, 17.0, 30.0, 46.0),      # carriage (on the guide)
-           ("finger", -37.5, 11.0, 0.0, 75.0, 22.0, 40.0)),     # finger (inner face at y = 0)
-    box_names=("gripper motor block", "gripper guide", "jaw root", "jaw"),
-    travel=0.055, pitch_radius=0.110 / 2.858 / 2, open_rad=-2.858, default_max_force=75.0, hard_max_force=175.0,
-    motor_torque_max=7.0, g_kp=5.8, g_kd=0.29, length=0.170, tcp=(-0.035, 0.0, 0.0),
-    jaw_height_root=0.040, jaw_height_tip=0.040, end_mass=0.598, end_com=(-0.12, 0.0, 0.0),
-    end_inertia=(5.6e-4, 4.2e-4, 4.2e-4), finger_mass=0.03, finger_effort=175.0, finger_velocity=0.2,
-    doc="Anvil's Customizable Gripper (docs.anvil.bot): 0-110 mm, 150 N rated / 350 N max (both fingers), DM-J4310-2EC; "
-        "boxes and inertias ESTIMATES from the published numbers (no CAD)")
-assert abs(ANVIL.gap_max - 0.110) < 1e-9 and abs(2 * ANVIL.travel - ANVIL.gap_max) < 1e-9
-assert abs(-ANVIL.boxes[0][1] + ANVIL.boxes[0][4] / 2 - 170.0) < 1e-9
+    boxes=(("end", -130.85, -1.1, 0.2, 41.7, 57.0, 57.0),     # the hand's housing (behind the guide)
+           ("end", -97.55, -1.1, 0.2, 24.9, 108.0, 57.0),     # the finger guide (the carriages' rail)
+           ("end", -140.5, 0.0, 45.5, 67.0, 38.0, 41.0),      # the wrist camera's arm (toward link7)
+           ("end", -102.5, 0.0, 86.5, 41.0, 38.0, 41.0),      # the wrist camera (Anvil's mesh: an Orbbec-size body)
+           ("finger", -88.5, 16.25, 4.95, 20.2, 32.5, 35.5),  # carriage (on the guide)
+           ("finger", -20.0, 4.5, -5.5, 40.0, 9.0, 38.6),     # the fine tip's front (inner face at y = 0)
+           ("finger", -59.2, 16.85, -0.3, 38.4, 31.7, 49.0)), # the fine tip's back
+    box_names=("gripper housing", "gripper guide", "wrist camera arm", "wrist camera", "jaw root", "jaw", "jaw back"),
+    travel=0.05, pitch_radius=0.100 / 2.858 / 2, open_rad=-2.858, default_max_force=75.0, hard_max_force=175.0,
+    motor_torque_max=7.0, g_kp=4.78, g_kd=0.239, length=0.152, tcp=(-0.0225, 0.0, 0.0),
+    jaw_height_root=0.049, jaw_height_tip=0.016, end_mass=0.7, end_com=(-0.0725, -0.002, 0.0),
+    end_inertia=(2.521e-4, 1.763e-5, 2.473e-4), finger_mass=0.036025, finger_effort=10.0, finger_velocity=1.0,
+    doc="Anvil's gripper (Anvil's OpenArm v2 URDF, fine tips): 0-100 mm (the URDF; Anvil's docs say 110), "
+        "150 N rated / 350 N max (both fingers, Anvil's docs), DM-J4310-2EC; geometry and inertia from Anvil's URDF")
+assert abs(ANVIL.gap_max - 0.100) < 1e-9 and abs(2 * ANVIL.travel - ANVIL.gap_max) < 1e-9
 
 
 def get(name: str | None) -> GripperType:

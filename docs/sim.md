@@ -53,6 +53,10 @@ The robot never collides with itself; it collides with the floor and objects.
 (`deploy/sim/sim_dynamic_arm.yaml`; `ROBOT_SIM_CONFIG=deploy/sim/sim_dynamic_arm.yaml python -m
 robot_utils.nodes.sim.stack`); anything else is refused. `hello` on `arm.sock` reports it.
 
+URDF mimic joints become MuJoCo joint equalities (`contact.fingers.mimic_solref` stiffens them all): the right finger,
+and on the OpenArm (Anvil's URDF, `robots/openarm/README.md`) the J6 crank and bar, which follow joint6 (0.1 g each,
+no actuator). The OpenArm's arm links collide as Anvil's convex decompositions, its gripper as its type's boxes.
+
 ### Dynamic arm
 
 What becomes physical: the commanded-vs-measured deflection (`q_cmd − q`: effort / kp), contact forces at handles

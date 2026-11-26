@@ -1,20 +1,21 @@
-# OpenArm v2.0 arm, Anvil wrist and gripper (README.md): what the arm node, the sim and the WBC need of an arm
-# that is not the reBot (robots/arm_types.py). Joint order joint1..joint7.
+# OpenArm v2 arm and gripper from Anvil's URDF, Enactic's J1 window (README.md): what the arm node, the sim and the WBC
+# need of an arm that is not the reBot (robots/arm_types.py). Joint order joint1..joint7; the joint limits come from the
+# URDFs (Anvil's, J1 Enactic's).
 name: openarm_v2
 dof: 7
 # the MIT gains: OpenArm's own (openarm_description assets/arm/openarm_v2.0/config/control/control_gains.yaml)
 kp: [70.0, 70.0, 70.0, 60.0, 10.0, 10.0, 10.0]
 kd: [2.75, 2.5, 2.0, 2.0, 0.7, 0.6, 0.5]
 tau_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]   # the gravity feedforward: the model's torque (no calibration yet)
-# torque limits at the output (N m): OpenArm's joint efforts (config/joint/joint_limits.yaml), the peak torques of the
-# Damiao motors they match: DM8009 (joints 1-2), DM4340 (3-4), DM4310 (5-7) (openarm_can supports these; the mapping
+# torque limits at the output (N m): the joint efforts (Anvil's URDF, the same as Enactic's
+# config/joint/joint_limits.yaml), the peak torques of the Damiao motors they match: DM8009 (joints 1-2), DM4340 (3-4), DM4310 (5-7) (openarm_can supports these; the mapping
 # is inferred from the efforts, not from a joint -> motor table)
 torque_max: [40.0, 40.0, 27.0, 27.0, 7.0, 7.0, 7.0]
-# the gripper (robots/grippers.py): anvil, Anvil's Customizable Gripper (0-110 mm, DM-J4310-2EC); its motor's torque
+# the gripper (robots/grippers.py): anvil, Anvil's gripper from its URDF (0-100 mm, DM-J4310-2EC); its motor's torque
 # limit and gains come from there
 gripper: anvil
-# the arm node's hard joint speed / acceleration caps: our policy, as the reBot's (OpenArm's motors allow 16.8 rad/s
-# on joints 1-2, 5.4 on 3-4, 20.9 on 5-7: joint_limits.yaml velocity, the motors' maxima, never raised past them)
+# the arm node's hard joint speed / acceleration caps: our policy, as the reBot's (Anvil's URDF allows 10.47 rad/s on
+# joints 1-2, 3.77 on 3-4, 12.57 on 5-7; Enactic's joint_limits.yaml 16.8 / 5.4 / 20.9: never raised past them)
 joint_vel: [2.0, 2.0, 2.0, 2.0, 6.0, 6.0, 6.0]
 joint_acc: [20.0, 20.0, 20.0, 20.0, 60.0, 60.0, 60.0]
 # the arm node's jam detection: |measured torque - gravity model| bands (N m per joint): ESTIMATES, scaled from the
@@ -25,7 +26,8 @@ jam_bands: [6.0, 6.0, 4.0, 4.0, 0.8, 0.8, 0.6]
 view_centre: [0.2, 0.0, -0.3]
 # the WBC's human-like posture of the redundant arm (nodes/wbc/humanlike.py): the shoulder, elbow and wrist points are
 # joint origins (indices into joint1..joint7): joint2 (on joint1's axis: the shoulder centre), joint4 (the elbow),
-# joint6 (= joint7's origin: the wrist centre). Upper arm 0.22 m, forearm 0.216 m.
+# joint6 (= joint7's origin: the wrist centre). Upper arm 0.22 m, forearm 0.216 m. (Anvil offsets joint2's and
+# joint4's origins along their axes; build_urdf.py slides them back onto these points: AXIS_SNAP.)
 geometry:
   shoulder: 1
   elbow: 3
@@ -33,7 +35,9 @@ geometry:
   centering: [0, 1, 2, 4, 5, 6]        # the comfort term: the shoulder and wrist joints (not the elbow)
   # the arm-proximity term's capsules: the upper arm (shoulder -> elbow) and the forearm (elbow -> wrist, ending
   # `trim` m short of the wrist centre); the wrist and the gripper are left out (hands come together freely).
-  # Radii: the links' housings (DM8009 / DM4340 bodies, ~0.10 / 0.08 m across), about
+  # Radii: the links' housings (DM8009 / DM4340 bodies, ~0.10 / 0.08 m across), about; checked on Anvil's visual
+  # meshes (2026-11-25): their surface lies within 0.043 / 0.042 m of the segments for 90 % of the vertices, 0.051 for
+  # 99 % (Enactic's: 0.047 / 0.051)
   capsules:
     - {name: upper_arm, from: 1, to: 3, radius: 0.05}
     - {name: forearm, from: 3, to: 5, radius: 0.045, trim: 0.04}

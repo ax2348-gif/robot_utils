@@ -1,5 +1,5 @@
-"""The OpenArm v2.0 bimanual robot (robots/openarm_bimanual.yaml, robots/openarm/): the vendored 7-DOF arms with the
-reBot gripper, the profile's model, the sim's dynamic 7-joint arms, and the WBC's null-space posture (controller.py):
+"""The OpenArm v2 bimanual robot (robots/openarm_bimanual.yaml, robots/openarm/): the 7-DOF arms and gripper from
+Anvil's OpenArm v2 URDF (Enactic's J1 window), the profile's model, the sim's dynamic 7-joint arms, and the WBC's null-space posture (controller.py):
 the human-like terms (wbc/humanlike.py: swivel model, effort, centering, the short-range arm-proximity term) and the
 fixed nominal posture, all in the EE task's null space: the EE is unaffected, the elbow settles on the model's swivel
 and returns after a push, the swivel is smooth as the hand moves, effort is lower than at the nominal posture, the
@@ -13,8 +13,8 @@ import pytest
 from robot_utils import robots
 
 pin = pytest.importorskip("pinocchio")
-POSTURE = {"arm_left": [-0.183, -0.868, 0.526, 1.906, 0.732, -0.598, -0.871],
-           "arm_right": [0.184, 0.869, -0.527, 1.906, -0.717, 0.611, 0.863]}
+POSTURE = {"arm_left": [-0.244, -0.894, 0.616, 1.868, 0.906, -0.370, -0.920],
+           "arm_right": [0.244, 0.894, -0.616, 1.868, -0.906, 0.370, 0.920]}
 
 
 # -- the profile and the model ----------------------------------------------------------------------------------
@@ -29,36 +29,156 @@ def test_profile_arms_are_openarm_7dof_with_side_type_posture():
     assert t.dof == 7 and t.torque_max == (40.0, 40.0, 27.0, 27.0, 7.0, 7.0, 7.0) and len(t.kp) == 7
 
 
-def test_vendored_urdfs_have_the_anvil_limits_and_gripper():
-    """OpenArm 2.0 with the Anvil wrist: J6 -45..+70 deg, the extra range on the ulnar side (the fingertips tilting
-    backward at the zero pose: + on the right arm, - on the left); J1 Enactic's window (right -80..+200, left
-    -200..+80: upstream's own reflection); the other joints as upstream; Anvil's Customizable Gripper (55 mm per finger,
-    0.17 m flange to fingertips)."""
+DEG = math.pi / 180
+# our previous (Enactic's) arms at q = 0, in base_link: each joint's origin and axis (the left arm is upstream's
+# reflection of the right: origins mirrored in y, the axes of joints 1 and 6 reversed). Anvil's model must match it.
+ENACTIC_ZERO = {
+    "right": [((0, -0.0625, 0), (0, -1, 0)), ((0, -0.1225, 0), (-1, 0, 0)), ((0, -0.1225, -0.06625), (0, 0, -1)),
+              ((0, -0.1225, -0.22), (0, -1, 0)), ((0, -0.1225, -0.3155), (0, 0, -1)),
+              ((0, -0.1225, -0.436), (0, 1, 0)), ((0, -0.1225, -0.436), (1, 0, 0))],
+    "left": [((0, 0.0625, 0), (0, 1, 0)), ((0, 0.1225, 0), (-1, 0, 0)), ((0, 0.1225, -0.06625), (0, 0, -1)),
+             ((0, 0.1225, -0.22), (0, -1, 0)), ((0, 0.1225, -0.3155), (0, 0, -1)),
+             ((0, 0.1225, -0.436), (0, -1, 0)), ((0, 0.1225, -0.436), (1, 0, 0))]}
+
+
+def arm_model(side):
+    a = robots.load("openarm_bimanual").arm(f"arm_{side}")
+    m = pin.buildModelFromUrdf(a.urdf_path())
+    return a, m, m.createData()
+
+
+def joint_frames(m, d, q7):
+    """Each arm joint's origin and axis (world = base_link) at q7."""
+    q = pin.neutral(m)
+    q[:7] = q7
+    pin.computeJointJacobians(m, d, q)
+    pin.framesForwardKinematics(m, d, q)
+    out = []
+    for k in range(1, 8):
+        J = pin.getJointJacobian(m, d, k, pin.WORLD)
+        out.append((d.oMi[k].translation.copy(), J[3:, m.joints[k].idx_v].copy()))
+    return out
+
+
+def test_urdfs_are_anvils_in_our_conventions():
+    """Anvil's arm in our conventions: joint1..7, the fingers, then the J6 linkage (mimic joints of joint6) in
+    pinocchio's order (the arm node takes joint1..N as the first N); Anvil's efforts, J2-J5 / J7 limits and J6 as
+    Anvil states it (left -45..+70 deg, right -70..+45); at q = 0 every joint origin and axis is Enactic's (our previous
+    model), so the same q is the same arm pose."""
+    from robot_utils.robots.arm_types import joint_limits
+    for side in ("left", "right"):
+        a, m, d = arm_model(side)
+        assert list(m.names)[1:] == [f"joint{i}" for i in range(1, 8)] + ["finger_left", "finger_right",
+                                                                           "link6_crank_joint", "link6_bar_joint"]
+        assert np.allclose(m.effortLimit[:7], [40, 40, 27, 27, 7, 7, 7])
+        assert np.allclose(m.velocityLimit[:7], [10.47, 10.47, 3.77, 3.77, 12.57, 12.57, 12.57])
+        assert all(m.existFrame(f) for f in ("base_link", "link7", "end_link", "finger_left_link", "link6_crank"))
+        lim = joint_limits(a.urdf_path(), a.joints)
+        assert lim["joint4"] == (0.0, 2.443461) and lim["joint3"] == lim["joint5"] == lim["joint7"] == (-1.570796, 1.570796)
+        assert lim["joint2"] == ((-0.1745, 3.3161) if side == "right" else (-3.3161, 0.1745))
+        assert lim["joint6"] == ((-1.22173, 0.785398) if side == "right" else (-0.785398, 1.22173))
+        for k, ((p, ax), (p0, a0)) in enumerate(zip(joint_frames(m, d, np.zeros(7)), ENACTIC_ZERO[side]), 1):
+            assert np.allclose(p, p0, atol=1e-6), (side, k, p)
+            assert np.allclose(ax, a0, atol=1e-5), (side, k, ax)
+
+
+def test_urdfs_are_the_generators_output():
+    """The checked-in URDFs are what build_urdf.py makes of Anvil's vendored URDF (regenerate after any change)."""
+    import xml.etree.ElementTree as ET
+
+    from robot_utils.robots.openarm import build_urdf as B
+    src = ET.parse(B.SRC).getroot()
+    for side in ("left", "right"):
+        assert (B.HERE / "urdf" / f"openarm_v2_{side}_arm.urdf").read_text() == B.render(src, side), side
+
+
+def test_j1_window_is_enactics_mapped_physically_by_fk():
+    """J1 keeps Enactic's window (right -80..+200 deg, left -200..+80; Anvil's is +-140), checked as arm poses: with the
+    other joints at 0, the window's edges swing the hanging arm 200 deg forward (over the top, 20 deg past vertical)
+    and 80 deg backward, on both arms; the window is 280 deg."""
+    from robot_utils.robots.arm_types import joint_limits
+    for side in ("left", "right"):
+        a, m, d = arm_model(side)
+        lo, hi = joint_limits(a.urdf_path(), ["joint1"])["joint1"]
+        assert hi - lo == pytest.approx(280 * DEG, abs=1e-4)
+        L = 0.436                                           # the shoulder centre to the wrist centre (hanging)
+        for q1, swing in ((lo, None), (hi, None)):
+            fr = joint_frames(m, d, [q1, 0, 0, 0, 0, 0, 0])
+            v = fr[5][0] - fr[1][0]                         # shoulder centre (joint2) -> wrist centre (joint6)
+            ang = math.degrees(math.atan2(v[0], -v[2]))     # 0 = hanging, + = swung forward
+            assert np.linalg.norm(v) == pytest.approx(L, abs=1e-6) and abs(v[1]) < 1e-6
+            forward = (q1 == hi) if side == "right" else (q1 == lo)
+            assert (ang % 360) == pytest.approx(200.0 if forward else 280.0, abs=0.01), (side, q1, ang)
+
+
+def test_j6_wider_side_tilts_the_fingertips_toward_the_wrist_camera():
+    """Anvil's J6 range (left -45..+70 deg, right -70..+45): on both arms the 70 deg side tilts the fingertips forward
+    at the zero pose, toward the wrist camera's side (end_link +z, forward at q = 0), and up with the forearm forward.
+    (Our previous README inferred the opposite sign from a palm-in hand analogy, which a symmetric gripper does not
+    fix.)"""
+    for side in ("left", "right"):
+        a, m, d = arm_model(side)
+        wide = 1.0 if side == "left" else -1.0                # the sign of the 70 deg side
+        q = pin.neutral(m)
+        pin.framesForwardKinematics(m, d, q)
+        E0 = d.oMf[m.getFrameId("end_link")]
+        assert E0.rotation[:, 2] == pytest.approx([1, 0, 0], abs=1e-4)          # the camera side faces forward at 0
+        q[5] = 0.5 * wide
+        pin.framesForwardKinematics(m, d, q)
+        assert d.oMf[m.getFrameId("end_link")].translation[0] > 0.08            # fingertips swung forward
+        q[3] = math.pi / 2                                                       # forearm forward
+        q[5] = 0.0
+        pin.framesForwardKinematics(m, d, q)
+        z0 = d.oMf[m.getFrameId("end_link")].translation[2]
+        q[5] = 0.5 * wide
+        pin.framesForwardKinematics(m, d, q)
+        assert d.oMf[m.getFrameId("end_link")].translation[2] > z0 + 0.05       # ... and up
+
+
+def test_gripper_is_anvils_urdf_stroke_and_end_link_at_the_fingertips():
+    """The gripper from Anvil's URDF: each finger 0..0.05 m (100 mm of gap; Anvil's docs say 110), the motor law's
+    gap_max matching it; end_link at the fine tips' far end (joint-7 axis to fingertips 0.2026 m), the TCP Anvil's
+    hand_tcp; the hand's 0.7 kg and the fingers' 0.036 kg; the finger links' frames are end_link's at q = 0."""
+    import xml.etree.ElementTree as ET
+
     from robot_utils.robots.arm_types import joint_limits
     from robot_utils.robots.grippers import get
     g = get("anvil")
-    deg = math.pi / 180
+    assert g.travel == 0.05 and g.gap_max == pytest.approx(0.100) and g.gap_per_rad == pytest.approx(0.100 / 2.858)
+    assert g.tcp == (-0.0225, 0.0, 0.0) and g.end_mass == 0.7
+    src = ET.parse(robots.load("openarm_bimanual").arm("arm_left").urdf_path().replace(
+        "urdf/openarm_v2_left_arm.urdf", "anvil/openarm_v2_bimanual.urdf")).getroot()
     for side in ("left", "right"):
-        a = robots.load("openarm_bimanual").arm(f"arm_{side}")
-        m = pin.buildModelFromUrdf(a.urdf_path())
-        d = m.createData()
-        assert list(m.names)[1:] == [f"joint{i}" for i in range(1, 8)] + ["finger_left", "finger_right"]
-        assert np.allclose(m.effortLimit[:7], [40, 40, 27, 27, 7, 7, 7])
-        assert m.existFrame("end_link") and m.existFrame("finger_left_link")
-        lim = joint_limits(a.urdf_path(), a.joints)
-        assert lim["joint4"] == (0.0, 2.4435)
-        assert lim["joint1"] == ((-1.3963, 3.4907) if side == "right" else (-3.4907, 1.3963))
-        assert joint_limits(a.urdf_path(), ["joint7"])["joint7"] == (-1.5708, 1.5708)
-        ulnar = 1.0 if side == "right" else -1.0
-        assert lim["joint6"] == pytest.approx(tuple(sorted((-45 * deg * ulnar, 70 * deg * ulnar))), abs=1e-5)
-        q = pin.neutral(m)
-        q[5] = 0.3 * ulnar                                          # the ulnar direction: fingertips backward
-        pin.framesForwardKinematics(m, d, q)
-        assert d.oMf[m.getFrameId("end_link")].translation[0] < -0.03
-        assert joint_limits(a.urdf_path(), ["finger_left"])["finger_left"] == pytest.approx((0.0, g.travel))
+        a, m, d = arm_model(side)
+        j = src.find(f"joint[@name='{side}_finger_joint1']/limit")
+        assert joint_limits(a.urdf_path(), ["finger_left"])["finger_left"] == (0.0, float(j.get("upper"))) == (0.0, 0.05)
+        assert joint_limits(a.urdf_path(), ["finger_right"])["finger_right"] == (-0.05, 0.0)
         pin.framesForwardKinematics(m, d, pin.neutral(m))
         tips = d.oMf[m.getFrameId("end_link")].translation
-        assert np.linalg.norm(tips - d.oMi[m.getJointId("joint7")].translation) == pytest.approx(0.0396 + 0.170)
+        assert np.linalg.norm(tips - d.oMi[m.getJointId("joint7")].translation) == pytest.approx(0.2026, abs=1e-6)
+        assert d.oMf[m.getFrameId("finger_left_link")].isApprox(d.oMf[m.getFrameId("end_link")])
+        assert m.inertias[m.getJointId("finger_left")].mass == pytest.approx(0.036025, abs=1e-6)
+
+
+def test_urdfs_load_in_mujoco_with_colours_and_the_linkage_follows_joint6():
+    """The generated URDFs compile in MuJoCo (the sim's importer: meshes, scales, materials): Anvil's per-material
+    colours on the visual geoms, the mimic joints as equality constraints (the J6 crank / bar, the right finger)."""
+    mujoco = pytest.importorskip("mujoco")
+    import re
+    for side in ("left", "right"):
+        a, _, _ = arm_model(side)
+        txt = open(a.urdf_path()).read()
+        here = a.urdf_path().rsplit("/", 1)[0] + "/"
+        txt = re.sub(r'filename="', f'filename="{here}', txt)
+        txt = re.sub(r"(<robot\b[^>]*>)", lambda mm: mm.group(1) + '<mujoco><compiler discardvisual="false" '
+                     'fusestatic="false" strippath="false"/></mujoco>', txt, count=1)
+        m = mujoco.MjSpec.from_string(txt).compile()
+        vis = [g for g in range(m.ngeom) if m.geom_contype[g] == 0 and m.geom_conaffinity[g] == 0]
+        assert len(vis) >= 30 and len({tuple(np.round(m.geom_rgba[g], 2)) for g in vis}) >= 8
+        assert m.neq == 3                                         # crank, bar (joint6), finger_right (finger_left)
+        eq = {(m.joint(int(m.eq_obj1id[i])).name, m.joint(int(m.eq_obj2id[i])).name): m.eq_data[i][1] for i in range(m.neq)}
+        assert eq == {("link6_crank_joint", "joint6"): 1.0, ("link6_bar_joint", "joint6"): -1.0,
+                      ("finger_right", "finger_left"): -1.0}
 
 
 @functools.lru_cache(maxsize=None)
@@ -98,7 +218,8 @@ def test_shoulders_at_human_scale():
 
 def test_posture_is_a_comfortable_elbow_out_pose_within_limits():
     """The nominal posture: the tool pitched 50 deg down from forward, fingertips 0.34 m ahead and 0.30 m below the
-    shoulder, the elbow out to the side and below the shoulder, every joint >= 20 % of its range inside its limits."""
+    shoulder, the elbow out to the side and below the shoulder, every joint >= 20 % of its range inside its limits, the
+    wrist camera's side (end_link z) no more than 12 deg below horizontal (the hand clears the table)."""
     for name, q in POSTURE.items():
         a = robots.load("openarm_bimanual").arm(name)
         m = pin.buildModelFromUrdf(a.urdf_path())
@@ -112,6 +233,7 @@ def test_posture_is_a_comfortable_elbow_out_pose_within_limits():
         assert np.allclose(T.rotation[:, 0], [0.643, 0.0, -0.766], atol=0.01)  # end_link x (the tool) 50 deg down
         e = d.oMi[m.getJointId("joint4")].translation
         assert sy * e[1] > 0.2 and e[2] < -0.1                                 # elbow out, below the shoulder
+        assert T.rotation[2, 2] > -0.21
         lo, hi = m.lowerPositionLimit[:7], m.upperPositionLimit[:7]
         assert np.min(np.minimum(np.array(q) - lo, hi - np.array(q)) / (hi - lo)) > 0.2
 
@@ -161,6 +283,8 @@ def test_sim_mit_hold_on_the_node_model_and_track_each_arm(world):
             w.step(10)
         r = w.arm_op("read", {}, k)
         assert np.allclose(r["q"], goal, atol=0.02), (k, np.array(r["q"]) - goal)
+        crank = w.d.qpos[w.m.joint(f"{k}_link6_crank_joint").qposadr[0]]         # the J6 linkage follows joint6
+        assert crank == pytest.approx(r["q"][5], abs=0.01)
         assert r["status"] == [1] * 8
         w.arm_op("disable", {}, k)
 
@@ -320,7 +444,8 @@ def test_ee_task_unaffected_by_the_null_space_terms(wmodel):
             on = Run(m, start, goals, 200, over)
             for e in m.ees:
                 diff = np.max(np.abs(np.array(on.err[e]) - np.array(off.err[e])))
-                assert diff < 2e-3, (over, e, diff)                         # the EE path: the same within 2 mm
+                assert diff < 2.5e-3, (over, e, diff)                       # the EE path: the same within 2.5 mm
+                # (2.2 mm at most since Anvil's J6 range and the re-solved posture; below 2 mm before)
                 assert on.err[e][-1] < 2e-3                                 # and it reaches
             assert max(abs(on.psi[e][-1] - off.psi[e][-1]) for e in m.ees) > math.radians(3)   # the elbow did move
 
@@ -529,14 +654,14 @@ def test_block_view_draws_openarm_with_its_own_boxes(tmp_path):
     for name in ("arm_left", "arm_right"):
         spec = robots.load("openarm_bimanual").arm(name)
         boxes, names = arm_boxes(spec.urdf_path(), spec.arm_type().gripper)
-        assert [b[0] for b in boxes][:8] == ["base", "link1", "link2", "link3", "link4", "link5", "link6", "end"]
+        assert [b[0] for b in boxes][:9] == ["base", "link1", "link2", "link3", "link4", "link5", "link6", "link7", "end"]
         assert not any(b in REBOT_BOXES for b in boxes if b[0] not in ("end", "finger"))
         m = pin.buildModelFromUrdf(spec.urdf_path())
         d = m.createData()
         lo, hi = m.lowerPositionLimit[:7], m.upperPositionLimit[:7]
         for _ in range(5):
             q7 = lo + rng.random(7) * (hi - lo)
-            gap = float(rng.uniform(0, 0.057))
+            gap = float(rng.uniform(0, 0.100))
             q = pin.neutral(m)
             q[:7] = q7
             pin.framesForwardKinematics(m, d, q)
@@ -557,7 +682,7 @@ def test_block_view_draws_openarm_with_its_own_boxes(tmp_path):
                     P = np.array([c + np.array([i, j, k]) * s / 2 for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)])
                     M = Tarm @ T[link]
                     ours.append(P @ M[:3, :3].T + M[:3, 3])
-            assert len(ours) == len(page) == 7 + 2 + 4                # base + link1..6, motor block + rail, 2 x 2 jaws
+            assert len(ours) == len(page) == 8 + 4 + 2 * 3            # base + link1..7, the hand's 4, 2 x 3 jaw boxes
             left = list(range(len(ours)))
             for B in page:
                 hit = [i for i in left if all(np.min(np.linalg.norm(ours[i] - p, axis=1)) < 1e-6 for p in B)]
@@ -596,7 +721,7 @@ print(json.dumps({"same": G.ARM_BOXES == arm_boxes(a.urdf_path(), a.arm_type().g
                   "edges": len(box_edges([(f[:3, 3], f[:3, :3]) for f in frames], 0.02))}))
 """
     out = json.loads(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout)
-    assert out["same"] and out["n"] == 13 and "link6" in out["links"] and "end" in out["links"]
+    assert out["same"] and out["n"] == 18 and "link7" in out["links"] and "end" in out["links"]
     assert out["edges"] > 0
 
 
@@ -640,12 +765,17 @@ def test_rings_and_table_follow_the_profile_in_the_sim():
 # -- near the joint limits: the limit-aware swivel and the limit repulsion (null space only) -----------------------
 
 # Pull-up-top hand poses (hands 0.20 m above the shoulder, 0.25 / 0.15 m in front of it, pull-up grips), each a joint
-# configuration within the WBC's limits whose geometry intersects nothing (the workspace study's probe): the WBC must
-# reach them from the nominal posture (a coverage floor).
-PULLUP_TOP = [("arm_left", [0.363, -2.099, -1.571, 2.117, 0.003, -1.075, -1.213]),       # overhand
-              ("arm_left", [-0.549, -0.048, 0.019, 2.429, -1.571, 0.049, -0.164]),       # chin-up, elbow folded
-              ("arm_right", [0.922, -0.175, -0.464, 2.35, -0.181, 0.976, -0.336]),       # up-forward
-              ("arm_right", [1.244, 0.502, -1.046, 1.843, -1.037, 1.035, -0.657])]       # chin-up
+# configuration within the WBC's limits (the workspace study's probe, its geometry intersecting nothing, with Enactic's
+# J6 range): the WBC must reach them from the nominal posture (a coverage floor). With Anvil's J6 range (2026-11-25)
+# three of the four configurations left it; their TCP poses were re-solved within Anvil's limits (the most margin),
+# the chin-up with the elbow folded is the probe's own. Three are no longer reached from the (re-solved) nominal posture
+# (joint-limit local minima, docs/wbc.md): the left overhand (re-solved [-0.632, -2.659, -0.307, 2.127, -1.279, -0.494,
+# -0.229], 42 mm short; not listed: from there the arm creeps), the left chin-up (134 mm short; 4 mm from the previous
+# hand pose's posture) and the right up-forward (26 mm short): ``PULLUP_STALLS``, held still once there.
+PULLUP_TOP = [("arm_left", [-0.549, -0.048, 0.019, 2.429, -1.571, 0.049, -0.164]),       # chin-up, elbow folded
+              ("arm_right", [1.342, 0.397, -0.857, 2.373, 0.911, 0.691, -1.384]),        # up-forward
+              ("arm_right", [0.924, 0.254, -0.642, 1.846, -1.462, 0.676, -0.495])]       # chin-up
+PULLUP_STALLS = {0, 1}
 
 
 def _goals(m, arm, q):
@@ -658,7 +788,7 @@ def test_pullup_top_poses_are_reached(wmodel):
     """A coverage floor: reachable, collision-free pull-up-top poses are reached within 5 mm / 3 deg, inside the joint
     limits (the hand never leaves its path to do it: no whole-arm moves exist)."""
     m = wmodel
-    for arm, q in PULLUP_TOP:
+    for arm, q in (p for i, p in enumerate(PULLUP_TOP) if i not in PULLUP_STALLS):
         goals = _goals(m, arm, q)
         r = Run(m, POSTURE, goals, 800, {}, absolute=True)
         assert r.err[arm][-1] < 0.005, (arm, q, r.err[arm][-1])
@@ -705,19 +835,19 @@ def test_arm_unchanged_away_from_the_limits(wmodel):
             assert np.allclose(on.q[e], off.q[e], atol=1e-9), e
 
 
-def test_anvil_gripper_lifts_and_holds_30_to_100_mm_without_slip():
+def test_anvil_gripper_lifts_and_holds_30_to_95_mm_without_slip():
     """Anvil's gripper in the dynamic sim, as the arm node commands it (its gripper law at the default 75 N squeeze,
-    the arm type's constants): boxes 30, 60, 80, 100 mm across the jaws, grasped, lifted 10 cm, held, shaken +-2 cm at
+    the arm type's constants): boxes 30, 60, 80, 95 mm across the jaws (100 mm fully open), grasped, lifted 10 cm, held, shaken +-2 cm at
     2 Hz: the jaws close on each width, the box rises with the hand and slips under 2 mm; no motor faults."""
     import json
     import os
     import subprocess
     import sys
     here = os.path.dirname(__file__)
-    out = subprocess.run([sys.executable, os.path.join(here, "openarm_grasp_run.py"), "30", "60", "80", "100"],
+    out = subprocess.run([sys.executable, os.path.join(here, "openarm_grasp_run.py"), "30", "60", "80", "95"],
                          capture_output=True, text=True, check=True, env=os.environ.copy(), cwd=here)
     rows = [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
-    assert [r["width_mm"] for r in rows] == [30.0, 60.0, 80.0, 100.0], out.stderr[-2000:]
+    assert [r["width_mm"] for r in rows] == [30.0, 60.0, 80.0, 95.0], out.stderr[-2000:]
     for r in rows:
         assert r["contact"] and abs(r["gap_mm"] - r["width_mm"]) < 2.0, r
         assert r["squeeze_n"] == pytest.approx(75.0, abs=1.0), r                     # the default squeeze

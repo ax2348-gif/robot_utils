@@ -428,7 +428,9 @@ reachable within the URDF limits and collision-free, the QP reaches 51 from the 
 need a joint inside the WBC's 2 deg limit margin (60 reached with a 1 deg margin), 8 are true failures (6 on another
 IK branch, 2 stopped where a local IK from there succeeds). Whole workspace (200 collision-free targets per arm, one
 per 5 cm cell): 64 % (65 % of those reachable within the WBC's limits), every miss at a joint limit, 82 % of the true
-failures on another IK branch. Two null-space aids exist, **off by default** (they changed none of these numbers,
+failures on another IK branch. (These numbers predate Anvil's URDF, whose J6 range is the reverse of the one measured:
+of the four pull-up-top poses in tests/test_openarm.py one is still reached from the re-solved nominal posture, three
+stall; a re-run of the study is due.) Two null-space aids exist, **off by default** (they changed none of these numbers,
 and the swivel planner costs up to 18 ms in a tick's 99th percentile):
 
 - `swivel_limit_aware` (`wbc/swivel_feasible.py`): the self-motion manifold of the target pose traced numerically

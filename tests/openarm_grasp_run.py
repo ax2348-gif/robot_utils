@@ -1,4 +1,4 @@
-"""Grasp-hold run for the OpenArm's gripper (Anvil's Customizable Gripper), as its arm node would command it. Run in a
+"""Grasp-hold run for the OpenArm's gripper (Anvil's, from Anvil's URDF), as its arm node would command it. Run in a
 process of its own (tests/test_openarm.py starts it): the arm type goes in the environment before arm/config.py is
 imported, so the gripper law, its gap and force constants are the arm's, as in its arm node.
 
@@ -75,10 +75,11 @@ def run(width_mm: float) -> dict:
     w = World(urdf, assets, cfg, {"source": how, "arms": info.get("arms"), "frames_in_base": info.get("frames_in_base")})
     m, d = w.m, w.d
     bid, e = m.body("obj_box").id, m.body(f"{spec.prefix}end_link").id
-    # the tool 50 deg from straight down, tilted forward (straight down at the table's height this close to the body is
-    # beyond the wrist's range: no solution within the joint limits), the jaws along world y; fingertips 30 mm over
-    # the table (the pads' corners reach 15 mm lower at this tilt)
-    a = math.radians(50)
+    # the tool 60 deg from straight down, tilted forward (straight down at the table's height this close to the body is
+    # beyond the wrist's range: no solution within the joint limits; with Anvil's J6 range, -70..+45 deg on the right,
+    # 50 deg leaves the wrist within 0.03 rad of its limit), the jaws along world y (the wrist camera up); fingertips
+    # 30 mm over the table (the pads' corners reach lower at this tilt)
+    a = math.radians(60)
     xt = np.array([math.sin(a), 0.0, -math.cos(a)])
     R_down = np.column_stack([xt, [0.0, 1.0, 0.0], np.cross(xt, [0.0, 1.0, 0.0])])
     tips_at = p_obj - np.array([0, 0, 0.03]) + np.array([0, 0, 0.03])

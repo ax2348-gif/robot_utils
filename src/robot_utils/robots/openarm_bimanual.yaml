@@ -1,12 +1,10 @@
-# OpenArm 2.0, Anvil wrist (J6 -45..+70 deg) and gripper, Enactic J1 window: the bimanual on the swerve base (sim only;
-# robots/openarm/README.md, docs/plans/bimanual_and_robot_swap.md "How the OpenArm torso slots in"). Two 7-DOF OpenArm
-# 2.0 arms, left and right as OpenArm ships them (no mirroring here): Enactic's (the standard 2.0's) joint limits but
-# for J6, which has the Anvil OpenArm 2.0's -45..+70 deg (docs.anvil.bot, the "Anvil OpenARM 2.0" column; the extra
-# range on the ulnar side; robots/openarm/build_urdf.py ANVIL_LIMITS); J1 keeps Enactic's window (right -80..+200 deg,
-# left -200..+80: the window's position is a mounting choice; Enactic's keeps the overhead forward reach); and
-# **Anvil's Customizable Gripper** (robots/grippers.py ``anvil``: 0-110 mm, 150 N rated / 350 N max) on each wrist
-# flange. Upstream's (Enactic's standard 2.0) meshes and geometry are kept: Anvil's wrist bracket is a mechanical change
-# without public CAD here.
+# OpenArm v2 with the Anvil gripper, Enactic J1 window: the bimanual on the swerve base (sim only;
+# robots/openarm/README.md, docs/plans/bimanual_and_robot_swap.md "How the OpenArm torso slots in"). Two 7-DOF arms
+# from Anvil's own OpenArm v2 bimanual URDF (the owner's copy, 2026-11-25; robots/openarm/anvil/, no licence included):
+# Anvil's links, meshes, inertials, joint limits (J6 left -45..+70 deg, right -70..+45) and gripper (robots/grippers.py
+# ``anvil``: 0-100 mm per the URDF, 150 N rated / 350 N max), in our conventions (robots/openarm/build_urdf.py), but for
+# J1, which keeps Enactic's window (right -80..+200 deg, left -200..+80: the window's position is a mounting choice;
+# Enactic's keeps the overhead forward reach). Anvil's torso (its body_link0, arms at 0.698 m) is not used: our mount.
 #
 # Mounting, human scale (owner's rule, 2026-11-24): the shoulders at the shoulder height of a human whose arms are
 # OpenArm's size. OpenArm's upper arm (shoulder centre = joint2's origin to the elbow = joint4's) is 0.220 m and its
@@ -21,7 +19,7 @@
 # at 0.92 m: Enactic's own v2 example URDF mounts the arm base_links 0.697 m above openarm_body_link0, +-0.03 m. (Enactic's
 # "160-165 cm" human-size claim is not tied to a dimension.) The work surface (table top, rings) follows:
 # scene.work_top below.
-doc: OpenArm 2.0, Anvil wrist (J6 -45..+70 deg) and gripper, Enactic J1 window; bimanual on the swerve base, human-scale mount (sim only)
+doc: OpenArm v2 (Anvil's URDF) with the Anvil gripper, Enactic J1 window; bimanual on the swerve base, human-scale mount (sim only)
 sim_only: true
 description:
   extends: rebot
@@ -70,7 +68,7 @@ description:
         parent: base_link
         mount: {frame: arm_left}
         frame: arm_left
-        doc: OpenArm v2.0 left arm (7 DOF), Anvil wrist and gripper
+        doc: OpenArm v2 left arm (7 DOF; Anvil's URDF), Anvil gripper
       arm_right:
         source: urdf
         file: robot_utils:robots/openarm/urdf/openarm_v2_right_arm.urdf
@@ -78,9 +76,16 @@ description:
         parent: base_link
         mount: {frame: arm_right}
         frame: arm_right
-        doc: OpenArm v2.0 right arm (7 DOF), Anvil wrist and gripper
+        doc: OpenArm v2 right arm (7 DOF; Anvil's URDF), Anvil gripper
       wrist_camera:
         parent: arm_right_end_link
+        # Anvil's wrist camera frame (its wrist_cam on the hand, in end_link: robots/openarm/build_urdf.py hand_frames):
+        # above the jaws (end_link +z), 93.5 mm behind the fingertips, looking out along end_link x tilted 47 deg down
+        # onto the jaws. The hand's mesh draws the camera; its mass is in the hand's 0.7 kg
+        mount: {xyz: [-0.0935, -0.001, 0.074], rpy: [-2.3963, 0.0, -1.5707963]}
+        size: [0.036, 0.03, 0.03]
+        mass: 0.001
+        doc: wrist camera on Anvil's hand (its wrist_cam frame)
     arms:
       arm_left:
         side: left
@@ -89,16 +94,20 @@ description:
         # the nominal posture (the start pose, the WBC's "ready" / null_mode nominal): fingertips 0.34 m ahead of and
         # 0.30 m below the shoulder (0.77 m up: 7 cm over the 0.70 m work surface), 0.17 m out, the tool pitched 50 deg
         # down from forward (straight down needs a ~80 deg wrist bend: joint7 then sits 0.2 rad from its limit and the
-        # elbow can hardly swivel), the elbow out (0.29 m from the centre line) and 0.15 m below the shoulder, every
-        # joint >= 20 % of its range from its limits
-        posture: [-0.183, -0.868, 0.526, 1.906, 0.732, -0.598, -0.871]
-        tcp: [-0.035, 0.0, 0.0]                    # the grasp point, mid-finger (robots/grippers.py anvil)
+        # elbow can hardly swivel), the elbow out (0.29 m from the centre line) and 0.13 m below the shoulder, every
+        # joint >= 20 % of its range from its limits (20.7 %), the wrist camera's side (end_link z) at most 12 deg below
+        # horizontal, so the hand clears the table. Re-solved for Anvil's J6 range (2026-11-25): the previous posture
+        # (the jaws in the sagittal plane, the camera turned inward) leaves Anvil's wrist at 9 % of its range, and that
+        # hand pose at best at 17.7 % (whose null-space swivel then runs the wrist into its limits: the WBC's swivel
+        # tests fail there); the jaws are now turned 19 deg about the tool from it
+        posture: [-0.244, -0.894, 0.616, 1.868, 0.906, -0.370, -0.920]
+        tcp: [-0.0225, 0.0, 0.0]                   # the grasp point: Anvil's hand_tcp (robots/grippers.py anvil)
       arm_right:
         side: right
         type: openarm_v2
         joints: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
-        posture: [0.184, 0.869, -0.527, 1.906, -0.717, 0.611, 0.863]
-        tcp: [-0.035, 0.0, 0.0]
+        posture: [0.244, 0.894, -0.616, 1.868, -0.906, 0.370, 0.920]
+        tcp: [-0.0225, 0.0, 0.0]
 sim:
   scene:
     # the work surface (table top, rings) at human scale: a standing light-work surface 10-15 cm below the elbow
@@ -112,13 +121,13 @@ sim:
       # 7 joints: the start pose (the nominal posture) and the motors' estimates per joint (DM8009, DM8009, DM4340,
       # DM4340, DM4310 x 3: the reBot's 4340 / 4310 values, the 8009 as the 4340 x 1.5; ESTIMATES)
       arm_left:
-        start_q: [-0.183, -0.868, 0.526, 1.906, 0.732, -0.598, -0.871]
+        start_q: [-0.244, -0.894, 0.616, 1.868, 0.906, -0.370, -0.920]
         dynamic:
           armature: [0.045, 0.045, 0.03, 0.03, 0.001, 0.001, 0.001]
           viscous: [0.15, 0.15, 0.1, 0.1, 0.02, 0.02, 0.02]
           coulomb: [0.5, 0.5, 0.4, 0.4, 0.05, 0.05, 0.05]
       arm_right:
-        start_q: [0.184, 0.869, -0.527, 1.906, -0.717, 0.611, 0.863]
+        start_q: [0.244, 0.894, -0.616, 1.868, -0.906, 0.370, 0.920]
         dynamic:
           armature: [0.045, 0.045, 0.03, 0.03, 0.001, 0.001, 0.001]
           viscous: [0.15, 0.15, 0.1, 0.1, 0.02, 0.02, 0.02]
