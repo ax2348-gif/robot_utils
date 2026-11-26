@@ -63,6 +63,15 @@ dead zone and full scale 0.45 m/s / 0.8 rad/s applied natively; ``stick_velocity
   forward), yaw from the right stick. Standing still and driving with the sticks, walking with the robot mirroring,
   or both. Whatever the sticks achieved is in the base pose the next engagement captures.
 
+**The hint's source** (``Config.hint_source``, read at each engagement like ``mode``): ``head`` (the headset, raw: the
+behaviour described above), ``chest`` or ``hips`` (Meta body tracking's joints, ``hint_source.py``). A body source
+drives link 1 *and* link 2's frame with the same structure: its horizontal displacement and yaw change since the
+engagement, displacement read in the engagement's operator frame (the head's facing at the grip), both low-passed
+with a deadband. When it is not usable (no body, low confidence, the joint untracked) the head takes over, smoothed
+the same way, and the body takes back over once usable again for ``hint_return_s``. Each switch (and each loss and
+return) starts a new segment where the previous one ended, so the base reference and the EE target never jump: only
+motion from then on counts, from the new source. Neither height nor where the headset is worn (neck or head) enters.
+
 Velocity feedforward while engaged (so the robot keeps up with a walking operator instead of trailing by v / k):
 the EE target carries ``twist`` = the target's own velocity (the hand's motion mapped through the frozen frames,
 linear and angular) and the base hint carries the hint target's velocity (``vx``, ``vy``, ``omega``: the head's
@@ -123,8 +132,10 @@ from typing import Optional, Sequence
 
 import numpy as np
 
+from . import body as B
 from . import frames as F
 from .arming import button, sticks_neutral
+from .hint_source import SOURCES as HINT_SOURCES, HintFilterConfig, HintSources
 
 UP_LOCAL = F.C.T @ np.array([0.0, 0.0, 1.0])     # the up axis in OpenXR LOCAL (+Y)
 
@@ -291,6 +302,13 @@ class Engagement:
     hand_fit: Optional["VelocityFit"] = None                           # the target's velocity
     head_fit: Optional["VelocityFit"] = None                           # the head's (hint) velocity, world
     captured_now: bool = False                                         # captured on the newest frame
+    hint_source: str = "head"                                          # Config.hint_source at capture
+    hint_in_force: Optional[str] = None                                # body sources: the one driving now
+    seg_src: Optional[str] = None                                      # body sources: the current segment's
+    seg_p0: Optional[np.ndarray] = None                                # its anchor position (LOCAL, smoothed)
+    seg_yaw0: float = 0.0                                              # its anchor yaw (unwrapped, smoothed)
+    seg_acc: np.ndarray = field(default_factory=lambda: np.zeros(3))   # the total (dx, dy, dyaw) at its start
+    body_ok_since: Optional[float] = None                              # the selected body source usable since
 
 
 def body_frozen_target(eng: Engagement, hand_p_local, hand_r_local):
@@ -342,6 +360,14 @@ class Config:
     hint_max_speed: float = 0.8       # m/s, the hint velocity clamp (head walking + sticks)
     hint_max_omega: float = 0.9       # rad/s
     mirror: str = "off"               # two hands: the hand-to-arm pairing, MIRROR_MODES (``MultiCore.set_mirror``)
+    # the base hint's source (module docstring; hint_source.py): head (the default, raw) | chest | hips
+    hint_source: str = "head"
+    hint_tau: float = 0.15            # s, body sources (and the head as their fallback): low-pass time constant
+    hint_deadband_m: float = 0.02     # m, then a deadband in the plane
+    hint_deadband_rad: float = 0.03   # rad, and on the yaw
+    hint_min_confidence: float = 0.5  # the body's confidence below this: fall back to the head
+    hint_require_tracked: bool = True  # the joint must be tracked (not only valid)
+    hint_return_s: float = 0.3        # s, the body usable this long before it takes back over from the head
 
 
 def set_top_speed(cfg: Config, max_speed: Optional[float] = None, max_omega: Optional[float] = None) -> Config:
@@ -381,6 +407,10 @@ class Status:
     refused: dict = field(default_factory=dict)
     registered: bool = False      # third person: the headset's room is registered to the robot's world
     registration: str = ""        # how / why (first enable, click, clutch; or why it was dropped)
+    hint_in_force: Optional[str] = None   # engaged: the source driving the base hint now (None: lost / released)
+    hint_confidence: Optional[float] = None   # the body's confidence (the newest frame), None without a body
+    hint_switches: int = 0        # fallbacks and returns (body sources)
+    hint_reason: str = ""         # why the selected source is not in force
 
 
 class TeleopCore:
@@ -412,6 +442,10 @@ class TeleopCore:
         # commanded only while armed. A core that is never armed (tests, tools) starts live.
         self.sticks_live = True
         self.gripper_live = True
+        # the base hint's source candidates (head, chest, hips), raw and smoothed, every frame (logged by on_hint)
+        self.sources = HintSources(HintFilterConfig(cfg.hint_tau, cfg.hint_deadband_m, cfg.hint_deadband_rad,
+                                                    cfg.hint_min_confidence, cfg.hint_require_tracked))
+        self.on_hint = None                       # (record dict) per valid frame: the candidates side by side
 
     # -- the mirror pairing (set by MultiCore; the module docstring "Mirror pairing") --------------
 
@@ -483,6 +517,8 @@ class TeleopCore:
         eng.hand_delta = F.delta(eng.hand_anchor, eng.hand_anchor)
         eng.rebase_hand = False
         eng.head_fit.reset()
+        if eng.hint_source != "head":             # a body source: a new segment from zero
+            eng.seg_src, eng.seg_acc, eng.head_yaw_unwrapped = None, np.zeros(3), 0.0
         self.status.registered, self.status.registration = True, "right stick click (engaged)"
         return True
 
@@ -534,12 +570,19 @@ class TeleopCore:
             self.hold_base = robot.base.to_local(robot.ee_p, robot.ee_r) if robot is not None else None
         self.eng = None
 
-    def on_frame(self, frame: dict, verdict, robot: Optional[RobotState], now: float) -> None:
+    def on_frame(self, frame: dict, verdict, robot: Optional[RobotState], now: float,
+                 body: Optional["B.Body"] = None) -> None:
         if not verdict.accept:
             return
         if robot is not None:
             self.last_robot = robot
         self._tracked = False
+        cands = self.sources.update(frame, body) if verdict.valid else None
+        if cands is not None:
+            sel = cands.get(self.cfg.hint_source) if self.cfg.hint_source != "head" else None
+            self.status.hint_confidence = (cands["chest"].confidence if cands["chest"].confidence is not None
+                                           else cands["hips"].confidence)
+            self.status.hint_reason = sel.reason if sel is not None and not sel.ok else ""
         self._engagement(frame, verdict, robot, now)
         if self.valid and self.frame is not None:
             self._gates(frame)
@@ -548,6 +591,15 @@ class TeleopCore:
         if self._tracked and self.eng is not None:
             # after the sticks: the EE target and the base hint use the same (this frame's) offset
             self._track_offset(frame)
+        eng = self.eng
+        self.status.hint_in_force = None if eng is None else (
+            ("head" if eng.head_tracked else None) if eng.hint_source == "head" else eng.hint_in_force)
+        if cands is not None and self.on_hint is not None:
+            self.on_hint({"t_rx": now, "session_id": frame.get("session_id"), "frame_seq": frame.get("frame_seq"),
+                          "sample_time_ns": frame.get("sample_time_ns"), "selected": self.cfg.hint_source,
+                          "engaged_source": eng.hint_source if eng is not None else None,
+                          "in_force": self.status.hint_in_force,
+                          "candidates": {n: c.record() for n, c in cands.items()}})
 
     def _sticks(self, frame: dict, robot: Optional[RobotState]) -> None:
         ns = frame.get("sample_time_ns")
@@ -644,6 +696,7 @@ class TeleopCore:
         eng.target = eng.target_raw
         eng.ee_rel = eng.ee_anchor
         eng.mode = "first" if self.cfg.mode == "first" else "third"
+        eng.hint_source = self.cfg.hint_source if self.cfg.hint_source in HINT_SOURCES else "head"
         eng.head_last = (eng.head_p0.copy(), eng.head_yaw0)
         eng.hand_fit = VelocityFit(self.cfg.ff_window, (self.cfg.ff_max_speed, self.cfg.ff_max_omega))
         eng.head_fit = VelocityFit(self.cfg.ff_window, (self.cfg.hint_max_speed, self.cfg.hint_max_omega))
@@ -670,7 +723,9 @@ class TeleopCore:
         """Engaged: this frame's head contribution; the offset and the feedforward samples follow the sticks
         (``_track_offset``, after ``_sticks`` in ``on_frame``)."""
         eng = self.eng
-        if self.cfg.head_walk:
+        if self.cfg.head_walk and eng.hint_source != "head":
+            self._track_body(frame)
+        elif self.cfg.head_walk:
             head = head_pose(frame)
             yaw = F.head_yaw(head[1]) if head is not None else None
             if yaw is not None:
@@ -685,6 +740,44 @@ class TeleopCore:
                 eng.head_fit.reset()
             eng.head_tracked = yaw is not None
         self._tracked = True
+
+    def _track_body(self, frame: dict) -> None:
+        """Link 1 (and link 2's frame) from a body source, or the head as its fallback (module docstring): the
+        total displacement and yaw since the engagement, continued across source switches and losses by segments."""
+        eng, cfg = self.eng, self.cfg
+        cands = self.sources.latest
+        want = cands.get(eng.hint_source)
+        ns = frame.get("sample_time_ns")
+        t = ns * 1e-9 if isinstance(ns, int) else None
+        body_ok = want is not None and want.ok
+        if not body_ok:
+            eng.body_ok_since = None
+        elif eng.body_ok_since is None:
+            eng.body_ok_since = t
+        back = eng.hint_in_force in (None, eng.hint_source) or t is None or \
+            (eng.body_ok_since is not None and t - eng.body_ok_since >= cfg.hint_return_s)
+        src = eng.hint_source if body_ok and back else "head" if cands["head"].ok else \
+            eng.hint_source if body_ok else None
+        if src is None:                           # nothing usable: hold the contribution so far, no velocity
+            if eng.head_tracked:
+                eng.head_fit.reset()
+            eng.head_tracked, eng.seg_src = False, None
+            return
+        smp = cands[src]
+        p, yaw = np.asarray(smp.f_p, float), float(smp.f_yaw)
+        if eng.seg_src != src:                    # a new segment from where the total is (no jump)
+            eng.seg_acc = np.array([eng.head_d[0], eng.head_d[1], eng.head_yaw_unwrapped])
+            eng.seg_src, eng.seg_p0, eng.seg_yaw0 = src, p.copy(), yaw
+            if eng.hint_in_force is not None and src != eng.hint_in_force:
+                self.status.hint_switches += 1
+            eng.hint_in_force = src
+        d = F.rot_z(-eng.head_yaw0) @ F.C @ (p - eng.seg_p0)
+        eng.head_d = np.array([eng.seg_acc[0] + d[0], eng.seg_acc[1] + d[1], 0.0])
+        eng.head_yaw_unwrapped = float(eng.seg_acc[2] + yaw - eng.seg_yaw0)
+        eng.head_dyaw = F.wrap(eng.head_yaw_unwrapped)
+        eng.head_last = (eng.head_p0 + F.C.T @ F.rot_z(eng.head_yaw0) @ eng.head_d,
+                         eng.head_yaw0 + eng.head_yaw_unwrapped)
+        eng.head_tracked = True
 
     def _reanchor_head(self, head_p_local, yaw: float) -> None:
         """The head came back after a loss, possibly elsewhere. Both links restart from where they are, as at an
@@ -1001,7 +1094,19 @@ class MultiCore:
                 st.refused[k] = st.refused.get(k, 0) + v
         st.registered = any(c.status.registered for c in cs)
         st.registration = self._primary().status.registration
+        lead = self._lead().status                # the base hint: the core the base follows
+        st.hint_in_force, st.hint_confidence, st.hint_reason = lead.hint_in_force, lead.hint_confidence, lead.hint_reason
+        st.hint_switches = sum(c.status.hint_switches for c in cs)
         return st
+
+    @property
+    def on_hint(self):
+        return self._primary().on_hint
+
+    @on_hint.setter
+    def on_hint(self, fn) -> None:
+        """The hint candidates' log: from the primary core only (every core sees the same frame and body)."""
+        self._primary().on_hint = fn
 
     def hands_status(self) -> dict:
         """Per hand: its EE, state, engagements, whether it drives the base."""
@@ -1128,12 +1233,12 @@ class MultiCore:
             c.stale(reason)
         self.owner, self._order = None, {}
 
-    def on_frame(self, frame: dict, verdict, robot, now: float) -> None:
+    def on_frame(self, frame: dict, verdict, robot, now: float, body: Optional["B.Body"] = None) -> None:
         engaging = self._engaging(frame, verdict)
         before = self.mirrored
         decision = self._decide(frame, robot, engaging) if engaging else None
         for h, c in self.cores.items():
-            c.on_frame(frame, verdict, _robot_for(robot, c.cfg.ee), now)
+            c.on_frame(frame, verdict, _robot_for(robot, c.cfg.ee), now, body)
         self._owner()
         if decision is not None:
             if self.engaged:                       # locked until both hands are released

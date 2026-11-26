@@ -185,11 +185,91 @@ from the registry: `:80` on the robot (its nginx frontend), `:8080` in the sim s
 stack with `--host 0.0.0.0`, or the headset cannot reach it). `host[:port]` or a full URL is used as given; `off`
 passes none. With no route to the headset the AR view is left off (said in the output).
 
+## Body tracking (`--body`)
+
+The headset can forward Meta body tracking: shoulders, elbows, spine and head (and legs, with the full-body joint
+set). It sends every tracked joint's LOCAL pose and flags, the joint set, confidence and fidelity, as a `body`
+block in each frame. The block is quest_env BODY_TRACKING.md, schema `teleop.quest_body.v1`.
+
+`--body core|all` (default `off`) makes quest up run the headset's telemetry with `--body=core|all`. It needs
+quest_env with body tracking and runtime 1.7.0 with the permission granted (docs/quest_setup.md).
+
+**Information only.** The reader parses and validates the block (`tools/quest_teleop/body.py`). Teleop and the WBC
+ignore it: the commands are identical with or without it (`test_quest_body.py`). A malformed block is counted and
+dropped; its frame is used as before.
+
+- `/state` `headset.body`:
+  - `present`: a valid block in the last second;
+  - `age`, `frames`;
+  - `available`, or `reason` when the headset has no tracker;
+  - `active`, `joint_set`, `sent`, `valid`, `tracked`, `confidence`, `fidelity`, `fidelity_requested`,
+    `skeleton_changed_count`;
+  - `bad` and `last_error`: malformed blocks.
+- The page's headset link shows a "body" line.
+- The operator stream records the block with the rest of the frame, so recordings and replays have it.
+- `config.body` is the setting.
+
+Use `body.parse_body(frame)` to read it. `Body.joint("left_elbow")` returns `(p, q_xyzw, flags)` in LOCAL. The
+elbow is OpenXR's "arm lower" joint (ids 11 and 16).
+
+### The base hint's source (`--hint-source head|chest|hips`)
+
+While engaged, the base hint follows the headset by default (`head`). With body tracking it can follow the chest or
+the pelvis (`hips`) instead, smoothed, and falling back to the headset when the body is not usable. The rules are
+in tools/quest_teleop/README.md, "The base hint's source". It applies to the robot and the sim alike, from the next
+grip.
+
+- **Settings.** `--hint-tau`, `--hint-deadband M RAD` and `--hint-min-confidence`.
+- **Page.** "base follows Head / Chest / Hips", with the source in force and the body's confidence.
+- **API.** `POST /hint_source/{head|chest|hips}`.
+- **`/state`.** `config.hint_source`, and `teleop.hint`:
+  - `selected`;
+  - `engaged_source` (this engagement's);
+  - `in_force` (`head` while falling back, null when lost);
+  - `confidence`;
+  - `why_not` (why the selected body source is unusable);
+  - `switches`.
+- **Operator stream.** While teleop runs, a `hint` record per valid headset frame holds all three candidates (head,
+  chest, hips), raw and smoothed, whichever source is selected.
+- **Analysis.** `tools/quest_teleop/hint_analysis.py <recording>` reports jitter at rest, filter lag and head-vs-body
+  yaw divergence.
+
+### On-device check (not yet done)
+
+The headset is worn on the neck, so Meta's body model sees a "head" about 25 cm low. Before the elbows are used,
+check their quality:
+
+1. Install runtime 1.7.0 and grant the permission. Start telemetry with `--body=all` (or `quest_up --body all`).
+2. Record with `nc <quest>:9391 > body.jsonl` (or `collect`) while you do these motions, about 10 s each:
+   1. arms relaxed at the sides;
+   2. reaching forward at chest height;
+   3. elbows out (chicken wings);
+   4. elbows tucked in with the forearms forward;
+   5. reaching overhead;
+   6. **the pull-up pose**: hands above the head, elbows bent and pulled down to the sides;
+   7. crossing in front of the body;
+   8. walking with the controllers held.
+3. For each motion, compute from the records:
+   - `active` and `confidence`;
+   - the fidelity;
+   - the flags of joints 8–17 (shoulders, upper arms, elbows, wrist twists);
+   - the elbow's distance to the controller (it should be about the forearm length, steady);
+   - its position relative to the shoulder (the elbow should go where it visibly is).
+
+   Run the same check once with the headset on the head as a reference.
+4. Run `tools/quest_teleop/hint_analysis.py` on a recording of standing, reaching with a torso twist and walking.
+   It compares how the head, chest and hips sources jitter and diverge before you choose one.
+5. Look for the failure modes:
+   - the elbows frozen or mirrored;
+   - the flags dropping to 3 (inferred, not tracked);
+   - confidence collapsing in the pull-up or overhead poses;
+   - fidelity falling to low.
+
 ## API
 
 | | |
 |---|---|
-| `GET /state` | `state` (client state), `error`, `teleop` (with `armed`, `arm_seq`, `disarm_reason`, `disabled_by_x`, `input`: fresh, why, latency, rate), `headset` (with `battery`), `battery_pct`, `wbc` (echo of its `/state`, 1 Hz, with `armed`, `disarm_reason`, and stream age), `lease` (the WBC's), `estop` (the WBC's), `ctl` (the headset command: busy, rc, output lines), `config`, `latest` (row), `events` |
+| `GET /state` | `state` (client state), `error`, `teleop` (with `armed`, `arm_seq`, `disarm_reason`, `disabled_by_x`, `input`: fresh, why, latency, rate), `headset` (with `battery`, `body`), `battery_pct`, `wbc` (echo of its `/state`, 1 Hz, with `armed`, `disarm_reason`, and stream age), `lease` (the WBC's), `estop` (the WBC's), `ctl` (the headset command: busy, rc, output lines), `config`, `latest` (row), `events` |
 | `GET /events` | SSE of `/state` |
 | `GET /fields`, `GET /stream` | rows every 50 ms: client state, sending, headset link (connected, rate, age, focus, XR state), per hand valid / engaged / gripper, engagements, targets sent, the WBC's state / base mode / limited / limited_by / row age, base pose, EE commanded / target / sent, base hint, head, stick offset; appended: `armed`, `wbc_armed`, `quest_latency`, `quest_rate_short`, `battery_pct` |
 | `POST /start`, `POST /stop` | teleop (409 with the WBC's reason); Start is not live (Y arms) |

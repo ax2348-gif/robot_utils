@@ -21,6 +21,10 @@ world as the native view does (robot_utils ``replay.ar.Placement``, a port of qu
 each change of the sim's ``reset_seq``, polled from ``URL/nodes/sim/scene3d/frame``) with a floor 1.6 m below the
 first head, and every frame carries the ``robot_ar`` block a real headset logs (placement and eyes; quest_env
 ROBOT_AR.md "Logged placement"). The eyes are a nominal Quest 3 pair (``replay.ar.default_views``).
+
+``--body core|all`` adds the ``body`` block a headset sends with ``quest run --body`` (quest_env BODY_TRACKING.md):
+a plausible upper body (``body.plausible_skeleton``: the headset worn on the neck, shoulders from the torso, elbows
+from two-link IK to the controllers), the default joint set, fully tracked, inactive while the head is untracked.
 """
 from __future__ import annotations
 
@@ -39,8 +43,10 @@ import numpy as np
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from quest_teleop import body as B     # noqa: E402
     from quest_teleop import frames as F   # noqa: E402
 else:
+    from . import body as B
     from . import frames as F
 
 # -- native intent, ported ------------------------------------------------------------------------
@@ -206,6 +212,13 @@ class HeadsetState:
     focused: bool = True
     session: int = 1
     align: bool = False                  # the A button
+    # the body block (Headset(body=...)): the upper body's and the pelvis's yaw (None: the head's), the pelvis
+    # shifted in the plane (FLU), the confidence and whether the body is tracked at all
+    chest_yaw: Optional[float] = None
+    hips_yaw: Optional[float] = None
+    hips_shift: tuple = (0.0, 0.0)
+    body_confidence: float = 0.9
+    body_active: bool = True
 
 
 def _rpy(r, p, y):
@@ -222,12 +235,26 @@ def head_r_op(yaw: float, pitch: float = 0.0):
     return F.rot_z(yaw) @ F.rot_axis((0, 1, 0), pitch) @ F.C
 
 
+def _body_joints(s: HeadsetState, neck_worn: bool = True) -> dict:
+    """The plausible skeleton for a state, in LOCAL: id -> (p, R, flags)."""
+    hands = {k: (np.asarray(h.pos, float) if h.tracked else None) for k, h in (("left", s.left), ("right", s.right))}
+    out = {}
+    for i, (p, r) in B.plausible_skeleton(s.head_pos, s.head_yaw, hands, neck_worn=neck_worn,
+                                          chest_yaw=s.chest_yaw, hips_yaw=s.hips_yaw,
+                                          hips_shift=s.hips_shift).items():
+        pl, rl = to_local(p, r)
+        out[i] = (pl, rl, B.VALID | B.TRACKED)
+    return out
+
+
 class Headset:
     """Builds native-shaped frames from a HeadsetState."""
 
     def __init__(self, body_frozen: bool = True, session_base: int = 1_700_000_000_000_000_000,
-                 ar: Optional["ArView"] = None):
+                 ar: Optional["ArView"] = None, body: Optional[str] = None, neck_worn: bool = True):
         self.ar = ar
+        self.neck_worn = neck_worn                                   # the body's headset: on the neck or the head
+        self.body = body if body in ("core", "all") else None      # the body block's joint subset; None: no block
         self.intent = NativeIntent(body_frozen)
         self.session_base = session_base
         self.seq = 0
@@ -259,6 +286,8 @@ class Headset:
         }
         if self.ar is not None:
             frame["robot_ar"] = self.ar.block(sid, head, s.align and s.focused)
+        if self.body is not None:
+            frame["body"] = self.body_block(s, int(t * 1e9))
         for name, hs, hi in (("left", s.left, hands_in[0]), ("right", s.right, hands_in[1])):
             frame["hands"][name] = {
                 "pose_source": "tracked_remote", "active": hs.tracked, "position_valid": hs.tracked,
@@ -269,6 +298,13 @@ class Headset:
                             "thumb_rest": False, "stick": hs.click}}
         self.seq += 1
         return frame
+
+    def body_block(self, s: HeadsetState, time_ns: int) -> dict:
+        """The body tracking block for a state (inactive while the head is untracked)."""
+        if not s.head_tracked or not s.body_active:
+            return B.encode({}, active=False, confidence=0.0, time_ns=time_ns, subset=self.body)
+        return B.encode(_body_joints(s, self.neck_worn), confidence=s.body_confidence, time_ns=time_ns,
+                        subset=self.body)
 
 
 class ArView:
@@ -320,6 +356,8 @@ class SimResetSeq:
 
 
 def _lerp(a, b, u):
+    if a is None or b is None:                       # optional fields (the body's yaws): step
+        return a if u < 1 else b
     if isinstance(a, bool) or isinstance(a, int) and isinstance(b, int):
         return a if u < 1 else b
     if isinstance(a, tuple):
@@ -540,6 +578,8 @@ def main():
     ap.add_argument("--standard", action="store_true", help="intent in the standard scheme, not body-frozen")
     ap.add_argument("--ar", metavar="URL", help="emulate the robot AR view against this sim stack's frontend (the "
                                                 "robot_ar block of each record)")
+    ap.add_argument("--body", choices=("off", "core", "all"), default="off",
+                    help="add the body tracking block (quest_env BODY_TRACKING.md) with these joints")
     ap.add_argument("--wait-client", action="store_true",
                     help="start the scenario only once a client is connected")
     args = ap.parse_args()
@@ -550,7 +590,7 @@ def main():
         while args.wait_client and server.n_clients == 0:
             time.sleep(0.05)
         play(server, SCENARIOS[args.scenario](), args.rate, loop=args.loop,
-             headset=Headset(not args.standard, ar=ar))
+             headset=Headset(not args.standard, ar=ar, body=None if args.body == "off" else args.body))
     except KeyboardInterrupt:
         pass
     finally:

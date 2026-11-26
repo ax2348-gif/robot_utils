@@ -121,6 +121,9 @@ class HeadsetMonitor:
         self.last: Optional[dict] = None
         self.last_t: Optional[float] = None
         self.frames = 0
+        self.body = None                             # the newest parsed body block (quest_teleop body.py)
+        self.body_t: Optional[float] = None          # its arrival (our clock)
+        self.body_frames = 0
         self.on_frame: Optional[Callable] = None     # (t_rx, frame) for every frame (the operator stream)
         self._lock = threading.Lock()
 
@@ -131,6 +134,10 @@ class HeadsetMonitor:
             self.arrivals.append(f.arrived)
             self.last, self.last_t = f.data, f.arrived
             self.frames += 1
+            b = getattr(f, "body", None)
+            if b is not None:
+                self.body, self.body_t = b, f.arrived
+                self.body_frames += 1
         if self.on_frame is not None:
             self.on_frame(f.arrived, f.data)
 
@@ -170,6 +177,20 @@ class HeadsetMonitor:
                 "temperature_c": dev.get("temperature_c") if isinstance(dev.get("temperature_c"), (int, float))
                 else None, "text": quest_ctl.QuestCtl.battery(SimpleNamespace(device=dev, live=True))}
 
+    def body_info(self, now: float) -> dict:
+        """The body tracking block (quest_env BODY_TRACKING.md), summarised: ``present`` (a valid block arrived in
+        the last second), the newest block's availability / fidelity / joint counts, its ``age`` on our clock,
+        and the reader's count of malformed blocks. Information only: nothing uses the body yet."""
+        with self._lock:
+            b, t, n = self.body, self.body_t, self.body_frames
+        counts = getattr(self.reader, "counts", {}) or {}
+        out = {"present": b is not None and t is not None and now - t <= 1.0,
+               "age": None if t is None else round(now - t, 4), "frames": n,
+               "bad": counts.get("body_bad", 0), "last_error": getattr(self.reader, "last_body_error", None)}
+        if b is not None:
+            out.update(b.summary())
+        return out
+
     def snapshot(self, now: float) -> dict:
         with self._lock:
             n = sum(1 for t in self.arrivals if now - t <= 1.0)
@@ -185,7 +206,8 @@ class HeadsetMonitor:
                 "scheme": intent.get("scheme"),
                 "connects": getattr(r, "counts", {}).get("connects"),
                 "last_error": getattr(r, "last_error", None),
-                "hands": self.hands() if d else None}
+                "hands": self.hands() if d else None,
+                "body": self.body_info(now)}
 
 
 class DeadlineRunner:
@@ -206,7 +228,8 @@ class QuestTeleopNode:
                  quest_host: Optional[str] = None, quest_port: int = DEFAULT_PORT,
                  ssh_host: str = "quest", cfg: Optional[Config] = None, stale_s: float = STALE_S,
                  max_latency: float = MAX_LATENCY_S, min_rate: float = MIN_RATE_HZ,
-                 ar: str = ":80", scheme: str = "body-frozen", ctl_timeout: float = 240.0, wait: float = 30.0,
+                 ar: str = ":80", scheme: str = "body-frozen", body: str = "off", ctl_timeout: float = 240.0,
+                 wait: float = 30.0,
                  runner_factory: Optional[Callable] = None, probe: Optional[Callable] = None,
                  wbc_client_factory: Callable = LocalWbcClient, name: str = "quest_teleop",
                  clock: Callable[[], float] = time.monotonic, data_dir: Optional[str] = None,
@@ -232,6 +255,7 @@ class QuestTeleopNode:
         self.max_latency, self.min_rate = max_latency, min_rate
         self.ar = ar
         self.scheme = scheme
+        self.body = body            # quest up: Meta body tracking off / core / all (information only; nothing uses it)
         self.ctl_timeout, self.wait = ctl_timeout, wait
         self.runner_factory = runner_factory or (lambda host: quest_ctl.SshRunner(host))
         self.probe = probe or quest_ctl.probe_stream
@@ -466,6 +490,8 @@ class QuestTeleopNode:
         client.session_opened(info)
         self._hook(client)
         wbc.on_sent = self.oplog.sent
+        # the base hint's three candidates (head, chest, hips; raw and smoothed) per frame, for offline analysis
+        client.core.on_hint = lambda rec: self.oplog.publish({"type": "hint", **rec})
         self.monitor.drain()            # frames from before the start are not this client's
         with self.lock:
             self.wbc, self.client = wbc, client
@@ -535,6 +561,17 @@ class QuestTeleopNode:
         return {"mode": self.cfg.mirror, "pairing": "mirror" if m else "straight", "hands": pair, "locked": False,
                 "mirror": {e: m for e in hands.values()}, "elbow_sign": {e: -1.0 if m else 1.0 for e in hands.values()},
                 "decision": None}
+
+    def set_hint_source(self, source: str) -> dict:
+        """What moves the base hint while engaged: ``head`` (the headset), ``chest`` or ``hips`` (body tracking,
+        smoothed, falling back to the headset). Read at each engagement: applies from the next grip."""
+        if source not in ("head", "chest", "hips"):
+            raise ValueError(f"hint source must be head, chest or hips, not {source!r}")
+        old, self.cfg.hint_source = self.cfg.hint_source, source
+        if source != old:
+            self.events.add(f"base hint source: {source} (from the next grip)")
+        self.hub.state_changed()
+        return {"hint_source": self.cfg.hint_source}
 
     def set_headless(self, on: bool) -> dict:
         """Third person, registered: the left stick moves the robot along the operator's facing (applies at once)."""
@@ -688,7 +725,9 @@ class QuestTeleopNode:
                 ar = self.ar_url()
                 self._ctl_log(f"robot AR: {ar or 'off'}")
                 wait = max(1.0, min(self.wait, deadline - self.clock()))
-                rc = ctl.up(self.scheme, False, False, wait, ar)
+                if self.body != "off":
+                    self._ctl_log(f"body tracking: {self.body}")
+                rc = ctl.up(self.scheme, False, False, wait, ar, self.body)
             else:
                 rc = ctl.down()
         except Exception as e:  # noqa: BLE001
@@ -919,6 +958,12 @@ class QuestTeleopNode:
                 "registration": core.status.registration if core else "",
                 "hands": core.hands_status() if core is not None and hasattr(core, "hands_status") else None,
                 "pairing": self.pairing_info(),
+                "hint": {"selected": self.cfg.hint_source,
+                         "engaged_source": core.eng.hint_source if core and core.eng else None,
+                         "in_force": core.status.hint_in_force if core else None,
+                         "confidence": core.status.hint_confidence if core else None,
+                         "why_not": (core.status.hint_reason or None) if core else None,
+                         "switches": core.status.hint_switches if core else 0},
                 "sent": dict(w.sent) if w else None, "renew_errors": w.renew_errors if w else None,
                 "transport": w.transport if w else None, "session": w.session if w else None,
                 "wbc_caps": dict(w.caps) if w else None,
@@ -948,9 +993,10 @@ class QuestTeleopNode:
             "config": {"wbc": self.wbc_target, "arm": self.arm_target, "swerve": self.swerve_target,
                        "max_latency_ms": round(self.max_latency * 1e3, 1), "min_rate": self.min_rate,
                        "quest_host": self.quest_host, "quest_port": self.quest_port,
-                       "ssh_host": self.ssh_host, "ar": self.ar, "scheme": self.scheme, "hand": cfg.hand, "ee": cfg.ee,
+                       "ssh_host": self.ssh_host, "ar": self.ar, "scheme": self.scheme, "body": self.body, "hand": cfg.hand, "ee": cfg.ee,
                        "hands": dict(cfg.hands) if cfg.hands else None,
-                       "head_walk": cfg.head_walk, "mode": cfg.mode, "headless": cfg.headless, "mirror": cfg.mirror,
+                       "head_walk": cfg.head_walk, "mode": cfg.mode, "hint_source": cfg.hint_source, "headless": cfg.headless,
+                       "mirror": cfg.mirror,
                        "max_speed": cfg.stick_max_speed, "max_omega": cfg.stick_max_omega, "gripper": cfg.gripper, "stale_ms": round(self.stale_s * 1e3, 1),
                        "ctl_timeout": self.ctl_timeout, "data_dir": self.data_dir, "sim": self.sim,
                        "reset_timeout": self.episodes.reset_timeout},

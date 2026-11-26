@@ -66,6 +66,8 @@ canvas.ru-plot{width:100%;height:70px}
       <div class="ctl" id="mirrorrow" hidden title="Which arm each hand drives: decided when the first hand engages, locked until both release. Auto mirrors when the robot faces you (headings more than 90° apart).">pairing
         <button class="ru" data-mirror="off">Off</button><button class="ru" data-mirror="auto">Auto</button><button class="ru" data-mirror="straight">Straight</button><button class="ru" data-mirror="mirror">Mirror</button>
         <span class="ru-muted" id="mirrornote"></span></div>
+      <div class="ctl">base follows <button class="ru" id="hs-head">Head</button><button class="ru" id="hs-chest">Chest</button><button class="ru" id="hs-hips">Hips</button>
+        <span class="ru-muted" id="hsnote"></span></div>
       <div class="ctl" id="simaids" hidden><button class="ru" id="ghost">Goal ghost: on</button>
         <button class="ru" id="autopause">Auto pause: off</button>
         <button class="ru" id="hview" title="Cycle how the headset draws the sim (the sim node's /scene3d/view)">Headset view</button>
@@ -119,6 +121,7 @@ let headlessOn = true;
 $("#headless").onclick = () => call("headless/" + (headlessOn ? "off" : "on"));
 $("#mode1").onclick = () => call("mode/first");
 document.querySelectorAll("[data-mirror]").forEach(b => b.onclick = () => call("mirror/" + b.dataset.mirror));
+for (const k of ["head", "chest", "hips"]) $("#hs-" + k).onclick = () => call("hint_source/" + k);
 let ghostOn = true, pauseOn = false;
 $("#ghost").onclick = () => call("sim/ghost/" + (ghostOn ? "off" : "on"));
 $("#autopause").onclick = () => call("sim/auto_pause/" + (pauseOn ? "off" : "on"));
@@ -186,6 +189,11 @@ RU.sse("events", s => {
       + (P.locked ? " · locked until both hands release" : P.mode === "auto" ? " · decided at the next grip" : "")
       + (D && P.mode !== "off" ? " · last grip: " + D.pairing + (D.heading_diff_deg === null ? "" : ", headings " + Math.abs(D.heading_diff_deg).toFixed(0) + "° apart") : "");
   }
+  for (const k of ["head", "chest", "hips"]) $("#hs-" + k).classList.toggle("live", s.config.hint_source === k);
+  { const hs = T.hint || {};
+    $("#hsnote").textContent = !T.hint ? "from the next grip" : (hs.in_force ? "in force: " + hs.in_force : (hs.engaged_source ? "lost" : "from the next grip"))
+      + (hs.confidence === null || hs.confidence === undefined ? "" : " · conf " + f(hs.confidence, 2))
+      + (hs.why_not && hs.selected !== "head" ? " · " + hs.why_not : ""); }
   $("#mode3").classList.toggle("live", s.config.mode === "third"); $("#mode1").classList.toggle("live", s.config.mode === "first");
   $("#sending").textContent = running ? (T.sending ? `sending · ${T.sent ? T.sent.target : 0} targets` : "silent (holding)") : (T.stop_reason ? "stopped: " + T.stop_reason : "");
   $("#steps").innerHTML = STEPS.map(([k, label, tone]) => `<span class="${s.state === k ? "on " + tone : ""}">${label}</span>`).join("");
@@ -195,6 +203,14 @@ RU.sse("events", s => {
   $("#armed").textContent = !running ? "" : T.armed ? `ARMED (press ${T.arm_seq})` : `disarmed${T.disarm_reason ? " — " + T.disarm_reason : ""}${T.disabled_by_x ? " · WBC disabled by X (Y re-enables)" : ""}`;
   $("#reason").title = T.transport || "";
   // headset link
+  function bodyText(b) {   // body tracking (quest_env BODY_TRACKING.md): information only
+    if (!b || (!b.present && !b.frames)) return "off";
+    if (!b.present) return `none for ${b.age === null ? "–" : b.age.toFixed(1) + " s"}`;
+    if (!b.available) return "unavailable: " + esc(b.reason || "");
+    if (!b.active) return "not active";
+    return `${b.tracked}/${b.sent} tracked · ${esc(b.joint_set)} · ${esc(b.fidelity || "fidelity –")} · conf ${f(b.confidence, 2)}`
+      + (b.bad ? ` · ${b.bad} bad` : "");
+  }
   const age = H.age === null ? "–" : (H.age < 1 ? (H.age * 1e3).toFixed(0) + " ms" : H.age.toFixed(1) + " s");
   const link = [
     ["stream", `${esc(s.config.quest_host)}:${s.config.quest_port} · ${H.connected ? "connected" : "not connected"}`],
@@ -203,6 +219,7 @@ RU.sse("events", s => {
     ["focus", H.focused === null ? "–" : (H.focused ? "focused" : "not focused")],
     ["battery", esc(H.battery ? H.battery.text : "not reported")],
     ["XR session", esc(H.xr_state || "–")],
+    ["body", bodyText(H.body)],
     ["session", esc(H.session_id || "–") + (H.scheme ? " · " + esc(H.scheme) : "")],
   ];
   if (!H.connected && H.last_error) link.push(["error", esc(H.last_error)]);

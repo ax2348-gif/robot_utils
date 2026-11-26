@@ -36,6 +36,9 @@ def main() -> None:
                         "headset at that port (the robot's frontend: :80; the sim stack: :8080), 'host[:port]' or a "
                         "URL, or 'off' (default %(default)s)")
     p.add_argument("--scheme", choices=("body-frozen", "standard"), default="body-frozen")
+    p.add_argument("--body", choices=("off", "core", "all"), default="off",
+                   help="quest up: Meta body tracking in each headset frame (quest_env BODY_TRACKING.md; runtime "
+                        "1.7.0); recorded and shown on /state, used by nothing yet (default %(default)s)")
     p.add_argument("--hand", choices=("left", "right"), default=None,
                    help="one hand drives one arm (default right; with a two-arm robot this selects one-hand teleop)")
     p.add_argument("--ee", default=None, help="end-effector name in the WBC for one hand (default: the robot's one arm; "
@@ -57,6 +60,15 @@ def main() -> None:
                    help="third person: the left stick moves the robot along its own forward instead of the "
                         "operator's facing (headless, the default; switchable on the page)")
     p.add_argument("--no-gripper", action="store_true")
+    p.add_argument("--hint-source", choices=("head", "chest", "hips"), default="head",
+                   help="what moves the base hint while engaged: the headset (default), or with body tracking "
+                        "(--body) the chest or the pelvis, smoothed, falling back to the headset (switchable on the "
+                        "page; from the next grip; tools/quest_teleop/README.md)")
+    p.add_argument("--hint-tau", type=float, default=0.15, help="s: body sources' low-pass time constant")
+    p.add_argument("--hint-deadband", type=float, nargs=2, default=(0.02, 0.03), metavar=("M", "RAD"),
+                   help="body sources' deadband: metres in the plane, radians of yaw")
+    p.add_argument("--hint-min-confidence", type=float, default=0.5,
+                   help="body confidence below this: the base hint falls back to the headset")
     p.add_argument("--max-speed", type=float, default=0.8,
                    help="m/s: the left stick's full deflection and the base hint's clamp (the WBC's own caps still "
                         "apply; switchable on the page; default %(default)s)")
@@ -112,7 +124,9 @@ def main() -> None:
     if a.arm is None:
         a.arm = ",".join(arms) or "none"
     cfg = Config(hand=hand, ee=ee, hands=hands, head_walk=not a.no_head_walk, mode=a.mode, headless=not a.no_headless,
-                 gripper=not a.no_gripper, mirror=a.mirror if hands else "off")
+                 gripper=not a.no_gripper, mirror=a.mirror if hands else "off",
+                 hint_source=a.hint_source, hint_tau=a.hint_tau, hint_deadband_m=a.hint_deadband[0],
+                 hint_deadband_rad=a.hint_deadband[1], hint_min_confidence=a.hint_min_confidence)
     if a.mirror != "off" and not hands:
         logging.warning("--mirror %s ignored: one-hand teleop", a.mirror)
     try:
@@ -122,7 +136,7 @@ def main() -> None:
     off = lambda v: None if v in ("none", "") else v   # noqa: E731
     node = QuestTeleopNode(a.wbc, arm=off(a.arm), swerve=off(a.swerve), quest_host=a.quest, quest_port=a.quest_port,
                            ssh_host=a.ssh_host, cfg=cfg, stale_s=a.stale_ms / 1e3, max_latency=a.max_latency_ms / 1e3,
-                           min_rate=a.min_rate, ar=a.ar, scheme=a.scheme, ctl_timeout=a.ctl_timeout,
+                           min_rate=a.min_rate, ar=a.ar, scheme=a.scheme, body=a.body, ctl_timeout=a.ctl_timeout,
                            wait=a.wait, name=a.name, data_dir=a.data_dir or DATA_DIR,
                            log_cap_bytes=int(a.log_cap_mb * 1024 * 1024), sim=off(a.sim),
                            reset_timeout=a.reset_timeout,
