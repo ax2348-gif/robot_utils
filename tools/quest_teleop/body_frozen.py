@@ -488,6 +488,21 @@ class TeleopCore:
         if self.reg is None and frame is not None:
             self._register(frame, "first enable")  # the default zero: the operator faces where the robot faces
 
+    def on_resume(self, frame: Optional[dict] = None) -> None:
+        """Resumed by a re-grip (``arming.py``, the hold tier): unlike ``on_arm`` the engagement this frame just
+        captured is kept (it is anchored to the commanded state, so the robot does not move); a released hand's
+        riding pose is captured afresh from the current command; the sticks need neutral again; the gripper follows
+        the trigger from this frame on."""
+        if self.eng is None:
+            self.hold_base = None
+        self.sticks_live = False
+        self.gripper_live = True
+
+    @property
+    def captured_now(self) -> bool:
+        """An engagement was captured on the newest frame."""
+        return bool(self.eng is not None and getattr(self.eng, "captured_now", False))
+
     # -- the registration (third person) ---------------------------------------------------------
 
     def _register(self, frame: dict, why: str) -> bool:
@@ -1296,6 +1311,14 @@ class MultiCore:
         for c in self.cores.values():
             c.on_disarm(reason)
         self.owner, self._order = None, {}
+
+    def on_resume(self, frame: Optional[dict] = None) -> None:
+        for c in self.cores.values():
+            c.on_resume(frame)
+
+    @property
+    def captured_now(self) -> bool:
+        return any(c.captured_now for c in self.cores.values())
 
     def drop(self, reason: str) -> None:
         for c in self.cores.values():

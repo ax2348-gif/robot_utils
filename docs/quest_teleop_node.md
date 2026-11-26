@@ -20,7 +20,21 @@ Options: `--wbc` (instance name or URL; default `wbc`), `--arm`, `--swerve` (ins
 240 s), `--wait` (quest up waits this long for the stream, default 30 s), `--data-dir` (the event log, default
 `~/.local/share/robot_utils/quest_teleop/`), `--log-cap-mb` (its size cap, 200), `--sim` (the sim node, instance or
 URL, when the stack is a sim: A resets it; default `none`), `--reset-timeout` (5 s), `--max-speed` /
-`--max-omega` (the top speed, below; 0.8 m/s, 0.9 rad/s), `--name`, `--port` (debug).
+`--max-omega` (the top speed, below; 0.8 m/s, 0.9 rad/s), `--resume-grace` (2 s), `--resume-hold-max` (60 s),
+`--resume-off CLASS,...`, `--no-resume` (the tiered recovery, below), `--name`, `--port` (debug).
+
+**Tiered recovery** (tools/quest_teleop/README.md, "Hold and re-grip"). A transient dropout (stale, late or slow
+input, a gap, an unfocused frame, the left controller briefly off, the WBC rows stale, the WBC's own short dropout:
+a tick overrun, its `hold_timeout`, an unusable estimator pose) **holds**: the robot holds as on a disarm, the
+armed line shows `HOLD — <cause>: release and re-grip to resume` (or `waiting for it to clear (t / 2.0 s)`), and once
+the cause has cleared **a release and re-grip resumes with no Y** (a new `arm_seq`; the WBC's latch and its
+`arm_target_pos/rot` check are unchanged). Longer than `--resume-grace`, or serious (a reconnect, a new session, an
+estimator reset or pose jump, the WBC disabled or in a fault, any other WBC disarm reason): `DISARMED — press Y`.
+X, the e-stop, Stop and a sim reset are deliberate: never resumed. The page's **re-grip resume** row: On / Off, the
+grace window, and one toggle per transient class (`input_stale`, `input_late`, `input_gap`, `input_invalid`,
+`left_inactive`, `wbc_stale`, `wbc_disarm`, `no_command`; off: that cause disarms as before); `POST /resume`
+(`enabled`, `grace_s`, `hold_max_s`, `classes`), applied at once. The operator stream's `tier` column: 0 disarmed, 1
+hold, 2 armed.
 
 **Top speed and the WBC caps.** `--max-speed` / `--max-omega` (or `POST /top_speed {"max_speed", "max_omega"}`,
 the page's **top speed** row) set the sticks' full deflection (the native 0.45 m/s / 0.8 rad/s rescaled; the left
@@ -67,7 +81,7 @@ this node's page). Starting the node moves nothing.
 | Trigger | Path | Arm | Base | Gripper |
 | --- | --- | --- | --- | --- |
 | X (left controller) | `armed: false`, WBC `POST /disable` (session open) | floats (gravity compensation) | coasts | damping |
-| Stale / late / slow / unfocused input, a discontinuity, the left controller off | `armed: false` (WBC disarm) | held at its commanded joints | brakes to zero within its rate limit, held | keeps its goal |
+| Stale / late / slow / unfocused input, a discontinuity, the left controller off | `armed: false` (WBC disarm); transient: hold, a re-grip resumes | held at its commanded joints | brakes to zero within its rate limit, held | keeps its goal |
 | A WBC-side disarm (late tick, estimator reset, arm pause, fault, `POST /disarm`) | the WBC's latch | held | brakes to zero (a lost base coasts) | keeps its goal |
 | Stop (page) | WBC `POST /disable`, lease released | floats | coasts | damping |
 | E-STOP (page) | arm, swerve, WBC `/estop` in parallel; teleop stops | latched, off | latched, coasts (no braking command) | off |
@@ -135,7 +149,10 @@ Every event is one line (the contract): `{"seq", "t" (this machine's monotonic s
 raw edges in valid frames, plus a refused A: `action`, `reason`), `armed` (`arm_seq`), `disarmed` (`reason`),
 `enabled` (`by`), `disabled` (`reason`), `episode_start` (`task`), `episode_stop`, `episode_abort` (`reason`, `why`),
 `estop` (`reason`, `source`), `fault` (`reason`), `hold` (`reason`: the WBC's hold reason when it changes),
-`stale` (`reason`: staleness / latency / rate; `why`), `teleop_start` (`session`, `transport`), `teleop_stop`
+`stale` (`reason`: staleness / latency / rate; `why`), the tiered recovery's `held` (`reason`, `class`, `cue`: a
+transient put the client in the hold; not the WBC's `hold` above), `resumed` (`arm_seq`, `hand`, `after_s`, `cause`,
+`class`: a re-grip resumed it), `resume_refused` (`arm_seq`, `cause`, `refusals`: the WBC refused the resume; still
+holding), `escalated` (`reason`, `cause`, `class`, `cue`: the hold became a disarm, Y re-arms), `teleop_start` (`session`, `transport`), `teleop_stop`
 (`reason`), `sim_reset` (`reset_seq`), `sim_pause` / `sim_resume` (auto pause: `reason`). Episode ids `YYYYMMDD-NNNN` (a counter per local day).
 
 One append-only file per local day, `<data dir>/events-YYYYMMDD.jsonl`; each line is flushed and fsynced as it is
@@ -319,10 +336,11 @@ check their quality:
 
 | | |
 |---|---|
-| `GET /state` | `state` (client state), `error`, `teleop` (with `armed`, `arm_seq`, `disarm_reason`, `disabled_by_x`, `input`: fresh, why, latency, rate), `headset` (with `battery`, `body`), `battery_pct`, `wbc` (echo of its `/state`, 1 Hz, with `armed`, `disarm_reason`, and stream age), `lease` (the WBC's), `estop` (the WBC's), `ctl` (the headset command: busy, rc, output lines), `config`, `latest` (row), `events` |
+| `GET /state` | `state` (client state), `error`, `teleop` (with `armed`, `arm_seq`, `disarm_reason`, `disabled_by_x`, `tier`: `tier` armed / hold / disarmed, `why`, `hold` (`cause`, `class`, `since_s`, `cause_present_s`, `resumable`, `released`, `refusals`, `last_refused`), `resumes`, `config`; `input`: fresh, why, latency, rate), `headset` (with `battery`, `body`), `battery_pct`, `wbc` (echo of its `/state`, 1 Hz, with `armed`, `disarm_reason`, and stream age), `lease` (the WBC's), `estop` (the WBC's), `ctl` (the headset command: busy, rc, output lines), `config`, `latest` (row), `events` |
 | `GET /events` | SSE of `/state` |
 | `GET /fields`, `GET /stream` | rows every 50 ms: client state, sending, headset link (connected, rate, age, focus, XR state), per hand valid / engaged / gripper, engagements, targets sent, the WBC's state / base mode / limited / limited_by / row age, base pose, EE commanded / target / sent, base hint, head, stick offset; appended: `armed`, `wbc_armed`, `quest_latency`, `quest_rate_short`, `battery_pct` |
 | `POST /start`, `POST /stop` | teleop (409 with the WBC's reason); Start is not live (Y arms) |
+| `POST /resume {"enabled", "grace_s", "hold_max_s", "classes"}` | the tiered recovery (each field optional; 400 on an unknown class or a value out of range) |
 | `POST /estop` | the arm, the swerve and the WBC in parallel; stops teleop |
 | `POST /quest/up`, `POST /quest/down` | quest_ctl on the headset (409 while one runs) |
 | `POST /mirror/{off\|auto\|straight\|mirror}` | two hands: the pairing mode (409 while a hand is engaged) |
@@ -373,7 +391,8 @@ one does not stop the others), Start not live, X disabling without the watchdog 
 the node, armed / latency / battery in `/state` and the stream. `tests/test_quest_swivel.py`: the elbow-swivel hint
 over the fake headset's scripted elbow (sign and magnitude, straight and mirrored, the vertical arm, a new seq per
 engagement, omitted without a valid body, held while straight, toggle off = the old datagrams, the node's toggle
-and state, end to end). The page is in
+and state, end to end). `tests/test_quest_resume.py`: the tiered recovery (latch level on the fake rig, plus the
+node's `held` / `resumed` / `escalated` events, `/state` `teleop.tier`, `set_resume`). The page is in
 `tests/test_pages_contract.py` and the layout contract of `tests/test_visual_safety.py`.
 
 ## Code

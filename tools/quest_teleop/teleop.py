@@ -27,13 +27,13 @@ if __package__ in (None, ""):
         import robot_utils  # noqa: F401
     except ImportError:
         sys.path.insert(0, str(_here.parents[2] / "src"))
-    from quest_teleop.arming import ArmLatch, LatchConfig   # noqa: E402
+    from quest_teleop.arming import ArmLatch, LatchConfig, ResumeConfig   # noqa: E402
     from quest_teleop.body_frozen import MIRROR_MODES, Config, RobotState, make_core, set_top_speed   # noqa: E402
     from quest_teleop.quest_stream import (DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, QuestGate,   # noqa: E402
                                            QuestReader)
     from quest_teleop.wbc_client import WbcClient, WbcStream   # noqa: E402
 else:
-    from .arming import ArmLatch, LatchConfig
+    from .arming import ArmLatch, LatchConfig, ResumeConfig
     from .body_frozen import MIRROR_MODES, Config, RobotState, make_core, set_top_speed
     from .quest_stream import DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, QuestGate, QuestReader
     from .wbc_client import WbcClient, WbcStream
@@ -62,8 +62,8 @@ class Actions:
     def _run(self, what: str) -> None:
         self.busy = what
         try:
-            getattr(self.wbc, what)()
-            self._results.put((what, True, ""))
+            out = getattr(self.wbc, "disarm_reason" if what == "why" else what)()
+            self._results.put((what, True, out if what == "why" else ""))
         except Exception as e:  # noqa: BLE001 (reported to the latch)
             self._results.put((what, False, str(getattr(e, "detail", None) or e)[:200]))
         finally:
@@ -103,13 +103,15 @@ class TeleopClient:
     def __init__(self, cfg: Config, reader: QuestReader, stream: WbcStream, wbc: WbcClient, *,
                  stale_s: float = STALE_S, clock: Callable[[], float] = time.monotonic,
                  max_latency: float = MAX_LATENCY_S, min_rate: float = MIN_RATE_HZ,
-                 latch: LatchConfig = LatchConfig(), sync_http: bool = False):
+                 latch: LatchConfig = LatchConfig(), sync_http: bool = False,
+                 resume: Optional[ResumeConfig] = None):
         self.cfg = cfg
         self.reader, self.stream, self.wbc = reader, stream, wbc
         self.gate = QuestGate(stale_s, max_latency=max_latency, min_rate=min_rate)
         self.core = make_core(cfg)                 # two hands (cfg.hands): one core per hand (MultiCore)
         self.core.on_disarm("not armed yet")       # nothing live until a Y press arms
-        self.latch = ArmLatch(latch, getattr(wbc, "arm_seq_floor", 0) or 0)
+        clutch = tuple(cfg.hands) if cfg.hands else (cfg.hand,)
+        self.latch = ArmLatch(latch, getattr(wbc, "arm_seq_floor", 0) or 0, resume, clutch)
         self.actions = Actions(wbc, sync_http)
         self.clock = clock
         self.sending = False
@@ -160,7 +162,15 @@ class TeleopClient:
             if ev[0] == "disarmed":
                 self.core.on_disarm(f"disarmed: {ev[1]}")
                 self._send("alive")
-            else:
+            elif ev[0] == "hold":                # transient: disarmed on the wire; a re-grip resumes
+                self.core.on_disarm(f"hold: {ev[1]}")
+                self._send("alive")
+            elif ev[0] == "resume_refused":      # the WBC did not take the resume: back to the hold
+                self.core.on_disarm("hold: the WBC refused the resume")
+                self._send("alive")
+            elif ev[0] == "resumed":             # keeps the engagement captured on this frame
+                self.core.on_resume(frame)
+            elif ev[0] == "armed":
                 self.core.on_arm(frame)
             if self.on_event is not None:
                 self.on_event(ev)
@@ -168,10 +178,14 @@ class TeleopClient:
         for what, ok, detail in self.actions.drain():
             if what == "enable":                 # the seq sent so far: a row that reflects the enable comes later
                 self.latch.enable_done(ok, detail, seq=getattr(self.wbc, "seq", None))
+            elif what == "why":                  # the WBC's disarm_reason: a short dropout keeps the hold
+                self.latch.wbc_disarm_reason(detail if ok else None, self.clock())
             else:
                 self.latch.disable_done(ok, detail)
-            if self.on_event is not None:
+            if self.on_event is not None and what != "why":
                 self.on_event((what, ok, detail))
+        if self.latch.events or self.latch.requests:   # e.g. a hold escalated by the WBC's disarm reason
+            self._latch_events(frame)
 
     def _core_events(self) -> None:
         """The core's own events (two hands: ``("pairing", detail)``, each locked mirror-pairing decision)."""
@@ -192,6 +206,8 @@ class TeleopClient:
             now = self.clock()
             self.latch.on_frame(f.data, v, row, t_row, now, self.gate.fresh(now))
             self.core.on_frame(f.data, v, robot, now, getattr(f, "body", None))
+            if self.latch.resume_candidate is not None:   # a re-grip during a hold: resume if the core engaged
+                self.latch.confirm_resume(bool(getattr(self.core, "captured_now", False)), now)
             if self.on_frame is not None:
                 self.on_frame(f.data, v, now, self.gate.fresh(now))
             self._latch_events(f.data)
@@ -206,7 +222,8 @@ class TeleopClient:
         if self.latch.armed:
             cmd = self.core.command(now, fresh, robot)
             if cmd is None:                      # nothing to send (hand invalid, ...): disarm explicitly
-                self.latch.disarm("no command: " + (self.core.status.reason or self.core.status.state))
+                self.latch.disarm("no command: " + (self.core.status.reason or self.core.status.state), "no_command",
+                                  now)
                 self._latch_events(None)
             elif frames:                         # at the stream rate
                 msg = self._send("alive") if cmd == "alive" else self._send("target", cmd)

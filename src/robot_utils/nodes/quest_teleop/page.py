@@ -79,11 +79,16 @@ canvas.ru-plot{width:100%;height:70px}
         <input type="number" id="wmax" step="0.1" min="0.1" max="4" style="width:64px"> rad/s
         <button class="ru" id="setspeed">Set</button></div>
       <div class="ru-muted" id="capsnote"></div>
+      <div class="ctl" title="Tiered recovery: a brief dropout (stale or late input, a gap, an unfocused frame, the WBC's own short dropout) holds the robot; once it clears, releasing and re-gripping resumes without Y. Longer than the grace window, or serious (reconnect, estimator reset, fault): a disarm, Y re-arms. X never resumes.">re-grip resume
+        <button class="ru" id="rs-on">On</button><button class="ru" id="rs-off">Off</button>
+        grace <input type="number" id="rsgrace" step="0.5" min="0" max="30" style="width:56px"> s
+        <button class="ru" id="rsset">Set</button></div>
+      <div class="ctl" id="rsclasses" style="font-size:13px"></div>
       <div class="ru-muted" id="reg"></div>
       <div class="steps" id="steps"></div>
       <div id="armed"></div>
       <div class="ru-muted" id="reason"></div>
-      <div class="ru-muted" style="font-size:13px">Start takes the WBC lease and enables it (arm + base); nothing moves until <b>Y</b> (left controller) arms it. <b>X</b> disarms and disables (the arm floats, the base coasts); Y re-enables. Armed, the grip clutches the arm after a release.</div>
+      <div class="ru-muted" style="font-size:13px">Start takes the WBC lease and enables it (arm + base); nothing moves until <b>Y</b> (left controller) arms it. <b>X</b> disarms and disables (the arm floats, the base coasts); Y re-enables. Armed, the grip clutches the arm after a release. A brief dropout <b>holds</b>: release and re-grip to resume (no Y); a long or serious one disarms (Y).</div>
     </div>
     <div class="ru-card" data-panel="episode" data-role="telemetry"><b>Episode</b> <span class="ru-muted">A starts, a B tap stops (right controller)</span>
       <div class="lim" id="epline"></div>
@@ -141,6 +146,12 @@ $("#setspeed").onclick = async () => {
   try { err(""); await RU.api("top_speed", {method: "POST", body: {max_speed: +$("#vmax").value, max_omega: +$("#wmax").value}}); }
   catch(e){ err(e.message); }
 };
+$("#rs-on").onclick = () => RU.api("resume", {method: "POST", body: {enabled: true}}).catch(e => err(e.message));
+$("#rs-off").onclick = () => RU.api("resume", {method: "POST", body: {enabled: false}}).catch(e => err(e.message));
+$("#rsset").onclick = () => RU.api("resume", {method: "POST", body: {grace_s: +$("#rsgrace").value}}).catch(e => err(e.message));
+$("#rsclasses").onclick = ev => { const b = ev.target.closest("[data-rsclass]"); if (!b) return;
+  RU.api("resume", {method: "POST", body: {classes: {[b.dataset.rsclass]: !b.classList.contains("live")}}}).catch(e => err(e.message)); };
+let rsGraceShown = null;
 const esc = s => String(s === null || s === undefined ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const f = (v, n) => v === null || v === undefined || !isFinite(v) ? "–" : Number(v).toFixed(n);
 const STEPS = [["released", "released", "good"], ["engaged", "engaged", "good"], ["needs_release", "needs release", "bad"],
@@ -214,8 +225,17 @@ RU.sse("events", s => {
   $("#steps").innerHTML = STEPS.map(([k, label, tone]) => `<span class="${s.state === k ? "on " + tone : ""}">${label}</span>`).join("");
   const why = running ? (T.reason || "") : (s.error || "");
   $("#reason").textContent = why ? "last: " + why : (running && T.transport ? "datagrams: " + T.transport.split(" ")[0] + " socket" : "");
+  const TT = T.tier || {}, HD = TT.hold;
   $("#armed").className = "lim" + (running && T.armed ? " on" : "");
-  $("#armed").textContent = !running ? "" : T.armed ? `ARMED (press ${T.arm_seq})` : `disarmed${T.disarm_reason ? " — " + T.disarm_reason : ""}${T.disabled_by_x ? " · WBC disabled by X (Y re-enables)" : ""}`;
+  $("#armed").textContent = !running ? "" : T.armed ? `ARMED (press ${T.arm_seq})${TT.resumes ? ` · ${TT.resumes} resumed by re-grip` : ""}`
+    : TT.tier === "hold" && HD ? `HOLD — ${HD.cause}: ` + (HD.resumable ? "release and re-grip to resume" : `waiting for it to clear (${f(HD.cause_present_s, 1)} / ${f(HD.grace_s, 1)} s)`)
+      + (HD.last_refused ? ` · last re-grip refused: ${HD.last_refused}` : "")
+    : `DISARMED — press Y${T.disarm_reason ? " · " + T.disarm_reason : ""}${T.disabled_by_x ? " · WBC disabled by X (Y re-enables)" : ""}`;
+  { const R = s.config.resume || {};
+    $("#rs-on").classList.toggle("live", !!R.enabled); $("#rs-off").classList.toggle("live", !R.enabled);
+    if (R.grace_s !== rsGraceShown && document.activeElement !== $("#rsgrace")) { $("#rsgrace").value = R.grace_s; rsGraceShown = R.grace_s; }
+    $("#rsclasses").innerHTML = "holds on: " + Object.entries(R.classes || {}).map(([k, v]) =>
+      `<button class="ru${v ? " live" : ""}" data-rsclass="${esc(k)}">${esc(k.replace("_", " "))}</button>`).join(""); }
   $("#reason").title = T.transport || "";
   // headset link
   function bodyText(b) {   // body tracking (quest_env BODY_TRACKING.md): information only

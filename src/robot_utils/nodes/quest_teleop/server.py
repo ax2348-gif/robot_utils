@@ -32,6 +32,17 @@ class TopSpeedIn(BaseModel):
     max_omega: Optional[float] = Field(None, description="rad/s: likewise for yaw (the WBC's max_omega)")
 
 
+class ResumeIn(BaseModel):
+    enabled: Optional[bool] = Field(None, description="the tiered recovery on (a transient holds; a re-grip resumes) "
+                                                       "or off (every disarm needs Y); omitted: unchanged")
+    grace_s: Optional[float] = Field(None, description="s: a transient cause present longer than this escalates to a "
+                                                       "disarm (needs Y)")
+    hold_max_s: Optional[float] = Field(None, description="s: a hold not resumed within this escalates")
+    classes: Optional[dict] = Field(None, description="{class: bool}: which transient causes hold (input_stale, "
+                                                      "input_late, input_gap, input_invalid, left_inactive, wbc_stale, "
+                                                      "wbc_disarm, no_command)")
+
+
 class EStopIn(BaseModel):
     reason: str = ""
     source: str = Field("", description="Who pressed it (free text).")
@@ -189,6 +200,14 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
     async def set_top_speed(body: TopSpeedIn):
         try:
             return await asyncio.to_thread(node.set_top_speed, body.max_speed, body.max_omega)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/resume", tags=["control"], summary="The tiered recovery: transient dropouts hold and a re-grip "
+                                                  "resumes; the grace window and the per-cause classes")
+    async def set_resume(body: ResumeIn):
+        try:
+            return node.set_resume(body.enabled, body.grace_s, body.hold_max_s, body.classes)
         except ValueError as e:
             raise HTTPException(400, str(e))
 

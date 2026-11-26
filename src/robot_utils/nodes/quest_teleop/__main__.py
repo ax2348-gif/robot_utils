@@ -108,13 +108,23 @@ def main() -> None:
     p.add_argument("--record-robot", default="local",
                    help="sim only: where the recorder reaches the nodes: 'local' (their unix sockets, default) or the "
                         "frontend's URL")
+    p.add_argument("--resume-grace", type=float, default=2.0, metavar="S",
+                   help="tiered recovery: a transient dropout (stale / late input, a gap, an unfocused frame, the WBC's "
+                        "own short dropout) holds, and releasing and re-gripping resumes without Y, if the cause "
+                        "cleared within S seconds (default %(default)s); longer: a disarm (Y)")
+    p.add_argument("--resume-hold-max", type=float, default=60.0, metavar="S",
+                   help="a hold not resumed within S seconds escalates to a disarm (default %(default)s)")
+    p.add_argument("--no-resume", action="store_true", help="every disarm needs Y (the behaviour before the tiers)")
+    p.add_argument("--resume-off", default="", metavar="CLASS,...",
+                   help="transient classes that disarm instead of holding: input_stale, input_late, input_gap, "
+                        "input_invalid, left_inactive, wbc_stale, wbc_disarm, no_command")
     p.add_argument("-v", "--verbose", action="store_true")
     add_serve_args(p, "quest_teleop")
     a = p.parse_args()
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    from .client import Config, set_top_speed
+    from .client import Config, ResumeConfig, set_top_speed
     from .recording import RecordConfig
     from .eventlog import DATA_DIR
     from .node import QuestTeleopNode
@@ -141,6 +151,11 @@ def main() -> None:
         set_top_speed(cfg, a.max_speed, a.max_omega)
     except ValueError as e:
         p.error(str(e))
+    resume = ResumeConfig(enabled=not a.no_resume, grace_s=a.resume_grace, hold_max_s=a.resume_hold_max)
+    for c in filter(None, (x.strip() for x in a.resume_off.split(","))):
+        if c not in resume.classes:
+            p.error(f"--resume-off: unknown class {c!r} (known: {', '.join(resume.classes)})")
+        resume.classes[c] = False
     off = lambda v: None if v in ("none", "") else v   # noqa: E731
     node = QuestTeleopNode(a.wbc, arm=off(a.arm), swerve=off(a.swerve), quest_host=a.quest, quest_port=a.quest_port,
                            ssh_host=a.ssh_host, cfg=cfg, stale_s=a.stale_ms / 1e3, max_latency=a.max_latency_ms / 1e3,
@@ -152,7 +167,8 @@ def main() -> None:
                            autostart=a.autostart, estimator=off(a.estimator),
                            record=None if a.no_record else RecordConfig(out=a.record, robot=a.record_robot,
                                                                         streams=a.record_streams,
-                                                                        robot_profile=robot.name))
+                                                                        robot_profile=robot.name),
+                           resume=resume)
     serve(create_app(node), a, banner=f"quest teleop node {a.name!r} (WBC {a.wbc}, headset {node.quest_host}, "
                                       f"ssh {a.ssh_host}, AR {a.ar})")
 

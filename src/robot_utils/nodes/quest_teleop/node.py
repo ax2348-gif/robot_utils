@@ -29,7 +29,7 @@ from ..common.lease import RequestError
 from ..common.server import EventLog
 from .client import (DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, Config, EpisodeButtons, LocalWbcClient,
                      QuestReader, TeleopClient, WbcStream, assert_caps, close_wbc, open_wbc, quest_ctl,
-                     MIRROR_MODES, set_top_speed, top_speed_caps, x_pressed)
+                     MIRROR_MODES, TRANSIENT_CLASSES, ResumeConfig, set_top_speed, top_speed_caps, x_pressed)
 from .episodes import RESET_TIMEOUT, Episodes
 from .sim_aids import AidsConfig, SimAids
 from .eventlog import CAP_BYTES, TeleopEventLog
@@ -89,7 +89,10 @@ _COLS = [
     ("quest_latency", "s", "the newest headset frame's latency over the session's best (arrival - sample time)"),
     ("quest_rate_short", "Hz", "valid headset frames over the last 0.5 s (below 30 Hz: stale, disarms)"),
     ("battery_pct", "%", "the headset battery (its telemetry's device block; NaN when not reported)"),
+    ("tier", "enum", "the client's recovery tier: 0 disarmed (Y arms), 1 hold (a transient: release and re-grip "
+                     "resumes), 2 armed"),
 ]
+TIERS = ["disarmed", "hold", "armed"]
 FIELDS = [c[0] for c in _COLS]
 UNITS = [c[1] for c in _COLS]
 FIELD_DOC = {c[0]: c[2] for c in _COLS if c[2]}
@@ -236,7 +239,7 @@ class QuestTeleopNode:
                  log_cap_bytes: int = CAP_BYTES, sim: Optional[str] = None, reset_timeout: float = RESET_TIMEOUT,
                  aids: Optional[AidsConfig] = None, autostart: bool = False, estimator: Optional[str] = "estimator",
                  record: Optional[RecordConfig] = None,
-                 recorder_factory: Callable = SimRecorder):
+                 recorder_factory: Callable = SimRecorder, resume: Optional[ResumeConfig] = None):
         """``data_dir``: the event log's directory (``__main__``: ``~/.local/share/robot_utils/quest_teleop``; None
         keeps it in memory only); ``sim``: the sim node (instance or URL) when the stack is a sim: A resets it;
         ``record``: with ``sim``, record every teleop run (recording.py; None: off)."""
@@ -251,6 +254,8 @@ class QuestTeleopNode:
         self.quest_host = quest_host or quest_ctl.ssh_hostname(ssh_host)   # `ssh -G`: local, no network
         self.quest_port = quest_port
         self.cfg = cfg or Config()
+        # the tiered recovery (arming.py): shared with each client, so a change applies at once
+        self.resume = resume if resume is not None else ResumeConfig()
         self.stale_s = stale_s
         self.max_latency, self.min_rate = max_latency, min_rate
         self.ar = ar
@@ -437,6 +442,24 @@ class QuestTeleopNode:
             self.episodes.abort("x" if str(ev[1]).startswith("X:") else "disarm", ev[1])
         elif ev[0] in ("enable", "disable") and ev[1]:
             self.set_enabled(ev[0] == "enable", "Y" if ev[0] == "enable" else "X")
+        elif ev[0] == "hold":                     # a transient: disarmed on the wire, a re-grip resumes
+            info = ev[2] if len(ev) > 2 else {}
+            self.emit("held", {"reason": ev[1], "class": info.get("class"), "cue": "hold: re-grip to resume"})
+            self.episodes.abort("disarm", ev[1])
+            self.events.add(f"hold: {ev[1]} (release and re-grip to resume)", "warn")
+        elif ev[0] == "resumed":
+            info = ev[2] if len(ev) > 2 else {}
+            self.emit("resumed", {"arm_seq": ev[1], **info})
+            self.events.add(f"resumed by a re-grip ({info.get('hand')}) after {info.get('after_s')} s: "
+                            f"{info.get('cause')}")
+        elif ev[0] == "resume_refused":
+            info = ev[2] if len(ev) > 2 else {}
+            self.emit("resume_refused", {"arm_seq": ev[1], **info})
+            self.events.add("the WBC refused the resume (still holding: release and re-grip)", "warn")
+        elif ev[0] == "escalated":                # the hold became a disarm: Y re-arms
+            info = ev[2] if len(ev) > 2 else {}
+            self.emit("escalated", {"reason": ev[1], **info, "cue": "disarmed: press Y"})
+            self.events.add(f"hold escalated to a disarm: {ev[1]} (press Y)", "warn")
         elif ev[0] == "pairing":                  # the mirror pairing locked at an engagement
             d = ev[1]
             self.emit("pairing", d)
@@ -486,7 +509,7 @@ class QuestTeleopNode:
             self.events.add(f"start refused: {msg}", "warn")
             raise RequestError(409, f"the WBC refused: {msg}") from None
         client = TeleopClient(self.cfg, self.monitor, self.stream, wbc, stale_s=self.stale_s, clock=self.clock,
-                              max_latency=self.max_latency, min_rate=self.min_rate)
+                              max_latency=self.max_latency, min_rate=self.min_rate, resume=self.resume)
         client.session_opened(info)
         self._hook(client)
         wbc.on_sent = self.oplog.sent
@@ -598,6 +621,32 @@ class QuestTeleopNode:
             self.events.add(f"headless left stick {'on' if on else 'off'}")
         self.hub.state_changed()
         return {"headless": self.cfg.headless}
+
+    def set_resume(self, enabled: Optional[bool] = None, grace_s: Optional[float] = None,
+                   hold_max_s: Optional[float] = None, classes: Optional[dict] = None) -> dict:
+        """The tiered recovery (arming.py ``ResumeConfig``): on / off, the grace window, the hold's maximum age and
+        each transient class on / off. Applies at once (a hold in force is judged by the new values)."""
+        r = self.resume
+        if grace_s is not None and not (0.0 <= float(grace_s) <= 30.0):
+            raise ValueError("grace_s must be within 0 .. 30 s")
+        if hold_max_s is not None and not (0.0 < float(hold_max_s) <= 3600.0):
+            raise ValueError("hold_max_s must be within 0 .. 3600 s")
+        unknown = set(classes or {}) - set(TRANSIENT_CLASSES)
+        if unknown:
+            raise ValueError(f"unknown classes {sorted(unknown)}; known: {list(TRANSIENT_CLASSES)}")
+        if enabled is not None:
+            r.enabled = bool(enabled)
+        if grace_s is not None:
+            r.grace_s = float(grace_s)
+        if hold_max_s is not None:
+            r.hold_max_s = float(hold_max_s)
+        for k, v in (classes or {}).items():
+            r.classes[k] = bool(v)
+        self.events.add("resume: " + ("on" if r.enabled else "off (every disarm needs Y)")
+                        + f", grace {r.grace_s:g} s, hold max {r.hold_max_s:g} s, transient: "
+                        + (", ".join(k for k, v in r.classes.items() if v) or "none"))
+        self.hub.state_changed()
+        return r.info()
 
     def set_top_speed(self, max_speed: Optional[float] = None, max_omega: Optional[float] = None) -> dict:
         """The top speed (m/s, rad/s; None keeps one): the sticks' full deflection, the hint clamp and, while teleop
@@ -839,6 +888,7 @@ class QuestTeleopNode:
         if client is not None:
             core = client.core
             row["armed"] = float(client.latch.armed)
+            row["tier"] = float(TIERS.index(client.latch.tier)) if client.latch.tier in TIERS else nan
             g = client.gate
             row["quest_latency"] = nan if g.latency is None else g.latency
             row["quest_rate_short"] = g.rate(now)
@@ -964,6 +1014,8 @@ class QuestTeleopNode:
                 "armed": bool(lt and lt.armed), "arm_seq": lt.arm_seq if lt else None,
                 "disarm_reason": (None if lt.armed else lt.reason) if lt else None,
                 "disabled_by_x": bool(lt and lt.disabled_by_client), "presses": lt.presses if lt else 0,
+                "tier": lt.tier_info(now) if lt else {"tier": "disarmed", "why": "teleop not running", "hold": None,
+                                                     "resumes": 0, "config": self.resume.info()},
                 "input": None if c is None else {
                     "fresh": c.gate.fresh(now), "why": None if c.gate.fresh(now) else c.gate.why_stale(now),
                     "latency_ms": None if c.gate.latency is None else round(c.gate.latency * 1e3, 1),
@@ -1018,7 +1070,7 @@ class QuestTeleopNode:
                        "mirror": cfg.mirror, "elbow_hint": cfg.elbow_hint,
                        "max_speed": cfg.stick_max_speed, "max_omega": cfg.stick_max_omega, "gripper": cfg.gripper, "stale_ms": round(self.stale_s * 1e3, 1),
                        "ctl_timeout": self.ctl_timeout, "data_dir": self.data_dir, "sim": self.sim,
-                       "reset_timeout": self.episodes.reset_timeout},
+                       "reset_timeout": self.episodes.reset_timeout, "resume": self.resume.info()},
             "latest": self.latest,
             "sim_aids": None if self.aids is None else self.aids.info(),
             "recording": {"enabled": False} if self.recorder is None else self.recorder.info(),

@@ -48,13 +48,47 @@ WBC holds (docs/wbc.md "The armed latch").
   arming datagram) showing it disarmed (an overrun, an estimator dropout, a fault, ...) or not enabled. The WBC also
   refuses an arming target more than 2 cm / 5° from its commanded pose (a stale riding pose). If
   the link is gone the WBC's `hold_timeout` (0.25 s) disarms anyway.
-- **Nothing re-arms on its own**: recovery from stale, late, unfocused, a reconnect or a new session, a lease renew,
-  an estimator reset: all need a new Y press.
+- **Nothing re-arms on its own**: after a serious or deliberate disarm (below), recovery needs a new Y press. A
+  **transient** one holds instead, and a release and re-grip resumes (next section): never on its own, always on a
+  fresh engagement.
 - **After arming** the grip needs its release first (as always: an engagement counts only from a release) and the
   sticks give no base velocity until both are seen neutral. **The gripper** (the owner's rebot_ctl behaviour): no
   gripper command before arming (after Start, after any disarm or disable: the gripper stays where it is); from the
   arming frame on, `1 - trigger` in every target (a released trigger opens it at once). A disarm drops the engagement
   and the riding pose: the next arm captures the current command (no jump back to a stale pose).
+
+### Hold and re-grip (tiered recovery; `arming.ResumeConfig`)
+
+Every disarm while armed falls in one of three tiers (`/state` `teleop.tier`: `tier`, `why`, `hold`):
+
+| Tier | Causes | The robot | Back to armed |
+| --- | --- | --- | --- |
+| **hold** (transient) | input stale, late, slow or recovering (`input_stale`, `input_late`); an arrival gap (`input_gap`); an invalid or unfocused frame (`input_invalid`); the left controller inactive (`left_inactive`); the WBC rows stale (`wbc_stale`); nothing to send (`no_command`); the WBC's own short-dropout disarm (`wbc_disarm`: its `disarm_reason` starts with `control tick overrun`, `input stale` (its `hold_timeout`), `estimator: ` (an unusable, not reset, pose) or `client: armed false`) | holds, exactly as a disarm (`armed: false` on the wire) | once the cause has cleared: **release and re-grip** a clutch hand; no Y (a Y press arms too) |
+| **disarmed** (serious) | a transient cause still present after `grace_s` (2 s); a hold older than `hold_max_s` (60 s); a reconnect, a new session or an operator-frame revision; an estimator reset (the WBC's reason, or `est_reset` changing in its rows during a hold) or a pose jump; the WBC disabled or in a fault; any other WBC disarm reason (or none known within `grace_s`); `max_refusals` (3) resumes refused by the WBC; a refused Y arm | holds (disabled / fault: as before) | Y |
+| **disarmed** (deliberate) | X, a sim reset (`inhibit`), the page's Stop or e-stop, `POST /disable` | as before | Y (never resumed) |
+
+- **The resume.** The engagement edge is the arming press: a new `arm_seq` above the WBC's floor, so the WBC's latch
+  is unchanged (docs/wbc.md "The armed latch"), and its `arm_target_pos/rot` check still refuses a target off its
+  commanded pose. The core keeps the engagement it captured on that frame, anchored to the WBC's commanded state (the
+  rule above: no jump); the sticks need neutral again; the gripper follows the trigger from that frame on.
+- **Preconditions** (else the edge is used and refused, `hold.last_refused`; release and re-grip again): the hand
+  seen **released in a valid frame during the hold** (a grip held through the dropout never resumes), the cause
+  cleared, fresh input, X up, the left controller active, a fresh WBC row (< 0.3 s) showing it enabled without a
+  fault, no `inhibit`, and the core accepting the engagement. Only the clutch hands (`Config.hands`, else
+  `Config.hand`) resume.
+- **A refused resume** (the WBC's row stays disarmed after it processed the resume datagram: `arm_far`, an unusable
+  estimator, ...) returns to the hold (`resume_refused`); the next re-grip tries a new `arm_seq`.
+- **The WBC never disables itself on a transient** (only X, the page, Stop, the e-stop, a fault), so a disabled WBC
+  during a hold always escalates; a re-grip never enables.
+- A pose jump while the WBC is already disarmed is not visible in its rows; the resume anchors on the current
+  commanded state anyway.
+- **Events** (`ArmLatch.events`; the node's event kinds in brackets): `("hold", reason, info)` [`held`: `reason`,
+  `class`, `cue` "hold: re-grip to resume"], `("resumed", arm_seq, info)` [`resumed`: `arm_seq`, `hand`, `after_s`,
+  `cause`, `class`], `("resume_refused", arm_seq, info)` [`resume_refused`], `("escalated", reason, info)`
+  [`escalated`: `reason`, `cause`, `class`, `cue` "disarmed: press Y"]. A hold is not also a `disarmed`.
+- **Config:** `ResumeConfig(enabled, grace_s, hold_max_s, max_refusals, classes)`; `classes[c] = False` makes that
+  cause disarm as before; `enabled = False` restores "every disarm needs Y". The node: `--resume-grace`,
+  `--resume-hold-max`, `--resume-off CLASS,...`, `--no-resume`, `POST /resume`, the page's "re-grip resume" row.
 
 **Headset latency detection** (`QuestGate`): per frame, latency = arrival (our clock) − `sample_time_ns` (the
 headset's), over the running minimum of that difference in the session (the clock offset cancels). A frame more
@@ -70,7 +104,7 @@ connect, and it drifts with the two clocks' relative drift; for the first tests 
 | Operator / event | Client | WBC | Arm | Base | Gripper |
 | --- | --- | --- | --- | --- | --- |
 | X | `armed: false`, `POST /disable` | disarmed, disabled | floats (gravity compensation) | coasts | damping |
-| Stale / late / slow / unfocused input, a discontinuity, left controller off | `armed: false` (or silence) | disarmed (or `hold_timeout`) | held at its commanded joints | brakes to zero within its rate limit, held | keeps its goal |
+| Stale / late / slow / unfocused input, a discontinuity, left controller off | `armed: false` (or silence); transient: **hold** (re-grip resumes) | disarmed (or `hold_timeout`) | held at its commanded joints | brakes to zero within its rate limit, held | keeps its goal |
 | The WBC disarms itself (overrun, estimator reset, arm pause, fault, `POST /disarm`) | disarms when its row shows it | disarmed (fault: latched) | held | brakes to zero (a lost base: coasts) | keeps its goal |
 | E-STOP (node page) | teleop stops | e-stopped, disabled | its own e-stop: latched, off | its own e-stop: latched, coasts (no braking command) | off |
 
@@ -244,7 +278,8 @@ discontinuity; `input_focused` and `action_sync_result == 0`, else the frame is 
 frame for 200 ms on our clock = **stale**.
 
 - Stale (also late or slow, "Arming"), unfocused, or the arm hand's intent `valid=false`: **disarm** (one
-  `armed: false`), then stop sending. The WBC holds; nothing resumes without a new Y press.
+  `armed: false`), then stop sending. The WBC holds; nothing resumes without a fresh engagement (a transient: a
+  release and re-grip, "Hold and re-grip") or a new Y press.
 - Any discontinuity, invalid frame, staleness, an engagement id change we did not see released, an estimator reset
   (`est_reset` changes in the WBC stream) or a refused capture ends the engagement and **requires a release**: an
   engagement counts only if this client saw the hand released (valid, not engaged) since. So attaching or
@@ -342,4 +377,6 @@ HTTP, a rows stream, UDP) through engagement, stick, release, a network outage a
 `test_quest_ctl.py`: `quest_up/down/status` against a fake SSH runner and the fake headset stream.
 `test_quest_buttons.py` (Y / X, every client disarm trigger, no recovery re-arms, the gates after arming) and
 `test_quest_latency.py` (late, slow, recovery), pure on `tests/quest_latch_fakes.py`; `test_quest_stick_offset.py`
-(the target and the hint share this frame's stick offset).
+(the target and the hint share this frame's stick offset). `test_quest_resume.py` (the tiers: a short gap holds and
+a re-grip resumes without Y or a jump, the window, X, an estimator reset, a reconnect, a grip held through, the WBC's
+own disarm reasons, a refused resume, unfocused spells, the node's events, `/state` and config).
