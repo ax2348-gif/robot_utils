@@ -180,12 +180,14 @@ def wmodel():
 class Run:
     """A WBC QP run (perfect tracking, the base locked) with its histories."""
 
-    def __init__(self, m, q_start, goals, steps=300, cfg_over=None, absolute=False, goal_fn=None):
+    def __init__(self, m, q_start, goals, steps=300, cfg_over=None, absolute=False, goal_fn=None, hint_fn=None):
         """``goals``: per EE an offset (m) from its start TCP, or (``absolute``) an SE3; ``goal_fn(t)``: per EE an
-        offset at time t (a moving hand, a stream of reactive targets)."""
+        offset at time t (a moving hand, a stream of reactive targets); ``hint_fn(t, run)``: per EE the operator's
+        swivel hint datagram field (seq, dpsi, elbow, conf), absent = none sent this tick (the last one ages)."""
         from robot_utils.nodes.swerve.constants import MODULES
         from robot_utils.nodes.wbc.controller import EEState, QPController, Snapshot
         from robot_utils.nodes.wbc.node import posture_of, robot_wbc_defaults
+        from robot_utils.nodes.wbc.swivel_geom import HintInput
         from robot_utils.nodes.wbc.spec import make_config, parse_hints
         from robot_utils.nodes.wbc.targets import TargetBuffer
         cfg = make_config({**robot_wbc_defaults("openarm_bimanual"), **(cfg_over or {})})   # as the node: the profile's
@@ -198,7 +200,8 @@ class Run:
 
         def goal(e, t):
             if absolute:
-                return goals[e].translation, goals[e].rotation
+                g = goal_fn(t)[e] if goal_fn else goals[e]                  # an SE3 (goal_fn: moving)
+                return g.translation, g.rotation
             off = goal_fn(t)[e] if goal_fn else goals[e]
             return T0[e].translation + np.asarray(off), T0[e].rotation
         for e in m.ees:
@@ -211,6 +214,19 @@ class Run:
         self.clear, self.active = [], 0
         self.status = {e: [] for e in m.ees}            # the elbow's limit-aware status per tick
         self.qd = {e: [] for e in m.ees}
+        self.psi_cont = {e: [] for e in m.ees}           # the WBC's continuous swivel (swivel_geom.py)
+        self.hint_w = {e: [] for e in m.ees}             # the hint's weight in force
+        self.hint_target = {e: [] for e in m.ees}
+        self.q_hist = {e: [] for e in m.ees}
+        self.t = 0.0
+        last_hint: dict = {}
+
+        def hint_at(e, t):
+            h = (hint_fn(t, self) or {}).get(e) if hint_fn else None
+            if h is not None:
+                last_hint[e] = (*h, t)
+            lh = last_hint.get(e)
+            return None if lh is None else HintInput(*lh[:4], t - lh[4])
         t = 0.0
         for _ in range(steps):
             if goal_fn:
@@ -218,7 +234,8 @@ class Run:
                     bufs[e].set_reactive(t, *goal(e, t))
             snap = Snapshot(t, (0.0, 0.0, 0.0), np.zeros(3),
                             {e: EEState(q[e].copy(), v[e].copy(), bufs[e].sample(t), hints.ee(e, cfg),
-                                        posture_of("ready", m.ees[e], 7)) for e in m.ees}, hints, hold=False,
+                                        posture_of("ready", m.ees[e], 7), swivel_hint=hint_at(e, t))
+                             for e in m.ees}, hints, hold=False,
                             velocity_age=math.inf, hint_age=0.0)
             out = ctl.step(snap)
             assert out.status == "ok", (out.status, out.reason)
@@ -227,8 +244,13 @@ class Run:
                 v[e] = out.qd[e].copy()
             self.active += any(w > 0 for w in out.diag.get("proximity", {}).values())
             for e in m.ees:
-                self.status[e].append(((out.diag.get("swivel") or {}).get(e) or {}).get("status"))
+                sw = (out.diag.get("swivel") or {}).get(e) or {}
+                self.status[e].append(sw.get("status"))
                 self.qd[e].append(out.qd[e].copy())
+                self.psi_cont[e].append((out.diag.get("swivel_cont") or {}).get(e, math.nan))
+                self.hint_w[e].append((sw.get("hint") or {}).get("weight", 0.0))
+                self.hint_target[e].append((sw.get("hint") or {}).get("target", math.nan))
+                self.q_hist[e].append(q[e].copy())
             cq = m.config((0, 0, 0), q)
             ctl.human.prepare(cq)
             self.clear.append(ctl.human.arm_clearance())
@@ -237,6 +259,7 @@ class Run:
                 self.psi[e].append(ctl.human.swivel(e))
                 self.psi_star[e].append(ctl.human.psi_star.get(e, math.nan))
             t += cfg.dt
+            self.t = t
         self.effort = {e: ctl.human.gravity_effort(e) for e in m.ees}
 
 

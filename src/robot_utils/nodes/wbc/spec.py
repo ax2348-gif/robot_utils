@@ -137,6 +137,22 @@ class Config:
     w_limit: float = 0.0            # opt-in: 10 measured no gain (docs/wbc.md "Near the joint limits")
     limit_band: float = 0.15        # rad
     limit_speed: float = 0.5        # rad/s
+    # the operator's swivel hint (a per-EE ``swivel`` {seq, dpsi, elbow, conf} in the target datagrams: the operator's
+    # swivel change since their engagement; humanlike.py, docs/wbc.md "The operator's elbow"): anchored at the robot's
+    # commanded swivel on each new engagement, it replaces the model's swivel target by its weight, null space only
+    swivel_hint_gain: float = 1.0   # robot swivel per operator swivel (target = anchor + gain dpsi)
+    w_swivel_hint: float = 3.0      # its weight (below the proximity term's: that one still acts)
+    k_swivel_hint: float = 3.0      # 1/s: the elbow's convergence rate to the target
+    swivel_hint_tau: float = 0.1    # s: the target's low-pass
+    swivel_hint_rate: float = 1.5   # rad/s: the target's rate cap (and the swivel speed the term asks for at most)
+    swivel_hint_speed: float = 1.0  # rad/s: the null-space velocity cap while it is in force (null_posture_speed
+                                    # otherwise; blended by its weight)
+    swivel_hint_blend: float = 0.3  # s: its weight ramps over this (0 -> 1): in, out, and on every fade change
+    swivel_hint_timeout: float = 0.3  # s: no swivel field for this long: stale, it fades out (back to the model)
+    swivel_hint_flex: tuple = (10.0, 30.0)   # deg of elbow flexion (pi - the upper-arm-forearm angle), the
+                                    # operator's and the robot's alike: the weight is 0 below the first, 1 above the
+                                    # second (smoothstep): it vanishes toward either arm's full extension
+    swivel_hint_conf: tuple = (0.3, 0.6)     # the operator's conf: 0 below the first, 1 above the second (smoothstep)
     k_posture: float = 1.0          # 1/s
     tie_speed: float = 0.05         # m/s: posture and manipulability act fully at this desired EE speed, scaled
                                     # down below it (0 when the task is satisfied: no self-motion)
@@ -226,7 +242,8 @@ def make_config(changes: Optional[dict] = None, base: Optional[Config] = None) -
         changes["lead_torque"] = tuple(float(x) for x in v)
         if not all(math.isfinite(x) and x > 0 for x in changes["lead_torque"]):
             raise ValueError("lead_torque must be positive finite numbers (Nm)")
-    for k, n in (("swivel_range", 2), ("swivel_head", 3), ("swivel_torso", 3)):
+    for k, n in (("swivel_range", 2), ("swivel_head", 3), ("swivel_torso", 3), ("swivel_hint_flex", 2),
+                 ("swivel_hint_conf", 2)):
         if changes.get(k) is not None:
             v = changes[k]
             if not isinstance(v, (list, tuple)) or len(v) != n or any(
@@ -240,7 +257,11 @@ def make_config(changes: Optional[dict] = None, base: Optional[Config] = None) -
         raise ValueError("swivel_dir must be head, torso or motion")
     if not c.swivel_range[0] < c.swivel_range[1]:
         raise ValueError("swivel_range must be [low, high] degrees, low < high")
-    nonneg = ("w_min", "w_null_posture", "w_swivel", "w_effort", "w_center", "w_arm_proximity", "w_limit", "lead_delay", "w_manip", "w_base_free", "lm_singular", "posture_weight", "w_base_flat",
+    if not 0 <= c.swivel_hint_flex[0] < c.swivel_hint_flex[1] <= 180:
+        raise ValueError("swivel_hint_flex must be [low, high] degrees with 0 <= low < high <= 180")
+    if not 0 <= c.swivel_hint_conf[0] < c.swivel_hint_conf[1] <= 1:
+        raise ValueError("swivel_hint_conf must be [low, high] with 0 <= low < high <= 1")
+    nonneg = ("w_min", "w_null_posture", "w_swivel", "w_effort", "w_center", "w_arm_proximity", "w_limit", "w_swivel_hint", "lead_delay", "w_manip", "w_base_free", "lm_singular", "posture_weight", "w_base_flat",
               "w_base_flat_yaw", "base_start_charge")   # 0 = off
     pos = [f.name for f in fields(Config) if f.type in ("float", float) and f.name not in ("damping", "reach")]
     for k in pos:

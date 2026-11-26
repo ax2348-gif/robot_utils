@@ -137,6 +137,8 @@ class EEState:
     q_meas: Optional[np.ndarray] = None   # the arm's measured joints (None: no lead bound this tick)
     qd_meas: Optional[np.ndarray] = None  # its measured joint velocity (extrapolates q_meas; None = 0)
     meas_age: float = 0.0             # s since that measurement (the arm state's t_tick to this tick)
+    swivel_hint: Optional[tuple] = None   # the operator's swivel hint (swivel_geom.HintInput) or None
+                                          # (humanlike.py)
 
 
 @dataclass
@@ -215,7 +217,7 @@ class QPController(Controller):
 
     def reset(self) -> None:
         self.active = False
-        self.human.psi_star.clear()
+        self.human.reset()
         self.human.__dict__.pop("_feas", None)
 
     def arm_caps(self, n: int, arm_vel, arm_acc) -> tuple:
@@ -431,6 +433,7 @@ class QPController(Controller):
                     nulls[k] = Vt[int(np.sum(sv > 1e-6 * max(sv[0], 1e-12))):].T
             prox, clear = human.proximity(nulls)
             diag["arm_clearance"] = clear
+            diag["swivel_cont"] = dict(human.psi_acc)          # the continuous swivels (every tick: the stream)
             diag["proximity"] = {k: float(sum(w for w, _ in v)) for k, v in prox.items()}
         for name, e in snap.ees.items():
             iv = m.arm_v[name]
@@ -486,15 +489,19 @@ class QPController(Controller):
                 if cfg.null_mode == "humanlike" and name in human.arms:
                     # the human-like terms (humanlike.py): (w, v) attractors, their weighted sum on the null space
                     terms = prox.get(name, []) + human.terms(name, snap.base, vd[:3], snap.dt or dt, diag,
-                                                                  nulls.get(name), tg, snap.t)
+                                                                  nulls.get(name), tg, snap.t, e.swivel_hint)
                     wn = float(sum(w for w, _ in terms))
                     vp = sum((w * v for w, v in terms), np.zeros(len(iv))) / wn if wn > 0 else np.zeros(len(iv))
                 else:                                       # "nominal": the fixed nominal posture (the hint's)
                     wn = cfg.w_null_posture * hint.posture_weight / max(cfg.posture_weight, 1e-12)
                     vp = cfg.k_posture * (e.posture - e.q_cmd)
                 n_ = float(np.linalg.norm(vp))
-                if n_ > cfg.null_posture_speed:
-                    vp = vp * (cfg.null_posture_speed / n_)
+                cap = cfg.null_posture_speed
+                hs = ((diag.get("swivel") or {}).get(name) or {}).get("hint")
+                if hs and hs["weight"] > 0:                   # the operator's swivel hint: its own speed, by its weight
+                    cap += hs["weight"] * max(cfg.swivel_hint_speed - cap, 0.0)
+                if n_ > cap:
+                    vp = vp * (cap / n_)
                 # saturation in the null space: a joint within null_limit_margin of a limit that the projected
                 # motion would push further into it is taken out of the projector (its column dropped, its row and
                 # column zero) and the projection redone. Projecting with it in asks for motion the joint box then

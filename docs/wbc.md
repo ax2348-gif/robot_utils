@@ -163,7 +163,8 @@ orientation and shows each joint's lead torque against its budget.
    without them counts as `armed: false`). **Nothing moves until the WBC is armed** (below):
    - reactive: `{"type": "target", "session", "seq", "t": null | <Pi monotonic s>, "est_reset": <optional>,
      "ees": {"arm": {"frame": "world", "pos": [x, y, z], "quat": [x, y, z, w], "twist": [vx, vy, vz, wx, wy,
-     wz] (optional, world axes), "gripper": 0..1 (optional; 0 closed, 1 open)}}, "base": {<hint overrides>}
+     wz] (optional, world axes), "gripper": 0..1 (optional; 0 closed, 1 open), "swivel": {"seq", "dpsi",
+     "elbow", "conf"} (optional; a 7-DOF arm's elbow: "The operator's elbow" below)}}, "base": {<hint overrides>}
      (optional)}`; `t: null` = now; the newest wins; the twist is the feedforward while fresh.
    - chunk: `{"type": "chunk", "session", "seq", "est_reset"?, "ees": {"arm": {"frame": "world", "t": [...],
      "pos": [[...]], "quat": [[...]], "twist": [[...]]?, "gripper": [...]?}}}`.
@@ -404,12 +405,14 @@ elbow's swivel speed is capped; 27.1 → 42.4 mm settled) with the hands still o
 On the OpenArm the velocity-level QP's main workspace shortfall is joint-limit local minima: the hand driven straight
 at a target runs a joint into its limit and the arm stops there, though the target may be reachable in another
 configuration. Measured (the robot profile's Anvil wrist and gripper, perfect tracking, base locked; scratch study,
-2026-11-25): of 68 pull-up-top hand poses (hands at and above shoulder height, 0.05-0.25 m in front of it, pull-up
-grips) reachable within the URDF limits and collision-free, the QP reaches 51 from the nominal posture; 15 of the 17
-misses need a joint inside the WBC's 2 deg limit margin (the elbow fully folded, a wrist at its stop), 2 another IK
-branch (the arm raised overhead from the side). Whole workspace (200 collision-free targets per arm, one per 5 cm
-cell): 62-68 %, every miss at a joint limit. Two null-space aids exist, **off by default** (they changed none of these
-numbers, and the swivel planner costs up to 18 ms in a tick's 99th percentile):
+2026-11-25, re-scored against the limits the WBC uses; docs/plans/bimanual_and_robot_swap.md "OpenArm workspace"):
+of 68 pull-up-top hand poses (hands at and above shoulder height, 0.05-0.25 m in front of it, pull-up grips)
+reachable within the URDF limits and collision-free, the QP reaches 51 from the nominal posture; 9 of the 17 misses
+need a joint inside the WBC's 2 deg limit margin (60 reached with a 1 deg margin), 8 are true failures (6 on another
+IK branch, 2 stopped where a local IK from there succeeds). Whole workspace (200 collision-free targets per arm, one
+per 5 cm cell): 64 % (65 % of those reachable within the WBC's limits), every miss at a joint limit, 82 % of the true
+failures on another IK branch. Two null-space aids exist, **off by default** (they changed none of these numbers,
+and the swivel planner costs up to 18 ms in a tick's 99th percentile):
 
 - `swivel_limit_aware` (`wbc/swivel_feasible.py`): the self-motion manifold of the target pose traced numerically
   (10 deg swivel steps along the TCP Jacobian's null vector, two DLS corrections each; no near-SRS closed form) every
@@ -421,7 +424,94 @@ numbers, and the swivel planner costs up to 18 ms in a tick's 99th percentile):
 Neither moves the hand: both act in the EE task's null space (tested: the hand within 1 mm while the elbow re-poses).
 The misses they cannot fix need the hand to leave its path (another branch) or a joint inside the margin; the WBC
 reports them (`limited_by: joint_limit`, the posture status `unreachable`) and does not move the hand on its own. A
-predictive (MPC) WBC is the candidate for the remaining cases: docs/plans/bimanual_and_robot_swap.md.
+predictive (MPC) WBC is the candidate for the remaining cases: docs/plans/bimanual_and_robot_swap.md. The branch is
+the elbow's choice, and the operator can make it: below.
+
+### The operator's elbow: the swivel hint
+
+A teleop client can steer a redundant arm's elbow with a per-EE **`swivel`** object in its `target` datagrams. The
+split: the client sends the operator's raw measurements, the WBC does all the computation (anchoring, smoothing,
+fades). Absent (a client that never sends it, or a 6-joint arm): no hint, behaviour unchanged.
+
+```json
+"ees": {"arm_left": {"pos": [...], "quat": [...], "swivel": {"seq": 3, "dpsi": 0.42, "elbow": 2.1, "conf": 0.9}}}
+```
+
+- `seq` (int): the operator's engagement id; a new value is a new engagement (re-anchor).
+- `dpsi` (rad): the operator's swivel change since that engagement, accumulated incrementally about their
+  shoulder-wrist axis (the same measure as below), already sign-adjusted for mirror pairing (+ = elbow out).
+- `elbow` (rad, 0..π): the operator's upper-arm-forearm angle, π = straight.
+- `conf` (0..1): the client's confidence in the body tracking.
+
+Validated with the rest of the datagram: a malformed `swivel` (a missing or extra key, a non-integer `seq`, a
+non-finite number, `elbow` outside 0..π, `conf` outside 0..1) drops the datagram as `invalid`, counted in
+`/state.session.dropped`. Reactive targets only (a chunk's `swivel` is ignored). A datagram without the field
+leaves the last hint to age.
+
+- **The swivel without a fixed zero** (`wbc/swivel_geom.py`): the elbow's rotation about the shoulder-wrist line,
+  measured only as increments: between two ticks the elbow's offset from the S-W line is parallel-transported to the
+  new line (the smallest rotation taking one onto the other) and the signed angle to the new offset, about the new
+  line, is the step (+ elbow out, for either arm; zero while the elbow is on the line). The WBC sums the steps of the
+  **commanded** arm every tick into the robot's swivel ψ_r, with an arbitrary origin (only differences are used). A
+  fixed zero (the world's down projected, as the swivel model's ψ) is singular when the S-W line is vertical (reaching
+  straight down); the increments are not.
+- **Anchoring**: on a new `seq`, or the first fresh input after none or a stale one, `ψ_r0` = ψ_r and `dpsi0` = that
+  datagram's `dpsi` (0 at a fresh engagement; its value at a return after a dropout, so what the operator did
+  meanwhile is not replayed). The raw target is `ψ_r0 + swivel_hint_gain (dpsi - dpsi0)` (gain 1).
+- **Smoothing**: the target in force is the raw one low-passed (`swivel_hint_tau` 0.1 s) and rate-capped
+  (`swivel_hint_rate` 1.5 rad/s); at the first anchoring it starts at ψ_r (engaging moves nothing); a new `seq` while
+  a hint is in force keeps it continuous (it eases to the new anchor).
+- **The weight** = the ramped operator-side fade × the robot's fade. Operator side: the elbow fade (`π - elbow`, the
+  operator's flexion, a smoothstep over `swivel_hint_flex` 10..30°) × the confidence fade (a smoothstep over
+  `swivel_hint_conf` 0.3..0.6: none below 0.3), ramped toward that at 1 / `swivel_hint_blend` (0.3 s) per s. Robot
+  side: the same flexion smoothstep on the robot's own elbow (π - the angle at the elbow between S and W; the
+  OpenArm's equals joint 4). So it fades smoothly to zero toward either arm's full extension, where the swivel is
+  undefined.
+- **Stale or invalid**: no valid `swivel` for `swivel_hint_timeout` (0.3 s): the weight ramps to 0 (the target held,
+  the model's ψ* taking over: no step); the next valid input re-anchors as a new `seq` does.
+- **The term, null space only**: the hint replaces the swivel model's attractor by its weight `a`: two attractors,
+  the model's ψ* at `(1 - a) w_swivel` and the hint's at `a w_swivel_hint` (3; below the proximity term's 30, which
+  still acts), the hint's rate `k_swivel_hint (target - ψ_r)` (3/s) capped at `swivel_hint_rate`, along the gradient
+  of ψ_r (central differences of the steps: defined for any S-W direction) in the self-motion. The null-space speed
+  cap rises from `null_posture_speed` toward `swivel_hint_speed` (1 rad/s) by `a`. The hand stays primary, the joint
+  box and every hard row stay; a hint the arm cannot follow is followed as far as the null space and the limits
+  allow, never at the EE's cost. Only with `null_mode` humanlike.
+- **Out**: the stream's `<ee>_swivel` (ψ_r) and `<ee>_swivel_w` (the weight in force `a`; 0 none); `/state`
+  `arms.<ee>.posture.swivel` (ψ_r) and `.hint` (null when none): `seq`, `live` (fresh and anchored), `anchors`
+  (anchorings so far), `weight` (in force), `anchor` (ψ_r0), `anchor_dpsi` (dpsi0), `dpsi`, `raw`, `target` (in
+  force), `age`, `f_elbow`, `f_conf`, `blend` (the ramped operator side), `f_robot`.
+
+Measured (tests/test_swivel_hint.py; perfect tracking, base locked): the operator turning ±0.5 rad moves the elbow
+±0.5 from where it was at the engagement (gain 2: twice), to within 0.02 rad in 3 s, the hand within 0.5 mm, the
+other arm untouched; with the operator sweeping ±0.4 rad during reaches the EE error history is the plain run's
+within 1 mm; engaging moves nothing (< 0.005 rad/s change per tick); the fades at a dropout, its return and the end
+are ramps (≤ 0.04 rad/s per tick, under 1/5 of the same cycle with the weight switched in one tick); a new `seq`
+with the elbow still converging slows it over ~0.1 s; the robot's elbow at 3°: weight < 0.02 and the run is the
+plain one; the operator's elbow straight or `conf` 0.1: weight 0; half-way along either fade: 0.5; the S-W line
+within 3° of vertical: the hint moves the elbow as anywhere else; no hint, `conf` 0 or the operator's arm straight:
+identical joints tick for tick. The elbow converges with a time constant of ~0.35 s (`k_swivel_hint`, diluted by the
+effort and centering terms).
+
+The pull-up top (the workspace study's 8 true failures: docs/plans/bimanual_and_robot_swap.md "OpenArm workspace";
+the hand brought to the target along a 4 s path from the nominal posture, base locked; scratch `bm/hint_dpsi.py`):
+the operator's `dpsi` scripted as d × (the path's progress, or over the first second), d ±0.5..2 rad, elbow and
+conf full (mean weight 0.98: the robot's elbow stays bent). Final miss, mm (plain → best d):
+
+| target | arm | class | plain | best scripted dpsi |
+|---|---|---|---|---|
+| 11 (overhand, 5 cm ahead, 10 cm above) | left | local | 126.5 | **0** (+0.5 early; also +1..+2 either shape: 7 of 16) |
+| 26 | left | branch | 28.4 | 28.4 (none helps) |
+| 33 (chin-up) | left | local | 6.6 | 6.6 (none helps) |
+| 55 | right | branch | 319.7 | 277.2 (+0.5 early) |
+| 56 | right | branch | 384.6 | 189.4 (-2 ramp) |
+| 57 | right | branch | 345.9 | 190.3 (+0.5 ramp) |
+| 60 | right | branch | 201.2 | 120.5 (-1 ramp) |
+| 63 | right | branch | 183.5 | 119.7 (-1 ramp) |
+
+One of the 8 reached (the elbow raised, as a person grips overhead; tested), 5 roughly halved, 2 unchanged; the
+right arm's branch cases need the hand to leave its path, which the null space cannot do (the MPC's cases). In none
+of these is the hand on its path anyway (the plain runs' path error 43-430 mm: the arm meets its limits on the way);
+the hint changes where it meets them (max path error 228 vs 142 mm on 11, lower on 56, 57, 60, 63).
 
 Known limits of v1 (measured in the tests): a velocity-level QP can end in a local minimum with the arm at a joint
 limit (a target behind and below the base): the error stays, reported (`limited_by` joint_limit), no yank. With
@@ -452,7 +542,8 @@ Appended: `limited`, `limited_by` (0 none, 1 reach, 2 manipulability, 3 fence, 4
 6 base_band, 7 lead), `input_age`, `hold`, `deadband`, `solves`, `wheel_max`, per EE the target (`_tgt_*`),
 `_err_pos`, `_err_rot`, `_ff_scale`, `_target_id`, `_manip`, `_reach`, `_q_cmd1..6`, `_qd1..6`; then `armed`,
 `tick_period` (ms), `tick_compute` (ms), `overruns`, `late_ticks`; then per EE `_err_meas_pos`, `_err_meas_rot`,
-`_lead_pos`, `_lead_rot`, `_lead_tau1..6` (above: "Three error numbers"). `/state` shows `armed`,
+`_lead_pos`, `_lead_rot`, `_lead_tau1..6` (above: "Three error numbers"); then per EE `_swivel`, `_swivel_w`
+(above: "The operator's elbow"; NaN for a 6-joint arm). `/state` shows `armed`,
 `disarm_reason`, `latch`, `tick`, `limited_by`, `hold_reason`, `fault`, the session counters, the inputs, the lead
 bound (`arm.lead`) and the latest row.
 
@@ -497,7 +588,9 @@ in pure-Python/numpy code here): ~1 ms p50, ~1.5 ms p99 of the 10 ms tick.
   integration, a stalled controller in real time). `tests/test_wbc_lead.py` (the lead bound on a measured arm that
   lags or is blocked: contact within the budget, free motion at the caps untouched, release, sudden blockage; the
   node: kp from the arm's /gains, runtime config, `/state.arm.lead`, the three error numbers; `/state` holding the
-  control lock only briefly, `/events` at most 2 Hz).
+  control lock only briefly, `/events` at most 2 Hz). `tests/test_swivel_hint.py` (the operator's swivel hint: the
+  incremental swivel, the null-space term, anchoring and fades, the pull-up-top case, the datagram field, the stream
+  and `/state`).
 
 ## Not done yet
 

@@ -20,6 +20,14 @@ EE. The weights set the priority (EE task >> proximity > swivel > effort > cente
   direction while it is slow). ψ is measured numerically (the elbow off the S-W line against the world's down
   projected on its normal plane; + is elbow out, away from the body), so no spherical-joint assumption is needed;
   ``v = k (ψ* - ψ) ∇ψ / |∇ψ|²``.
+- **the operator's swivel hint** (a per-EE ``swivel`` {seq, dpsi, elbow, conf} in the target datagrams: the
+  operator's swivel change since their engagement): on a new ``seq`` (or its return after going stale) it anchors at
+  the robot's commanded continuous swivel ψ_r (``swivel_geom.py``: parallel-transported increments, no fixed zero,
+  nothing singular with the S-W line vertical); the target ``ψ_r0 + swivel_hint_gain (dpsi - dpsi0)`` is low-passed
+  and rate-capped; its weight (the operator's elbow flexion, conf, ramped over ``swivel_hint_blend``; times the robot
+  elbow's flexion fade) replaces ψ*'s attractor by its share: ``w_swivel_hint``, rate ``k_swivel_hint (target -
+  ψ_r)`` capped at ``swivel_hint_rate``, along ∇ψ_r. Stale: the weight ramps out, the target held. docs/wbc.md "The
+  operator's elbow".
 - **effort** (``w_effort``): ``-k ∇ Σ (τ_g,i / τ_max,i)²``: the gravity torque the arm holds, per joint relative to
   its torque limit (pinocchio's gravity derivatives).
 - **centering** (``w_center``): ``k (mid - q) / half-range`` on the shoulder and wrist joints (the arm type's
@@ -33,6 +41,8 @@ from typing import Optional
 
 import numpy as np
 import pinocchio as pin
+
+from . import swivel_geom as SG
 
 DOWN = np.array([0.0, 0.0, -1.0])
 
@@ -128,6 +138,23 @@ class ArmGeom:
     tau_max: np.ndarray
 
 
+@dataclass
+class HintState:
+    """One arm's operator swivel hint (``Humanlike._hint_update``); swivels on the arm's continuous scale."""
+    target: float                     # the smoothed, rate-capped target in force
+    seq: int = -1                     # the engagement anchored
+    psi0: float = math.nan            # the anchor: the robot's commanded swivel then
+    dpsi0: float = 0.0                # the operator's dpsi then (0 at a fresh engagement)
+    dpsi: float = 0.0                 # the latest dpsi
+    raw: float = math.nan             # psi0 + gain (dpsi - dpsi0), before smoothing
+    age: Optional[float] = None       # s since the latest input arrived
+    live: bool = False                # fresh and anchored (False: stale, fading out, re-anchors on return)
+    alpha: float = 0.0                # the operator-side weight, ramped (elbow fade x conf fade)
+    f_elbow: float = 0.0
+    f_conf: float = 0.0
+    anchors: int = 0                  # anchorings so far (new seqs and returns)
+
+
 class Humanlike:
     def __init__(self, m, cfg):
         from ...robots import arm_types
@@ -135,6 +162,9 @@ class Humanlike:
         self.arms: dict[str, ArmGeom] = {}
         self.psi_star: dict[str, float] = {}
         self.prox_active: dict[str, float] = {}
+        self.psi_acc: dict[str, float] = {}       # the continuous swivel of the commanded arm (swivel_geom.py)
+        self._acc: dict = {}
+        self.hint: dict[str, HintState] = {}      # the operator's swivel hint per arm (while given or fading)
         for name, e in m.ees.items():
             t = arm_types.load(e.arm_type) if e.arm_type else None
             g = (t.geometry if t is not None else None) or None
@@ -146,6 +176,15 @@ class Humanlike:
             sign = 1.0 if m.mount_xy[name][1] >= 0 else -1.0
             self.arms[name] = ArmGeom(name, jid[g["shoulder"]], jid[g["elbow"]], jid[g["wrist"]], sign,
                                       np.array(g.get("centering", []), int), caps, np.asarray(t.torque_max, float))
+            self._acc[name] = SG.Accumulator(sign)
+
+    def reset(self) -> None:
+        """Forget the low-passed targets, the continuous swivels and the hints (a controller reset)."""
+        self.psi_star.clear()
+        self.psi_acc.clear()
+        self.hint.clear()
+        for a in self._acc.values():
+            a.reset()
 
     # -- per tick --------------------------------------------------------------------------------------
 
@@ -163,6 +202,7 @@ class Humanlike:
             for j in {a.S, a.E, a.W} | {c[1] for c in a.capsules} | {c[2] for c in a.capsules}:
                 self._pos[j] = np.array(m.data.oMi[j].translation)
                 self._J[j] = np.array(pin.getJointJacobian(m.model, m.data, j, pin.LOCAL_WORLD_ALIGNED)[:3])
+            self.psi_acc[a.ee] = self._acc[a.ee].update(self._pos[a.S], self._pos[a.E], self._pos[a.W])
 
     def _p(self, j: int):
         return self._pos[j], self._J[j]
@@ -265,17 +305,72 @@ class Humanlike:
         status = c["status"] if c["status"] == "re-posing" else ("ok" if tgt == pref else "limited")
         return tgt, status, (a, b)
 
+    def _hint_update(self, name: str, hint: Optional[SG.HintInput], dt: float) -> Optional[HintState]:
+        """The operator's swivel hint, one tick: anchoring (a new seq, or the first fresh input after none or stale:
+        ψ_r0 = the robot's commanded swivel, dpsi0 = the input's dpsi), the target (``ψ_r0 + gain (dpsi - dpsi0)``,
+        low-passed over swivel_hint_tau, rate-capped at swivel_hint_rate), the operator-side weight (the elbow's
+        flexion fade times the conf fade, ramped at 1 / swivel_hint_blend per s; toward 0 while stale, the target
+        held). None once it has faded out with no input."""
+        cfg = self.cfg
+        st = self.hint.get(name)
+        fresh = hint is not None and hint.age <= cfg.swivel_hint_timeout
+        if not fresh and st is None:
+            return None
+        psi_r = self.psi_acc[name]
+        if st is None:
+            st = self.hint[name] = HintState(target=psi_r)
+        if fresh:
+            if not st.live or hint.seq != st.seq:
+                st.seq, st.psi0, st.dpsi0, st.live = int(hint.seq), psi_r, float(hint.dpsi), True
+                st.anchors += 1
+                if st.alpha <= 0.0:
+                    st.target = psi_r                       # nothing in force: start where the robot is
+            st.dpsi, st.age = float(hint.dpsi), float(hint.age)
+            st.raw = st.psi0 + cfg.swivel_hint_gain * (st.dpsi - st.dpsi0)
+            lp = st.target + min(1.0, dt / cfg.swivel_hint_tau) * (st.raw - st.target)
+            cap = cfg.swivel_hint_rate * dt
+            st.target += min(max(lp - st.target, -cap), cap)
+            st.f_elbow = SG.fade(math.pi - float(hint.elbow), math.radians(cfg.swivel_hint_flex[0]),
+                                 math.radians(cfg.swivel_hint_flex[1]))
+            st.f_conf = SG.fade(float(hint.conf), cfg.swivel_hint_conf[0], cfg.swivel_hint_conf[1])
+            want = st.f_elbow * st.f_conf
+        else:
+            st.live = False
+            st.age = None if hint is None else float(hint.age)
+            want = 0.0
+        step = dt / cfg.swivel_hint_blend
+        st.alpha += min(max(want - st.alpha, -step), step)
+        if st.alpha <= 1e-9 and not fresh:
+            del self.hint[name]                              # faded out: the next input re-anchors from scratch
+            return None
+        return st
+
+    def hint_grad(self, name: str) -> np.ndarray:
+        """d(continuous swivel)/dq of the arm's joints at the prepared q (central differences of the parallel-
+        transported steps: defined for any S-W direction)."""
+        a = self.arms[name]
+        iv = self.m.arm_v[name]
+        (S, JS), (E, JE), (W, JW) = self._p(a.S), self._p(a.E), self._p(a.W)
+        h = 1e-5
+        dS, dE, dW = (h * J[:, iv].T for J in (JS, JE, JW))
+        pp = SG.steps(S, E, W, S + dS, E + dE, W + dW, a.sign)
+        pm = SG.steps(S, E, W, S - dS, E - dE, W - dW, a.sign)
+        return (pp - pm) / (2 * h)
+
     def terms(self, name: str, base, v_hand: np.ndarray, dt: float, diag: dict, N=None, tg=None,
-              t: float = 0.0) -> list:
+              t: float = 0.0, hint: Optional[SG.HintInput] = None) -> list:
         """[(w, v)]: the swivel, effort, centering and joint-limit attractors of the arm ``name`` (arm joints, rad/s).
-        ``tg``: the arm's target this tick (the limit-aware swivel's lookahead pose)."""
+        ``tg``: the arm's target this tick (the limit-aware swivel's lookahead pose). ``hint``: the operator's swivel
+        hint (``swivel_geom.HintInput``) or None."""
         cfg, m = self.cfg, self.m
         a = self.arms[name]
         iv = m.arm_v[name]
         out = []
         (S, JS), (E, JE), (W, JW) = self._p(a.S), self._p(a.E), self._p(a.W)
         psi = swivel_angle(S, E, W, a.sign)
-        if cfg.w_swivel > 0:
+        hs = self._hint_update(name, hint, dt) if (hint is not None or name in self.hint) else None
+        alpha = hs.alpha if hs is not None else 0.0
+        if cfg.w_swivel > 0 or alpha > 0:
             x, y, yaw = base
             cy, sy = math.cos(yaw), math.sin(yaw)
 
@@ -307,8 +402,27 @@ class Humanlike:
             pp = swivel_angles(S + dS, E + dE, W + dW, a.sign)
             pm = swivel_angles(S - dS, E - dE, W - dW, a.sign)
             grad = np.angle(np.exp(1j * (pp - pm))) / (2 * h)
-            out.append((cfg.w_swivel, along(N, grad, cfg.k_swivel * wrap(ps - psi))))
-            diag.setdefault("swivel", {})[name] = {"psi": psi, "psi_star": ps, "status": status, "room": room}
+            v_model = along(N, grad, cfg.k_swivel * wrap(ps - psi))
+            sd = {"psi": psi, "psi_star": ps, "status": status, "room": room, "psi_cont": self.psi_acc.get(name)}
+            fr = SG.fade(SG.flexion(S, E, W), math.radians(cfg.swivel_hint_flex[0]),
+                         math.radians(cfg.swivel_hint_flex[1])) if hs is not None else 0.0
+            ae = alpha * fr                                  # the hint's weight in force
+            if ae > 0:
+                # the operator's hint replaces the model's ψ* by its weight: two attractors, (1 - ae) w_swivel and
+                # ae w_swivel_hint (their weighted mean is the blend); the hint's along the continuous swivel
+                rate = min(max(cfg.k_swivel_hint * (hs.target - self.psi_acc[name]), -cfg.swivel_hint_rate),
+                           cfg.swivel_hint_rate)
+                if cfg.w_swivel > 0 and ae < 1:
+                    out.append(((1 - ae) * cfg.w_swivel, v_model))
+                out.append((ae * cfg.w_swivel_hint, along(N, self.hint_grad(name), rate)))
+            elif cfg.w_swivel > 0:
+                out.append((cfg.w_swivel, v_model))
+            if hs is not None:
+                sd["hint"] = {"seq": hs.seq, "live": hs.live, "anchor": hs.psi0, "anchor_dpsi": hs.dpsi0,
+                              "dpsi": hs.dpsi, "raw": hs.raw, "target": hs.target, "age": hs.age,
+                              "f_elbow": hs.f_elbow, "f_conf": hs.f_conf, "blend": alpha, "f_robot": fr,
+                              "weight": ae, "anchors": hs.anchors}
+            diag.setdefault("swivel", {})[name] = sd
         if cfg.w_effort > 0:
             tg = self._g[iv] / a.tau_max
             eff = float(tg @ tg)

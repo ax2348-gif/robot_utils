@@ -57,6 +57,7 @@ from .arm_channel import ARM_STATES, ArmChannel, ChannelError, joint_socket_path
 from .controller import LIMITED, EEState, QPController, Snapshot
 from .model import WbcModel, ee_specs, fetch_urdf
 from .receiver import Inbox, Receiver
+from .swivel_geom import HintInput
 from .spec import (MODES, Config, Hints, check_lead_torque, default_arm_gains, hints_public, make_config, merge,
                    parse_base, parse_hints)
 from .targets import R_to_quat, TargetBuffer, quat_to_R
@@ -101,6 +102,8 @@ def stream_fields(ees, dofs=None) -> tuple[list, list, dict]:
         f += [(f"{e}_err_meas_pos", "m"), (f"{e}_err_meas_rot", "rad"), (f"{e}_lead_pos", "m"),
               (f"{e}_lead_rot", "rad")]
         f += [(f"{e}_lead_tau{i}", "Nm") for i in range(1, dofs.get(e, 6) + 1)]
+    for e in ees:
+        f += [(f"{e}_swivel", "rad"), (f"{e}_swivel_w", "")]
     doc = {
         "t_tick": "control tick time, Pi monotonic s (the clock of target t)",
         "seq": "seq of the latest accepted datagram in force (0 = none)",
@@ -144,11 +147,35 @@ def stream_fields(ees, dofs=None) -> tuple[list, list, dict]:
         "<ee>_lead_pos": "the servo's deflection: |COMMANDED - MEASURED| EE position (m, world axes): effort / "
                          "contact force (in free motion also the arm's lag); _lead_rot the rotation angle (rad). NaN "
                          "without a measured pose",
+        "<ee>_swivel": "a redundant arm's elbow swivel about its shoulder-wrist line at the COMMANDED joints, "
+                       "incremental (parallel-transported steps: no fixed zero, an arbitrary origin; the operator's "
+                       "swivel hint anchors to it); NaN for a 6-joint arm",
+        "<ee>_swivel_w": "the operator's swivel hint's weight in force (0..1: the ramped elbow x conf fades times the "
+                         "robot elbow's flexion fade; 0 = none, the swivel model alone); NaN for a 6-joint arm",
         "<ee>_lead_tau*": "per arm joint kp (q_cmd - q_meas): the servo's push from the lead (Nm; the lead bound "
                           "keeps it within lead_torque in contact, the measured arm extrapolated over its delay). NaN "
                           "without a measured pose",
     }
     return [n for n, _ in f], [u for _, u in f], doc
+
+
+def parse_swivel_hint(h) -> tuple:
+    """A target datagram's per-EE ``swivel`` (docs/wbc.md "The operator's elbow"): ``{"seq": int (the operator's
+    engagement id), "dpsi": rad (their swivel change since it), "elbow": rad (their upper-arm-forearm angle, pi =
+    straight), "conf": 0..1}`` -> (seq, dpsi, elbow, conf); ValueError otherwise (the datagram is dropped as invalid)."""
+    if not isinstance(h, dict) or set(h) - {"seq", "dpsi", "elbow", "conf"}:
+        raise ValueError("swivel must be {seq, dpsi, elbow, conf}")
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)   # noqa: E731
+    seq = h.get("seq")
+    if not isinstance(seq, int) or isinstance(seq, bool):
+        raise ValueError("swivel seq must be an integer")
+    if not all(num(h.get(k)) for k in ("dpsi", "elbow", "conf")):
+        raise ValueError("swivel dpsi, elbow and conf must be finite numbers")
+    if not 0.0 <= h["elbow"] <= math.pi + 1e-6:
+        raise ValueError("swivel elbow must be within 0..pi rad")
+    if not 0.0 <= h["conf"] <= 1.0:
+        raise ValueError("swivel conf must be within 0..1")
+    return seq, float(h["dpsi"]), min(float(h["elbow"]), math.pi), float(h["conf"])
 
 
 def posture_of(p, spec, n: int) -> np.ndarray:
@@ -234,6 +261,7 @@ class WbcNode:
         check_lead_torque(self.cfg.lead_torque, kp0, ml0)
         self.lead_binds = 0                 # ticks the lead bound bound (any joint; since start)
         self._posture_status: dict = {}       # EE -> the elbow's last limit-aware status (events on change)
+        self.swivel_hints: dict = {}          # EE -> (seq, dpsi, elbow, conf, t received): the operator's swivel hint
         self.clock = clock
         self.name = name
         self.swerve_target, self.estimator_target = swerve, estimator
@@ -522,6 +550,7 @@ class WbcNode:
         self.session_token = token
         self.receiver.open_session(sid)
         self.inbox.drain()                           # the previous session's datagrams never apply
+        self.swivel_hints.clear()
         self._disarm_locked("new session", note=True)
         floor = self.arm_floor                       # kept for the node's life: arming needs a greater arm_seq
         self.events.add(f"session {sid} opened (arm_seq floor {floor})")
@@ -691,6 +720,7 @@ class WbcNode:
             t = now if t is None else float(t)
             if not (math.isfinite(t) and abs(t - now) <= cfg.target_t_window):
                 return "bad_t"
+            hints = {k: parse_swivel_hint(e["swivel"]) for k, e in ees.items() if e.get("swivel") is not None}
             for k, e in ees.items():
                 p = np.asarray(e["pos"], float).reshape(3)
                 R = quat_to_R(e["quat"])
@@ -701,6 +731,8 @@ class WbcNode:
                 if g is not None and not (0.0 <= float(g) <= 1.0):
                     raise ValueError("gripper must be within 0..1")
                 self.buffers[k].set_reactive(t, p, R, v, None if g is None else float(g), self.est.reset_id)
+            for k, h in hints.items():                    # absent: the last one ages (stale after the timeout)
+                self.swivel_hints[k] = (*h, now)
             return None
         if kind == "chunk":
             for k, e in ees.items():
@@ -867,7 +899,8 @@ class WbcNode:
             snap = Snapshot(now, base, self.base_twist.copy(),
                             {e: EEState(self.q_cmd[e].copy(), self.v_cmd[e].copy(), targets[e],
                                         hints.ee(e, self.cfg), self._posture(hints, e),
-                                        *meas.get(e, (None, None, 0.0))) for e in self.ees},
+                                        *meas.get(e, (None, None, 0.0)), swivel_hint=self._swivel_hint(e, now))
+                             for e in self.ees},
                             hints, hold=why_hold is not None, base_available=self.base is not None,
                             velocity_age=now - self.velocity_t, hint_age=now - self.hint_t, dt=dt_int)
             out = self.ctl.step(snap)
@@ -915,6 +948,12 @@ class WbcNode:
                     gr is not None and gr.gripper is not None) else math.nan
             self._send(now, gaps, keepalive=paused_by)
             self._publish(now, out, hold=why_hold is not None, targets=targets, base=base, est_age=est_age)
+
+    def _swivel_hint(self, e: str, now: float) -> Optional[HintInput]:
+        """The operator's swivel hint for the controller (the latest, with its age) or None (none since the session
+        opened; the controller fades a stale one out)."""
+        h = self.swivel_hints.get(e)
+        return None if h is None else HintInput(*h[:4], max(0.0, now - h[4]))
 
     def _measured(self, now: float, paused: bool) -> dict:
         """ee -> (q_meas, qd_meas, age) for the lead bound: each arm's latest state (age since it arrived, on this
@@ -1092,6 +1131,11 @@ class WbcNode:
                 float(tk["late"])]
         for e in self.ees:
             row += self._meas_columns(e, base, self.arm_states.get(e), targets.get(e) if targets else None)
+        d = out.diag if out else {}
+        for e in self.ees:
+            hs = ((d.get("swivel") or {}).get(e) or {}).get("hint") or {}
+            sc = (d.get("swivel_cont") or {}).get(e)
+            row += [nan if sc is None else sc, nan if sc is None else hs.get("weight", 0.0)]
         self._last["out"] = out
         self.hub.publish_rows(np.array([row], dtype=np.float64), "tick")
 
@@ -1424,8 +1468,14 @@ class WbcNode:
         if not sw:
             return None
         r = lambda v: None if v is None else round(float(v), 4)    # noqa: E731
+        h = sw.get("hint")
         return {"psi": r(sw.get("psi")), "psi_target": r(sw.get("psi_star")), "status": sw.get("status"),
-                "room": None if sw.get("room") is None else [r(v) for v in sw["room"]]}
+                "room": None if sw.get("room") is None else [r(v) for v in sw["room"]],
+                "swivel": r(sw.get("psi_cont")),
+                "hint": None if not h else {"seq": h["seq"], "live": h["live"], "anchors": h["anchors"],
+                                            **{k: r(h.get(k)) for k in ("weight", "anchor", "anchor_dpsi", "dpsi",
+                                                                        "raw", "target", "age", "f_elbow", "f_conf",
+                                                                        "blend", "f_robot")}}}
 
     # -- runtime config ------------------------------------------------------------------------------
 
