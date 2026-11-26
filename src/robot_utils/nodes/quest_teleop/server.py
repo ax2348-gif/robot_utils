@@ -133,6 +133,15 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
         except ValueError as e:
             raise HTTPException(400, str(e))
 
+    @app.post("/mirror/{mode}", tags=["control"],
+              summary="Two hands: the hand-to-arm pairing (`off` | `auto` | `straight` | `mirror`), decided when the "
+                      "first hand engages and locked until both release; 409 while a hand is engaged")
+    async def set_mirror(mode: str):
+        try:
+            return await asyncio.to_thread(node.set_mirror, mode)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
     @app.post("/sim/auto_pause/{state}", tags=["control"],
               summary="Sim only: pause sim time while neither clutched nor driving (`on` | `off`)")
     async def sim_auto_pause(state: str):
@@ -150,6 +159,23 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
         if state not in ("on", "off"):
             raise HTTPException(422, "on or off")
         return await asyncio.to_thread(node.aids.set_ghost, state == "on")
+
+    @app.post("/hint_source/{source}", tags=["control"],
+              summary="What moves the base hint while engaged (`head` | `chest` | `hips`; body tracking, smoothed, "
+                      "falling back to the headset); applies from the next grip")
+    async def set_hint_source(source: str):
+        try:
+            return node.set_hint_source(source)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/elbow_hint/{state}", tags=["control"],
+              summary="Send each engaged arm's elbow-swivel input to the WBC (`on` | `off`; body tracking): on "
+                      "applies from each hand's next grip, off at once")
+    async def set_elbow_hint(state: str):
+        if state not in ("on", "off"):
+            raise HTTPException(400, "state must be 'on' or 'off'")
+        return node.set_elbow_hint(state == "on")
 
     @app.post("/headless/{state}", tags=["control"], summary="Headless left stick (`on` | `off`, third person, "
                                                               "registered): the stick moves along the operator's facing")

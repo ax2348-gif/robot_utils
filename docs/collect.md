@@ -187,7 +187,10 @@ What a replay of the sim needs beyond the robot's own streams (docs/scene3d.md):
   the head (OpenXR VIEW located in LOCAL) and both controllers (grip spaces in LOCAL), and, from a headset with the
   logging AR view (quest_env `ROBOT_AR.md`, "Logged placement"), the `robot_ar` block: where the sim world was drawn
   (`sim_in_local`, `scale`, the floor source, each re-anchoring) and both eyes (pose relative to the head, field of
-  view). Nothing in robot_utils filters it: the node passes the frame through as the headset sent it.
+  view). With `--body` on the headset, each record also carries the `body` block: Meta body tracking, every tracked
+  joint's LOCAL pose and flags (quest_env BODY_TRACKING.md; docs/quest_teleop_node.md, "Body tracking"). Nothing in
+  robot_utils filters it: the node passes the frame through as the headset sent it. The replay does not draw the
+  body; it counts the frames that have it (`body_frames` in its summary).
 
 ## Sim teleop records itself
 

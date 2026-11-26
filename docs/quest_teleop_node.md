@@ -175,6 +175,17 @@ goes to every arm; the page labels each hand's arm (and which drives the base); 
 run: `python tools/quest_teleop/fake_headset.py --port 9396 --scenario two_hands` and the sim stack's
 `--quest 127.0.0.1:9396`. tools/quest_teleop/body_frozen.py (`MultiCore`).
 
+### Mirror pairing (`--mirror off|auto|straight|mirror`)
+
+Which arm each hand drives, decided when the first hand engages from all released and locked until both release:
+`off` (default) and `straight` = the mapping above; `mirror` = swapped (the operator's left hand drives the robot's
+right arm); `auto` = mirrored when the operator's and the robot's headings are more than 90° apart (the robot faces
+the operator). Only the pairing changes: the EE motions, the clutch and the riding are as above, and the trigger
+follows the paired arm. The page's "pairing" row switches it while no hand is engaged (`POST /mirror/{mode}`, 409
+while one is); `/state` `config.mirror` and `teleop.pairing` (`mode`, `pairing`, `hands`, `locked`, per arm
+`mirror`, the last `decision`); a `pairing` event per decision. Dry run: `--scenario mirror`.
+body_frozen.py "Mirror pairing".
+
 ## The AR view (`--ar`)
 
 Quest up passes `--ar=<URL>` so the headset's robot AR view opens the frontend that serves this node's robot.
@@ -185,16 +196,138 @@ from the registry: `:80` on the robot (its nginx frontend), `:8080` in the sim s
 stack with `--host 0.0.0.0`, or the headset cannot reach it). `host[:port]` or a full URL is used as given; `off`
 passes none. With no route to the headset the AR view is left off (said in the output).
 
+## Body tracking (`--body`)
+
+The headset can forward Meta body tracking: shoulders, elbows, spine and head (and legs, with the full-body joint
+set). It sends every tracked joint's LOCAL pose and flags, the joint set, confidence and fidelity, as a `body`
+block in each frame. The block is quest_env BODY_TRACKING.md, schema `teleop.quest_body.v1`.
+
+`--body core|all` (default `off`) makes quest up run the headset's telemetry with `--body=core|all`. It needs
+quest_env with body tracking and runtime 1.7.0 with the permission granted (docs/quest_setup.md).
+
+The reader parses and validates the block (`tools/quest_teleop/body.py`). Only the base hint's source (`chest`,
+`hips`) and the elbow-swivel hint (`--elbow-hint`) use it, both off by default: otherwise the commands are identical
+with or without it (`test_quest_body.py`, `test_quest_swivel.py`). A malformed block is counted and dropped; its
+frame is used as before.
+
+- `/state` `headset.body`:
+  - `present`: a valid block in the last second;
+  - `age`, `frames`;
+  - `available`, or `reason` when the headset has no tracker;
+  - `active`, `joint_set`, `sent`, `valid`, `tracked`, `confidence`, `fidelity`, `fidelity_requested`,
+    `skeleton_changed_count`;
+  - `bad` and `last_error`: malformed blocks.
+- The page's headset link shows a "body" line.
+- The operator stream records the block with the rest of the frame, so recordings and replays have it.
+- `config.body` is the setting.
+
+Use `body.parse_body(frame)` to read it. `Body.joint("left_elbow")` returns `(p, q_xyzw, flags)` in LOCAL. The
+elbow is OpenXR's "arm lower" joint (ids 11 and 16).
+
+### The base hint's source (`--hint-source head|chest|hips`)
+
+While engaged, the base hint follows the headset by default (`head`). With body tracking it can follow the chest or
+the pelvis (`hips`) instead, smoothed, and falling back to the headset when the body is not usable. The rules are
+in tools/quest_teleop/README.md, "The base hint's source". It applies to the robot and the sim alike, from the next
+grip.
+
+- **Settings.** `--hint-tau`, `--hint-deadband M RAD` and `--hint-min-confidence`.
+- **Page.** "base follows Head / Chest / Hips", with the source in force and the body's confidence.
+- **API.** `POST /hint_source/{head|chest|hips}`.
+- **`/state`.** `config.hint_source`, and `teleop.hint`:
+  - `selected`;
+  - `engaged_source` (this engagement's);
+  - `in_force` (`head` while falling back, null when lost);
+  - `confidence`;
+  - `why_not` (why the selected body source is unusable);
+  - `switches`.
+- **Operator stream.** While teleop runs, a `hint` record per valid headset frame holds all three candidates (head,
+  chest, hips), raw and smoothed, whichever source is selected.
+- **Analysis.** `tools/quest_teleop/hint_analysis.py <recording>` reports jitter at rest, filter lag and head-vs-body
+  yaw divergence.
+
+### The elbow-swivel hint (`--elbow-hint`)
+
+Teleop's half of a relative elbow-swivel hint: **input and UI only**. Per engaged hand, the target datagram's
+paired EE carries a `swivel` object; the WBC fades, smooths and anchors it to the robot's arm (none of that here).
+tools/quest_teleop/swivel.py has the rules.
+
+```json
+"ees": {"arm_right": {"frame": "world", "pos": [...], "quat": [...], "swivel": {"seq": 812345671, "dpsi": 0.31, "elbow": 2.05, "conf": 0.9}}}
+```
+
+| Field | Meaning |
+|---|---|
+| `seq` | new on every engagement of the hand paired to this EE: strictly increasing per client, seeded from the clock in ms (not the headset's per-hand `engagement_id`, which restarts with each XR session and repeats across hands) |
+| `dpsi` | rad: the operator's swivel change since that engagement, **positive = the elbow moving out** (away from the body) for either arm: the right-handed angle about the shoulder → wrist axis × +1 (left arm) / −1 (right arm), the WBC's convention (`wbc/swivel_geom.py`). So out maps to out in either pairing: mirrored, the operator's left elbow out drives the robot's right elbow out (its mirror image), no extra sign |
+| `elbow` | rad: the operator's upper-arm–forearm angle, π = straight |
+| `conf` | 0..1: the body's confidence × 0.5 per joint (of the three) whose position is valid but not tracked |
+
+- **The joints.** The shoulder is `<side>_arm_upper` (the shoulder centre; `shoulder` and `scapula` are on the
+  trunk), the elbow `<side>_arm_lower`, the wrist the body's own `<side>_hand_wrist` (not the controller shifted to
+  the wrist: one solver and one sample time, so a body lag cannot read as a swivel).
+- **The swivel change.** The elbow's rotation about the shoulder → wrist axis (right-handed), summed frame by frame
+  by parallel transport since the engagement. There is no fixed reference direction, so an arm hanging or raised
+  vertically swivels like any other. While the arm is nearly straight (the elbow within 2 cm of the axis) or the
+  joints are not valid, `dpsi` holds and the next defined frame continues from the last one.
+- **Omitted** when the frame has no body block, an inactive one, or the arm's three joints are not position-valid;
+  and on released arms.
+- **Toggle.** `--elbow-hint` (default off), the page's "elbow hint On / Off", `POST /elbow_hint/{on|off}`. On
+  applies from each hand's next grip (the WBC anchors at a new `seq`), off at once. Off, the datagrams are exactly
+  those without it. It needs `--body` (warned otherwise).
+- **`/state`.** `config.elbow_hint`, and `teleop.swivel` per EE (the pairing in force, while teleop runs): `hand`,
+  `enabled`, `engaged`, `pending` (on, but this engagement started before), `sending`, `seq`,
+  `valid` / `reason` (the input), `dpsi`, `elbow`, `conf`, `tracked` (of the three joints), `straight`, and the
+  WBC's `robot_swivel` / `robot_swivel_w` when its stream has `<ee>_swivel` / `<ee>_swivel_w` (else null).
+- **Page.** A line per arm under the toggle: the input (elbow angle and confidence, or why it is not valid), Δψ while
+  engaged, sent / not sent, and the robot's swivel and the hint in force when the WBC publishes them.
+- **Dry run.** `python tools/quest_teleop/fake_headset.py --port 9396 --body core --scenario elbow`: the right
+  elbow swivels +0.6 rad, back to +0.2, a new grip, then -0.4 rad (`HeadsetState.elbow_swivel`).
+
+### On-device check (not yet done)
+
+The headset is worn on the neck, so Meta's body model sees a "head" about 25 cm low. Before the elbows are used,
+check their quality:
+
+1. Install runtime 1.7.0 and grant the permission. Start telemetry with `--body=all` (or `quest_up --body all`).
+2. Record with `nc <quest>:9391 > body.jsonl` (or `collect`) while you do these motions, about 10 s each:
+   1. arms relaxed at the sides;
+   2. reaching forward at chest height;
+   3. elbows out (chicken wings);
+   4. elbows tucked in with the forearms forward;
+   5. reaching overhead;
+   6. **the pull-up pose**: hands above the head, elbows bent and pulled down to the sides;
+   7. crossing in front of the body;
+   8. walking with the controllers held.
+3. For each motion, compute from the records:
+   - `active` and `confidence`;
+   - the fidelity;
+   - the flags of joints 8–17 (shoulders, upper arms, elbows, wrist twists);
+   - the elbow's distance to the controller (it should be about the forearm length, steady);
+   - its position relative to the shoulder (the elbow should go where it visibly is).
+
+   Run the same check once with the headset on the head as a reference.
+4. Run `tools/quest_teleop/hint_analysis.py` on a recording of standing, reaching with a torso twist and walking.
+   It compares how the head, chest and hips sources jitter and diverge before you choose one.
+5. Look for the failure modes:
+   - the elbows frozen or mirrored;
+   - the flags dropping to 3 (inferred, not tracked);
+   - confidence collapsing in the pull-up or overhead poses;
+   - fidelity falling to low.
+
 ## API
 
 | | |
 |---|---|
-| `GET /state` | `state` (client state), `error`, `teleop` (with `armed`, `arm_seq`, `disarm_reason`, `disabled_by_x`, `input`: fresh, why, latency, rate), `headset` (with `battery`), `battery_pct`, `wbc` (echo of its `/state`, 1 Hz, with `armed`, `disarm_reason`, and stream age), `lease` (the WBC's), `estop` (the WBC's), `ctl` (the headset command: busy, rc, output lines), `config`, `latest` (row), `events` |
+| `GET /state` | `state` (client state), `error`, `teleop` (with `armed`, `arm_seq`, `disarm_reason`, `disabled_by_x`, `input`: fresh, why, latency, rate), `headset` (with `battery`, `body`), `battery_pct`, `wbc` (echo of its `/state`, 1 Hz, with `armed`, `disarm_reason`, and stream age), `lease` (the WBC's), `estop` (the WBC's), `ctl` (the headset command: busy, rc, output lines), `config`, `latest` (row), `events` |
 | `GET /events` | SSE of `/state` |
 | `GET /fields`, `GET /stream` | rows every 50 ms: client state, sending, headset link (connected, rate, age, focus, XR state), per hand valid / engaged / gripper, engagements, targets sent, the WBC's state / base mode / limited / limited_by / row age, base pose, EE commanded / target / sent, base hint, head, stick offset; appended: `armed`, `wbc_armed`, `quest_latency`, `quest_rate_short`, `battery_pct` |
 | `POST /start`, `POST /stop` | teleop (409 with the WBC's reason); Start is not live (Y arms) |
 | `POST /estop` | the arm, the swerve and the WBC in parallel; stops teleop |
 | `POST /quest/up`, `POST /quest/down` | quest_ctl on the headset (409 while one runs) |
+| `POST /mirror/{off\|auto\|straight\|mirror}` | two hands: the pairing mode (409 while a hand is engaged) |
+| `POST /hint_source/{head\|chest\|hips}` | the base hint's source, from the next grip |
+| `POST /elbow_hint/{on\|off}` | the elbow-swivel hint: on from each hand's next grip, off at once |
 | `POST /task {"text"}` | the task of the next episodes (in `/state.task` and each `episode_start`) |
 | `GET /oplog/stream` | the operator stream (above) |
 | `GET /eventlog?since_seq=N&limit=M` | JSON lines (`application/x-ndjson`) after N from the log files, at most M (default 1000): repeat from the last seq until fewer come back |
@@ -237,7 +370,10 @@ press rules, refusals, stop-then-start, every abort reason, the sim reset sequen
 enable, still disarmed; Y refused meanwhile; timeout; X cancels), no arming but a Y press.
 `tests/test_quest_teleop_node_estop.py`: the parallel e-stop (a slow arm does not delay the swerve or the WBC; a dead
 one does not stop the others), Start not live, X disabling without the watchdog stopping teleop, Y arming through
-the node, armed / latency / battery in `/state` and the stream. The page is in
+the node, armed / latency / battery in `/state` and the stream. `tests/test_quest_swivel.py`: the elbow-swivel hint
+over the fake headset's scripted elbow (sign and magnitude, straight and mirrored, the vertical arm, a new seq per
+engagement, omitted without a valid body, held while straight, toggle off = the old datagrams, the node's toggle
+and state, end to end). The page is in
 `tests/test_pages_contract.py` and the layout contract of `tests/test_visual_safety.py`.
 
 ## Code

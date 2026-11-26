@@ -184,6 +184,57 @@ behind, the base about 18 mm (the same QP test). `Config(feedforward=False)` tur
   drive with the sticks, walk and let the robot mirror, or both. Whatever the sticks achieved is in the base pose the
   next engagement captures, so nothing carries over.
 
+### The base hint's source (`Config.hint_source`; `hint_source.py`)
+
+"The head's motion" above is the default source, `head`: the headset, raw, as before. With body tracking
+(quest_env `--body`) the hint can follow the operator's body instead:
+
+- `chest`: the upper body; Meta's chest joint.
+- `hips`: the pelvis, i.e. where the operator walks.
+
+The source is read at each engagement, like the person mode, so a toggle mid-engagement changes nothing until the
+next grip.
+
+A body source has the same structure as the head. It uses its horizontal displacement, read in the engagement's
+operator frame, and its yaw change since the engagement. It drives link 1 (the base reference) and link 2's frame
+(the hand is read relative to it): a head turn alone with the hips selected turns neither the base nor the EE
+target.
+
+**Yaw.** A joint's yaw is the heading of one of its own axes: the most horizontal one, picked when the joint is first
+seen. Only its changes count, so no Meta axis convention is assumed. Height is never used, so the headset can sit
+on the neck or the head.
+
+**Smoothing.** Positions and yaw go through a low-pass (`hint_tau`, 0.15 s), then a deadband: the output trails by
+`hint_deadband_m` (2 cm) and `hint_deadband_rad` (0.03 rad), with no step.
+
+**Fallback.** The head takes over, smoothed the same way, when the body source is not usable:
+- no body block;
+- body not active;
+- confidence below `hint_min_confidence` (0.5);
+- the joint not valid, or not tracked (`hint_require_tracked`).
+
+The body takes back over once it has been usable for `hint_return_s` (0.3 s). Every switch, loss and return starts
+a new segment where the last one ended, so neither the hint nor the target jumps.
+
+**Logging.** All three candidates are computed on every frame, raw and smoothed, whichever source is selected. The
+node logs them as `hint` records in the operator stream.
+
+**Analysis.** `hint_analysis.py <recording>` reports, per candidate:
+- the jitter at rest (yaw-rate std, position mm), raw and smoothed;
+- the filter lag;
+- the yaw divergence between head and body.
+
+It can also recompute the candidates from the headset frames with other filter settings (`--recompute`).
+
+### The elbow-swivel hint (`Config.elbow_hint`, `--elbow-hint`; `swivel.py`)
+
+Off by default. On, each engaged hand's paired EE carries `swivel: {seq, dpsi, elbow, conf}`: the operator's elbow
+rotation about the shoulder → wrist axis since the engagement (body tracking: `arm_upper`, `arm_lower`,
+`hand_wrist`; parallel transport, no fixed reference), positive = the elbow moving out for either arm (the WBC's
+convention), so no sign for mirror pairing. Input only: the WBC fades,
+smooths and anchors it. Omitted without a valid body. The rules are in `swivel.py`; the node's side in
+docs/quest_teleop_node.md, "The elbow-swivel hint".
+
 ## The remote-consumer rules (DEMO.md)
 
 Per frame (`quest_stream.QuestGate`): schema and `control_intent` present; a new TCP connection, provider or intent
@@ -231,7 +282,7 @@ quest` in `~/.ssh/config`, the quest-dev-runtime SSH server): `sh "$QUEST_ENV_RO
 `~/.config/quest-env/root` as `profile.sh` does (`q` itself exists only in interactive shells). It automates only the
 headset side.
 
-- `quest_up [--scheme body-frozen|standard] [--demo] [--ar [URL|:PORT]] [--restart] [--wait 30]`: SSH reachability (a clear message if
+- `quest_up [--scheme body-frozen|standard] [--demo] [--ar [URL|:PORT]] [--body off|core|all] [--restart] [--wait 30]`: SSH reachability (a clear message if
   the headset is asleep or offline); `git fetch` and compare with the upstream, `quest pull` only when behind and
   never over a dirty tree (reported, not forced); `quest run --no-viewer --scheme=…` (`-s` with `--demo`), skipped
   when the stream already answers in the wanted mode and nothing was pulled; waits for port 9391; prints session,
@@ -240,7 +291,9 @@ headset side.
   `--ar` adds the headset's robot AR view (quest_env ROBOT_AR.md). Bare `--ar` is this machine's sim stack (started
   with `--host 0.0.0.0`, port 8080; `--ar :PORT` for another) at this machine's address on the route to the headset
   (its Tailscale address when the headset is reached over Tailscale); `--ar URL` or `--ar host[:port]` otherwise. A changed or dropped
-  URL restarts telemetry (it is read once at native start).
+  URL restarts telemetry (it is read once at native start). `--body core|all` adds Meta body tracking to every frame
+  (`quest run --body=…`, quest_env BODY_TRACKING.md; runtime 1.7.0). It is never passed when off, because an older
+  quest_env rejects the option. Changing it restarts telemetry.
 - `quest_down`: `quest stop`. `quest_status`: `quest status`, the mode file, the XR session state (the telemetry
   process's last `OpenXR session state` line in logcat), stream liveness, battery.
 - Live check (2026-11-21, headset awake but not worn): SSH, the root, fetch/behind/dirty, `quest run`, `quest stop`
@@ -259,7 +312,19 @@ Nothing destructive is ever sent (read-only queries, `fetch`, `pull --ff-only` t
 `control_intent` from `NativeIntent`, a Python port of the native `teleop::Intent`: hysteresis, release rules,
 body-frozen deltas, the stick mapping). Scenarios are keyframes in operator terms (`demo`: engage, reach, walk,
 turn the head, stick, release, focus loss, session change; `idle`). `play(..., pause=, on_tick=)` simulates
-network outages and dropped connections in tests.
+network outages and dropped connections in tests. `--body core|all` (`Headset(body=...)`) adds a plausible body
+block: the headset on the neck, shoulders from the torso, elbows by two-link IK to the controllers.
+
+## Body tracking (`body.py`)
+
+`body.py` holds the joint names (`XrFullBodyJointMETA`) and `parse_body(frame)`, which validates the
+`teleop.quest_body.v1` block (quest_env BODY_TRACKING.md). It returns None without a block or with a newer schema
+version, and raises `BodyError` on a malformed one.
+
+It also has `encode` (builds a block, as the headset writes it) and `plausible_skeleton` (the fake headset's).
+
+`QuestReader` puts the parsed block on `Frame.body`. It counts malformed blocks in `counts["body_bad"]` and still
+delivers their frames. Nothing in the teleop client reads it.
 
 ## Tests
 
