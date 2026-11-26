@@ -337,6 +337,51 @@ check their quality:
    - confidence collapsing in the pull-up or overhead poses;
    - fidelity falling to low.
 
+## Haptics (controller vibration)
+
+`haptics.py`. The node turns its events and what the WBC and the arms report into **cues**, and serves the headset
+the state to play, schema `teleop.quest_haptics.v1` (quest_env HAPTICS.md): per hand a list of **pulses**
+(`id`, `group`, `amplitude` 0..1, `duration_s`, `frequency_hz` (0: the runtime's), `delay_s`, `age_s`) and a
+continuous **level** (0..1, valid `ttl_s` = 0.5 s after the line arrives). Pulse ids increase for the node's life
+(`epoch` names it): the headset plays each once. Pulses of the last 1 s are repeated in every line, so a reconnect
+loses none; the headset skips one older than 0.5 s.
+
+**Channel.** The headset holds one `GET /haptics?stream=1` open (chunked NDJSON through the frontend, like the AR
+state stream; quest_env derives the URL from `--ar`: `<ar>/nodes/quest_teleop/haptics?stream=1`). The node writes a
+line the moment a cue is made or a level changes, else a keepalive every 0.2 s while anything is on (the level's
+TTL) and every 1 s idle (the headset reconnects after 2 s without a byte). So event -> buzz is the one-way network
+time plus at most one XR frame (14 ms at 72 Hz): under the 50 ms target on a LAN or a direct Tailscale path (not
+yet measured on the headset: `ack_ms` shows it, one frame period more than event -> buzz); a plain poll
+would add half its period plus a TCP connect per request (the headset's HTTP client is one request per connection),
+i.e. 50 Hz of connects for the same latency. `GET /haptics` (no `stream`) is one snapshot (debugging). The headset
+acknowledges in its frames (`haptics`: `schema`, `epoch`, `last_id`, `connected`): `GET /haptics/info` `ack_ms` is
+the round trip cue -> frame acknowledging it. Without `--ar` (or an older quest_env) there is no stream: `readers` 0.
+
+**Cues** (`CUES`; the event kinds map through `EVENT_CUES`, a table: a new kind is one line):
+
+| cue | from | pattern | default |
+|---|---|---|---|
+| armed | `armed` | one short (60 ms), both hands | on, 0.6 |
+| disarmed | `disarmed`, `escalated` (a hold escalated to a disarm) | two short (60 ms, 80 ms apart) | on, 0.6 |
+| held | `hold` (the WBC's; not its echo of a disarm), `held`, `resume_refused` | two short | on, 0.6 |
+| resumed | `resumed` | one short | on, 0.6 |
+| disabled | `disabled`, `estop` | one long (400 ms) | on, 0.8 |
+| contact | an arm's gripper closing on something: its force limit binding (`g_limiting`) or the jaws stalled short of the goal for 50 ms | one tap (40 ms) on the hand whose trigger drives that gripper | on, 0.5 |
+| limit | the WBC's per-arm `<ee>_limited_by` (reach, manipulability, joint_limit; `limit_kinds`) while armed and that hand engaged; an older WBC: its global `limited_by` on every engaged hand | continuous, held 150 ms past the last limited row | off, 0.15 |
+| grip | in contact | continuous, amplitude x max(0.3, `g_force / g_force_max`) | off, 0.3 |
+
+Hands follow the pairing in force (mirror: the left hand drives the right arm, and feels its limit and its
+gripper). A pulse cue does not repeat one of the same or higher priority (disabled > disarmed / held > armed /
+resumed) on that hand within 200 ms: X (disarm + disable) is one long. `held`, `resumed`, `resume_refused` and
+`escalated` are feat/teleop-resume's kinds; this node maps them already. The contact and grip cues read each arm
+node's stream (30 Hz, only while one of them is on).
+
+**Configuration.** The page's Haptics card: the master switch, each cue on / off and its amplitude, a Test button
+per cue (plays it even when off; a level cue as a 1 s pulse). `POST /haptics/config {"enabled", "cues": {name:
+{"enabled", "amplitude"}}, "limit_kinds"}` (422 on an unknown cue or kind); `POST /haptics/test {"cue", "hand":
+"left|right|both"}`. Not persisted: a restart is back to the defaults. `/state` `haptics` = `GET /haptics/info`
+(config, levels and their cue, the headset's block, `readers`, `ack_ms`, the arm streams, contact per arm, counts).
+
 ## API
 
 | | |
@@ -355,6 +400,8 @@ check their quality:
 | `GET /oplog/stream` | the operator stream (above) |
 | `GET /eventlog?since_seq=N&limit=M` | JSON lines (`application/x-ndjson`) after N from the log files, at most M (default 1000): repeat from the last seq until fewer come back |
 | `GET /eventlog/files` | `[{name, bytes, first_seq, last_seq}]` |
+| `GET /haptics[?stream=1]` | the haptics state (`teleop.quest_haptics.v1`); `stream=1`: NDJSON lines, the headset's (above: "Haptics") |
+| `GET /haptics/info`, `POST /haptics/config`, `POST /haptics/test` | the cues' config, levels, ack and counters; change them; play one |
 
 `/state` also has `episode` (the open one: `{id, task, t_start, start_seq}`, else null; the contract), `episodes`
 (state idle / resetting / recording, pending id, task, last outcome, counts, the last refusal), `task`,
@@ -391,7 +438,12 @@ counted on the next record, publishing never blocks, the stream over HTTP, and e
 every frame and every datagram the WBC received, in order with the events. `tests/test_teleop_episodes.py`: A / B
 press rules, refusals, stop-then-start, every abort reason, the sim reset sequence (disable -> reset -> est_reset ->
 enable, still disarmed; Y refused meanwhile; timeout; X cancels), no arming but a Y press.
-`tests/test_quest_teleop_node_estop.py`: the parallel e-stop (a slow arm does not delay the swerve or the WBC; a dead
+`tests/test_quest_haptics.py`: the cue table and its defaults, pulse ids and groups, each event kind's cue, the
+dedupe (X = one long), the toggles and amplitudes, the limit level on the hand driving the limited arm (straight and
+mirrored, engaged, armed, stale, the hold, the global fallback), contact and grip from the arm rows, lines published
+on change only, the stream (pushed at once, keepalives, readers), the ack's round trip, the fake headset's player
+(each pulse once, the pairs' timing, too-old pulses, a level's TTL), and end to end the node's stream played by the
+fake headset (`--haptics URL`) with the ack back in its frames. `tests/test_quest_teleop_node_estop.py`: the parallel e-stop (a slow arm does not delay the swerve or the WBC; a dead
 one does not stop the others), Start not live, X disabling without the watchdog stopping teleop, Y arming through
 the node, armed / latency / battery in `/state` and the stream. `tests/test_quest_swivel.py`: the elbow-swivel hint
 over the fake headset's scripted elbow (sign and magnitude, straight and mirrored, the vertical arm, a new seq per

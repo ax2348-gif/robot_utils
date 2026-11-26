@@ -64,7 +64,8 @@ priority for the unconstrained part. A 6-joint arm keeps the weighted posture te
   joint box allows (the joint box wins: always feasible).
 
 ``Output.limited_by``: which hard constraint bound the solution (reach, manipulability, joint_limit, lead,
-base_limit; none), for operator feedback.
+base_limit; none), for operator feedback; ``diag["limited_ees"]``: per arm, the highest-priority of its own rows that
+binds (reach, manipulability, joint_limit, lead; an arm absent = none), so feedback can go to the hand driving it.
 """
 from __future__ import annotations
 
@@ -85,6 +86,7 @@ from .targets import Target
 C8 = math.cos(math.pi / 8)
 OCT = np.array([[math.cos(k * math.pi / 4), math.sin(k * math.pi / 4)] for k in range(8)])   # 8 unit normals
 LIMITED = ["none", "reach", "manipulability", "fence", "joint_limit", "base_limit", "base_band", "lead"]  # append-only
+LIMIT_PRIORITY = ["reach", "manipulability", "joint_limit", "lead", "none"]   # per arm (diag limited_ees), as limited_by
 BIND_TOL = 1e-6          # velocity units: a row this close to its bound is binding
 
 
@@ -427,6 +429,7 @@ class QPController(Controller):
         groups: list = []          # (kind, G, h): G x <= h, x the velocity
         dmax = 0.0
         manip_rows, reach_rows, task_rows, lead_rows = [], [], [], []
+        ee_of: dict = {"groups": [], "manip": [], "reach": [], "lead": []}   # the EE of each per-arm row (limited_ees)
         human = self.human
         prox: dict = {}
         nulls: dict = {}
@@ -453,10 +456,12 @@ class QPController(Controller):
             S[np.arange(len(iv)), iv] = 1.0
             groups.append(("joint_limit_box", np.vstack([S, -S]), np.concatenate([U, -L]), posmask,
                            np.concatenate([Ur, -Lr])))
+            ee_of["groups"].append(name)
             lb = self._lead_bounds(name, e, L, U, snap.dt or dt)
             if lb is not None:
                 Ll, Ul, ld = lb
                 lead_rows.append((np.vstack([S, -S]), np.concatenate([Ul, -Ll])))
+                ee_of["lead"].append(name)
                 diag.setdefault("lead", {})[name] = {k: [float(v) for v in vv] for k, vv in ld.items()}
             mu, g = m.manipulability_gradient(q, name)
             diag["manip"][name] = mu
@@ -550,6 +555,7 @@ class QPController(Controller):
                 G = np.zeros((1, nv))
                 G[0, iv] = -g
                 manip_rows.append((G, np.array([rhs])))
+                ee_of["manip"].append(name)
             # reach: shoulder to target within reach_fraction of the nominal reach (rows on the base only)
             s, Js = m.shoulder_point(q, name)
             d_vec = tg.p - s
@@ -573,6 +579,7 @@ class QPController(Controller):
                 f_prev = float((G @ x_prev)[0])
                 floor = max(f_prev - a_eff * dt, 0.0)              # stopping (within the rate limits) is allowed
                 reach_rows.append((G, np.array([max(hr, floor)])))
+                ee_of["reach"].append(name)
         # -- the base: references, bands, caps (one QP; docs/plans/wbc_v1.md "Formulation") ----------------
         fixed, why = self._fixed_twist(snap, dt)
         p_ref, yaw_ref, v_ref, tol_p, tol_y = self._base_refs(snap)
@@ -614,12 +621,16 @@ class QPController(Controller):
         Wy = np.zeros(nv)
         Wy[bw] = 1.0
         rows: list = []                            # (kind, G (N cols), h)
-        for _, G_, h_, pm, _r in groups:           # the arm joint boxes (hard); position bounds report joint_limit
+        row_ee: dict = {}                          # index in rows -> the EE of a per-arm row (limited_ees)
+        for (_, G_, h_, pm, _r), ee_ in zip(groups, ee_of["groups"]):   # the arm joint boxes (hard); position
+            row_ee[len(rows)] = ee_                                      # bounds report joint_limit
             rows.append(("joint_limit", pad(G_[pm]), h_[pm]))
             rows.append(("joint_cap", pad(G_[~pm]), h_[~pm]))
-        for G_, h_ in manip_rows:
+        for (G_, h_), ee_ in zip(manip_rows, ee_of["manip"]):
+            row_ee[len(rows)] = ee_
             rows.append(("manipulability", pad(G_), h_))
-        for G_, h_ in lead_rows:                   # the lead bound (hard; feasible with the joint box)
+        for (G_, h_), ee_ in zip(lead_rows, ee_of["lead"]):   # the lead bound (hard; feasible with the joint box)
+            row_ee[len(rows)] = ee_
             rows.append(("lead", pad(G_), h_))
         rows.append(("slack", np.hstack([np.zeros((ns, nv)), -np.eye(ns)]), np.zeros(ns)))
         # t_lin >= octagon norm of the base's linear velocity, t_yaw >= |yaw rate| (world axes: the norm is rotation
@@ -645,7 +656,8 @@ class QPController(Controller):
             rows.append(("rate", pad(np.vstack([OCT @ Bm, Wy, -Wy])),
                          np.concatenate([accel * dt * C8 + OCT @ prev[:2],
                                          [cfg.max_alpha * dt + prev[2], cfg.max_alpha * dt - prev[2]]])))
-            for G_, h_ in reach_rows:
+            for (G_, h_), ee_ in zip(reach_rows, ee_of["reach"]):
+                row_ee[len(rows)] = ee_
                 rows.append(("reach", pad(G_), h_))
             # pose band: the deviation from the pose reference grows at most at k_band (band - deviation), never
             # forced back faster than that (outside the band: it may only shrink); slack 0
@@ -732,6 +744,14 @@ class QPController(Controller):
                 break
         if limited == "rate":
             limited = "base_limit"                 # the base's twist-rate rows (LIMITED is the stream's enum)
+        # per arm: the highest-priority per-arm limit binding its rows (operator feedback per hand: the haptics)
+        limited_ees: dict = {}
+        for i_, ee_ in row_ee.items():
+            k_, G_, h_ = rows[i_]
+            if (G_.shape[0] and np.any(G_ @ xs >= np.atleast_1d(h_) - BIND_TOL)
+                    and LIMIT_PRIORITY.index(k_) < LIMIT_PRIORITY.index(limited_ees.get(ee_, "none"))):
+                limited_ees[ee_] = k_
+        diag["limited_ees"] = limited_ees
         diag["lead_binding"] = any(k_ == "lead" and np.any(G_ @ xs >= np.atleast_1d(h_) - BIND_TOL)
                                    for k_, G_, h_ in rows)
         tw = fixed if fixed is not None else twist_of(u)

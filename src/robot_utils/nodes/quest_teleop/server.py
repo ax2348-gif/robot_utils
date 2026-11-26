@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..common.server import add_base_routes, add_page_routes, node_meta, rows_stream, setup_app, sse
@@ -19,6 +19,8 @@ TAGS = [
     {"name": "control", "description": "Start / stop teleop (the WBC lease), e-stop, the headset (quest up / down)."},
     {"name": "stream", "description": f"Rows every {ROW_PERIOD * 1e3:.0f} ms (binary float64); the operator stream."},
     {"name": "episodes", "description": "The task, the event log (docs/plans/data_collection_v1.md, the contract)."},
+    {"name": "haptics", "description": "Controller vibration cues sent to the headset (docs/quest_teleop_node.md "
+                                       "\"Haptics\")."},
 ]
 
 
@@ -41,6 +43,24 @@ class ResumeIn(BaseModel):
     classes: Optional[dict] = Field(None, description="{class: bool}: which transient causes hold (input_stale, "
                                                       "input_late, input_gap, input_invalid, left_inactive, wbc_stale, "
                                                       "wbc_disarm, no_command)")
+
+
+class HapticsCueIn(BaseModel):
+    enabled: Optional[bool] = None
+    amplitude: Optional[float] = Field(None, ge=0.0, le=1.0)
+
+
+class HapticsIn(BaseModel):
+    enabled: Optional[bool] = Field(None, description="The master switch (every cue)")
+    cues: dict[str, HapticsCueIn] = Field(default_factory=dict,
+                                          description="Per cue (GET /haptics `config.cues`): on / off, amplitude 0..1")
+    limit_kinds: Optional[list[str]] = Field(None, description="The WBC limits the limit cue buzzes for (default "
+                                                                "reach, manipulability, joint_limit)")
+
+
+class HapticsTestIn(BaseModel):
+    cue: str = Field("armed", description="Any cue, played even when off (a level cue: a 1 s pulse at its amplitude)")
+    hand: str = Field("both", pattern="^(left|right|both)$")
 
 
 class EStopIn(BaseModel):
@@ -130,6 +150,39 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
     @app.get("/eventlog/files", tags=["episodes"], summary="The log files: [{name, bytes, first_seq, last_seq}]")
     async def eventlog_files():
         return await asyncio.to_thread(node.eventlog.files)
+
+    @app.get("/haptics", tags=["haptics"], response_class=JSONResponse,
+             summary="The haptics state (teleop.quest_haptics.v1). `stream=1`: the headset's stream of it, one JSON "
+                     "line per change and a keepalive line every 0.2 s (busy) / 1 s (idle)",
+             responses={200: {"content": {"application/json": {}, "application/x-ndjson": {}}}})
+    async def haptics(stream: bool = Query(False, description="NDJSON lines until the client goes (the headset)")):
+        h = node.haptics
+        if stream:
+            return StreamingResponse(h.stream_lines(), media_type="application/x-ndjson",
+                                     headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+        return JSONResponse(h.message(), headers={"Cache-Control": "no-store"})
+
+    @app.get("/haptics/info", tags=["haptics"],
+             summary="The cues' config, the levels, the headset's ack and round trip, the stream readers, counters")
+    async def haptics_info():
+        return node.haptics.info()
+
+    @app.post("/haptics/config", tags=["haptics"], summary="The master switch, cues on / off and their amplitudes, "
+                                                            "the limit kinds")
+    async def haptics_config(body: HapticsIn):
+        try:
+            return node.haptics.configure(body.enabled, {k: v.model_dump(exclude_none=True) for k, v in body.cues.items()},
+                                          body.limit_kinds)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+
+    @app.post("/haptics/test", tags=["haptics"], summary="Play one cue now on a hand or both (even when off)")
+    async def haptics_test(body: HapticsTestIn):
+        from .haptics import CUES, HANDS
+        if body.cue not in CUES:
+            raise HTTPException(422, f"unknown cue {body.cue!r} (cues: {', '.join(CUES)})")
+        made = node.haptics.cue(body.cue, HANDS if body.hand == "both" else (body.hand,), test=True, source="test")
+        return {"pulses": [p["id"] for p in made], "headset": node.haptics.headset}
 
     @app.post("/start", tags=["control"], summary="Start teleop: WBC lease, hints, enable, a datagram session "
                                                    "(409 with the WBC's reason if it refuses)")
