@@ -13,7 +13,10 @@ to (mirror pairing, ``body_frozen.py``), the datagram's EE carries an optional `
   so out maps to out whatever the pairing (mirror needs no sign: the operator's left elbow out drives the robot's
   right elbow out, its mirror image).
 - ``elbow``: rad, the operator's upper-arm–forearm angle (π = straight).
-- ``conf``: 0..1, the body's confidence with the three joints' tracked flags folded in (``arm_sample``).
+- ``conf``: 0..1, Meta's body confidence (``arm_sample``). The joints' position-tracked flags are not folded in:
+  with controllers in hand Meta infers the arms and never marks them tracked (a VR session, 2026-11-25: confidence
+  1.0, shoulder, elbow and wrist valid and inferred in every one of 430 samples), so halving per inferred joint gave
+  0.125 always, under the WBC's 0.3 fade: the hint never acted. ``tracked`` is still reported.
 
 Omitted when the frame has no body block (or an inactive one) or the arm's joints are not valid. The WBC fades,
 smooths and anchors the hint to the robot: nothing of that here.
@@ -59,7 +62,6 @@ MIN_AXIS_M = 0.05          # shoulder–wrist distance below this: no axis
 MIN_PERP_M = 0.02          # the elbow this close to the axis (elbow angle within ~8° of straight): no direction
 MAX_AXIS_STEP = math.radians(150)   # the axis turned more than this since the last defined sample: restart
 SIDE_SIGN = {"left": 1.0, "right": -1.0}   # right-handed angle x this = positive out (the WBC's swivel_geom sign)
-INFERRED_FACTOR = 0.5      # conf: each joint valid but not position-tracked (inferred) halves the confidence
 
 
 @dataclass
@@ -83,8 +85,7 @@ class ArmSample:
 def arm_sample(body: Optional["B.Body"], side: str) -> ArmSample:
     """The operator's ``side`` arm from a parsed body block: valid when the block is available and active and the
     shoulder, elbow and wrist positions are valid (flags) and finite, with a shoulder–wrist distance of at least
-    ``MIN_AXIS_M``. ``conf`` = the body's confidence × ``INFERRED_FACTOR`` per joint whose position is valid but
-    not tracked."""
+    ``MIN_AXIS_M``. ``conf`` = the body's confidence (the tracked flags are reported, not used: module docstring)."""
     if body is None:
         return ArmSample(False, "no body block")
     if not body.available:
@@ -109,7 +110,7 @@ def arm_sample(body: Optional["B.Body"], side: str) -> ArmSample:
     if nu < 1e-4 or nf < 1e-4:
         return ArmSample(False, "degenerate arm")
     angle = math.acos(max(-1.0, min(1.0, float(u @ f) / (nu * nf))))
-    conf = max(0.0, min(1.0, float(body.confidence))) * INFERRED_FACTOR ** (3 - tracked)
+    conf = max(0.0, min(1.0, float(body.confidence)))
     return ArmSample(True, "", s, e, w, angle, conf, tracked)
 
 

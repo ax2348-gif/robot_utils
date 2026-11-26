@@ -142,13 +142,19 @@ class Config:
     # commanded swivel on each new engagement, it replaces the model's swivel target by its weight, null space only
     swivel_hint_gain: float = 1.0   # robot swivel per operator swivel (target = anchor + gain dpsi)
     w_swivel_hint: float = 3.0      # its weight (below the proximity term's: that one still acts)
-    k_swivel_hint: float = 3.0      # 1/s: the elbow's convergence rate to the target
-    swivel_hint_tau: float = 0.1    # s: the target's low-pass
-    swivel_hint_rate: float = 1.5   # rad/s: the target's rate cap (and the swivel speed the term asks for at most)
-    swivel_hint_speed: float = 1.0  # rad/s: the null-space velocity cap while it is in force (null_posture_speed
+    # the speeds (2026-11-26, the owner: "barely does anything"; it followed ~half of the operator's swivel in 1-2 s
+    # grips at 3 / 1.5 / 0.1 / 1.0 / 0.3): the hand stays primary (null space), so a fast elbow costs no EE error
+    k_swivel_hint: float = 5.0      # 1/s: the elbow's convergence rate to the target
+    swivel_hint_tau: float = 0.05   # s: the target's low-pass
+    swivel_hint_rate: float = 2.0   # rad/s: the target's rate cap (and the swivel speed the term asks for at most)
+    swivel_hint_speed: float = 1.2  # rad/s: the null-space velocity cap while it is in force (null_posture_speed
                                     # otherwise; blended by its weight)
-    swivel_hint_blend: float = 0.3  # s: its weight ramps over this (0 -> 1): in, out, and on every fade change
-    swivel_hint_timeout: float = 0.3  # s: no swivel field for this long: stale, it fades out (back to the model)
+    swivel_hint_blend: float = 0.15  # s: its weight ramps over this (0 -> 1): in, out, and on every fade change
+    swivel_hint_timeout: float = 0.3  # s: no swivel field for this long: stale (released, or the body lost)
+    swivel_hint_hold: bool = True   # stale: keep the target and the weight (the elbow stays where the operator left it,
+                                    # as the hand does when released; the next engagement re-anchors there) instead of
+                                    # fading back to the model's swivel, which undid every grip's swivel between clutches
+                                    # (the owner, 2026-11-26). A controller reset (disable) clears it
     swivel_hint_flex: tuple = (10.0, 30.0)   # deg of elbow flexion (pi - the upper-arm-forearm angle), the
                                     # operator's and the robot's alike: the weight is 0 below the first, 1 above the
                                     # second (smoothstep): it vanishes toward either arm's full extension

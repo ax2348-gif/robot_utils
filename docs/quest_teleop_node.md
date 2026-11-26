@@ -335,7 +335,8 @@ check their quality:
    It compares how the head, chest and hips sources jitter and diverge before you choose one.
 5. Look for the failure modes:
    - the elbows frozen or mirrored;
-   - the flags dropping to 3 (inferred, not tracked);
+   - the flags dropping to 3 (inferred, not tracked): with controllers in hand this is normal for the arms (Meta infers
+     them), so the hint's `conf` is the body confidence alone, not reduced per inferred joint;
    - confidence collapsing in the pull-up or overhead poses;
    - fidelity falling to low.
 

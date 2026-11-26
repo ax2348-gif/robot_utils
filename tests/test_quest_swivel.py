@@ -229,7 +229,8 @@ def test_a_new_seq_per_engagement():
 
 def test_omitted_without_a_valid_body():
     """No body block, an inactive body, or an arm joint not valid: no swivel (the rest of the target unchanged).
-    Inferred (valid, not tracked) joints are sent with the confidence halved per joint. When the body comes back
+    Inferred (valid, not tracked) joints are sent at the body's confidence (Meta never marks controller-driven arms
+    tracked). When the body comes back
     within the engagement the change continues (bridged), not restarted."""
     g = grip(IDLE)
     rig = Rig(body=None, elbow_hint=True)
@@ -261,7 +262,7 @@ def test_omitted_without_a_valid_body():
     broken["flags"] = B.VALID                                    # inferred, not tracked
     c = rig.frames(swivel(g, 0.5), 1)
     assert sw_of(c)["dpsi"] == pytest.approx(-0.5, abs=3e-3)    # bridged across the gap
-    assert sw_of(c)["conf"] == pytest.approx(0.45)
+    assert sw_of(c)["conf"] == pytest.approx(0.9)               # not halved for an inferred joint
     broken["on"] = False
     assert sw_of(rig.frames(swivel(g, 0.5), 1))["conf"] == pytest.approx(0.9)
 

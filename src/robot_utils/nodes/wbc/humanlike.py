@@ -26,8 +26,9 @@ EE. The weights set the priority (EE task >> proximity > swivel > effort > cente
   nothing singular with the S-W line vertical); the target ``ψ_r0 + swivel_hint_gain (dpsi - dpsi0)`` is low-passed
   and rate-capped; its weight (the operator's elbow flexion, conf, ramped over ``swivel_hint_blend``; times the robot
   elbow's flexion fade) replaces ψ*'s attractor by its share: ``w_swivel_hint``, rate ``k_swivel_hint (target -
-  ψ_r)`` capped at ``swivel_hint_rate``, along ∇ψ_r. Stale: the weight ramps out, the target held. docs/wbc.md "The
-  operator's elbow".
+  ψ_r)`` capped at ``swivel_hint_rate``, along ∇ψ_r. Stale (released, or the body lost): held by default
+  (``swivel_hint_hold``: the target and weight stay, the elbow where the operator left it; the next engagement
+  re-anchors there), else the weight ramps out to the model. docs/wbc.md "The operator's elbow".
 - **effort** (``w_effort``): ``-k ∇ Σ (τ_g,i / τ_max,i)²``: the gravity torque the arm holds, per joint relative to
   its torque limit (pinocchio's gravity derivatives).
 - **centering** (``w_center``): ``k (mid - q) / half-range`` on the shoulder and wrist joints (the arm type's
@@ -337,7 +338,9 @@ class Humanlike:
         else:
             st.live = False
             st.age = None if hint is None else float(hint.age)
-            want = 0.0
+            # held (swivel_hint_hold): the target and the weight stay, the elbow where the operator left it; else the
+            # weight ramps out, back to the model's swivel
+            want = st.alpha if cfg.swivel_hint_hold else 0.0
         step = dt / cfg.swivel_hint_blend
         st.alpha += min(max(want - st.alpha, -step), step)
         if st.alpha <= 1e-9 and not fresh:

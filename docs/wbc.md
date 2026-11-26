@@ -477,22 +477,30 @@ leaves the last hint to age.
 - **Anchoring**: on a new `seq`, or the first fresh input after none or a stale one, `ψ_r0` = ψ_r and `dpsi0` = that
   datagram's `dpsi` (0 at a fresh engagement; its value at a return after a dropout, so what the operator did
   meanwhile is not replayed). The raw target is `ψ_r0 + swivel_hint_gain (dpsi - dpsi0)` (gain 1).
-- **Smoothing**: the target in force is the raw one low-passed (`swivel_hint_tau` 0.1 s) and rate-capped
-  (`swivel_hint_rate` 1.5 rad/s); at the first anchoring it starts at ψ_r (engaging moves nothing); a new `seq` while
+- **Smoothing**: the target in force is the raw one low-passed (`swivel_hint_tau` 0.05 s) and rate-capped
+  (`swivel_hint_rate` 2 rad/s); at the first anchoring it starts at ψ_r (engaging moves nothing); a new `seq` while
   a hint is in force keeps it continuous (it eases to the new anchor).
 - **The weight** = the ramped operator-side fade × the robot's fade. Operator side: the elbow fade (`π - elbow`, the
   operator's flexion, a smoothstep over `swivel_hint_flex` 10..30°) × the confidence fade (a smoothstep over
-  `swivel_hint_conf` 0.3..0.6: none below 0.3), ramped toward that at 1 / `swivel_hint_blend` (0.3 s) per s. Robot
+  `swivel_hint_conf` 0.3..0.6: none below 0.3), ramped toward that at 1 / `swivel_hint_blend` (0.15 s) per s. Robot
   side: the same flexion smoothstep on the robot's own elbow (π - the angle at the elbow between S and W; the
   OpenArm's equals joint 4). So it fades smoothly to zero toward either arm's full extension, where the swivel is
   undefined.
-- **Stale or invalid**: no valid `swivel` for `swivel_hint_timeout` (0.3 s): the weight ramps to 0 (the target held,
-  the model's ψ* taking over: no step); the next valid input re-anchors as a new `seq` does.
+- **Stale or invalid** (released: teleop sends the field only while a hand is engaged; or the body lost): no valid
+  `swivel` for `swivel_hint_timeout` (0.3 s). **Held** by default (`swivel_hint_hold`): the target and the weight
+  stay, so the elbow stays where the operator left it, as the hand does when released, and the next engagement
+  re-anchors there: swivels accumulate across clutches. Before (2026-11-26) the weight ramped to 0 and the model's ψ*
+  took over, so every release drifted the elbow back and the relative mapping could not build up (the owner: "the
+  relative formulation becomes impossible to use"). With the hold off, that fade-out (no step). A controller reset
+  (disable) clears it. The next valid input re-anchors as a new `seq` does.
 - **The term, null space only**: the hint replaces the swivel model's attractor by its weight `a`: two attractors,
   the model's ψ* at `(1 - a) w_swivel` and the hint's at `a w_swivel_hint` (3; below the proximity term's 30, which
-  still acts), the hint's rate `k_swivel_hint (target - ψ_r)` (3/s) capped at `swivel_hint_rate`, along the gradient
+  still acts), the hint's rate `k_swivel_hint (target - ψ_r)` (5/s) capped at `swivel_hint_rate`, along the gradient
   of ψ_r (central differences of the steps: defined for any S-W direction) in the self-motion. The null-space speed
-  cap rises from `null_posture_speed` toward `swivel_hint_speed` (1 rad/s) by `a`. The hand stays primary, the joint
+  cap rises from `null_posture_speed` toward `swivel_hint_speed` (1.2 rad/s) by `a`. The speeds (2026-11-26; before 3/s, 1.5 rad/s, 0.1 s,
+  1 rad/s, 0.3 s, which followed about half of the operator's swivel in 1–2 s grips): a 0.4 rad step reaches 90% in
+  0.9 s (1.2 s before); the price is up to 1.4 mm more hand error during a fast reach (0.75 mm before), 0.2 mm at
+  rest; at 6/s, 2 rad/s, 1.5 rad/s: 0.75 s, 2 mm, and 4.4 mm with the S–W line vertical. The hand stays primary, the joint
   box and every hard row stay; a hint the arm cannot follow is followed as far as the null space and the limits
   allow, never at the EE's cost. Only with `null_mode` humanlike.
 - **Out**: the stream's `<ee>_swivel` (ψ_r) and `<ee>_swivel_w` (the weight in force `a`; 0 none); `/state`
