@@ -169,6 +169,14 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
         except ValueError as e:
             raise HTTPException(400, str(e))
 
+    @app.post("/elbow_hint/{state}", tags=["control"],
+              summary="Send each engaged arm's elbow-swivel input to the WBC (`on` | `off`; body tracking): on "
+                      "applies from each hand's next grip, off at once")
+    async def set_elbow_hint(state: str):
+        if state not in ("on", "off"):
+            raise HTTPException(400, "state must be 'on' or 'off'")
+        return node.set_elbow_hint(state == "on")
+
     @app.post("/headless/{state}", tags=["control"], summary="Headless left stick (`on` | `off`, third person, "
                                                               "registered): the stick moves along the operator's facing")
     async def set_headless(state: str):

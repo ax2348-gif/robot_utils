@@ -38,7 +38,8 @@ def main() -> None:
     p.add_argument("--scheme", choices=("body-frozen", "standard"), default="body-frozen")
     p.add_argument("--body", choices=("off", "core", "all"), default="off",
                    help="quest up: Meta body tracking in each headset frame (quest_env BODY_TRACKING.md; runtime "
-                        "1.7.0); recorded and shown on /state, used by nothing yet (default %(default)s)")
+                        "1.7.0); recorded and shown on /state; the chest / hips hint sources and --elbow-hint use it "
+                        "(default %(default)s)")
     p.add_argument("--hand", choices=("left", "right"), default=None,
                    help="one hand drives one arm (default right; with a two-arm robot this selects one-hand teleop)")
     p.add_argument("--ee", default=None, help="end-effector name in the WBC for one hand (default: the robot's one arm; "
@@ -64,6 +65,10 @@ def main() -> None:
                    help="what moves the base hint while engaged: the headset (default), or with body tracking "
                         "(--body) the chest or the pelvis, smoothed, falling back to the headset (switchable on the "
                         "page; from the next grip; tools/quest_teleop/README.md)")
+    p.add_argument("--elbow-hint", action="store_true",
+                   help="send each engaged arm's elbow-swivel input to the WBC (the operator's swivel change since "
+                        "the grip, from body tracking: needs --body; switchable on the page; on applies from the "
+                        "next grip; tools/quest_teleop/swivel.py)")
     p.add_argument("--hint-tau", type=float, default=0.15, help="s: body sources' low-pass time constant")
     p.add_argument("--hint-deadband", type=float, nargs=2, default=(0.02, 0.03), metavar=("M", "RAD"),
                    help="body sources' deadband: metres in the plane, radians of yaw")
@@ -126,9 +131,12 @@ def main() -> None:
     cfg = Config(hand=hand, ee=ee, hands=hands, head_walk=not a.no_head_walk, mode=a.mode, headless=not a.no_headless,
                  gripper=not a.no_gripper, mirror=a.mirror if hands else "off",
                  hint_source=a.hint_source, hint_tau=a.hint_tau, hint_deadband_m=a.hint_deadband[0],
-                 hint_deadband_rad=a.hint_deadband[1], hint_min_confidence=a.hint_min_confidence)
+                 hint_deadband_rad=a.hint_deadband[1], hint_min_confidence=a.hint_min_confidence,
+                 elbow_hint=a.elbow_hint)
     if a.mirror != "off" and not hands:
         logging.warning("--mirror %s ignored: one-hand teleop", a.mirror)
+    if a.elbow_hint and a.body == "off":
+        logging.warning("--elbow-hint without --body: no swivel is sent unless the headset already sends body tracking")
     try:
         set_top_speed(cfg, a.max_speed, a.max_omega)
     except ValueError as e:

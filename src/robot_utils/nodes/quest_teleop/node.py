@@ -255,7 +255,7 @@ class QuestTeleopNode:
         self.max_latency, self.min_rate = max_latency, min_rate
         self.ar = ar
         self.scheme = scheme
-        self.body = body            # quest up: Meta body tracking off / core / all (information only; nothing uses it)
+        self.body = body            # quest up: Meta body tracking off / core / all (the hint sources, the elbow hint)
         self.ctl_timeout, self.wait = ctl_timeout, wait
         self.runner_factory = runner_factory or (lambda host: quest_ctl.SshRunner(host))
         self.probe = probe or quest_ctl.probe_stream
@@ -561,6 +561,24 @@ class QuestTeleopNode:
         return {"mode": self.cfg.mirror, "pairing": "mirror" if m else "straight", "hands": pair, "locked": False,
                 "mirror": {e: m for e in hands.values()}, "elbow_sign": {e: -1.0 if m else 1.0 for e in hands.values()},
                 "decision": None}
+
+    def set_elbow_hint(self, on: bool) -> dict:
+        """Send each engaged arm's elbow-swivel input (tools/quest_teleop/swivel.py) in the datagrams. On applies
+        from each hand's next grip (the WBC anchors the robot's swivel at a new seq), off at once."""
+        old, self.cfg.elbow_hint = self.cfg.elbow_hint, bool(on)
+        if self.cfg.elbow_hint != old:
+            self.events.add("elbow hint: " + ("on (from the next grip)" if on else "off"))
+        self.hub.state_changed()
+        return {"elbow_hint": self.cfg.elbow_hint, "swivel": self.swivel_info()}
+
+    def swivel_info(self) -> Optional[dict]:
+        """Per EE: the elbow-swivel input and hint (``TeleopCore.swivel_info``), while running; else None."""
+        c = self.client
+        core = c.core if c is not None else None
+        if core is None or not hasattr(core, "swivel_info"):
+            return None
+        sw = core.swivel_info()
+        return {core.cfg.ee: sw} if "hand" in sw else sw
 
     def set_hint_source(self, source: str) -> dict:
         """What moves the base hint while engaged: ``head`` (the headset), ``chest`` or ``hips`` (body tracking,
@@ -964,6 +982,7 @@ class QuestTeleopNode:
                          "confidence": core.status.hint_confidence if core else None,
                          "why_not": (core.status.hint_reason or None) if core else None,
                          "switches": core.status.hint_switches if core else 0},
+                "swivel": self.swivel_info(),
                 "sent": dict(w.sent) if w else None, "renew_errors": w.renew_errors if w else None,
                 "transport": w.transport if w else None, "session": w.session if w else None,
                 "wbc_caps": dict(w.caps) if w else None,
@@ -996,7 +1015,7 @@ class QuestTeleopNode:
                        "ssh_host": self.ssh_host, "ar": self.ar, "scheme": self.scheme, "body": self.body, "hand": cfg.hand, "ee": cfg.ee,
                        "hands": dict(cfg.hands) if cfg.hands else None,
                        "head_walk": cfg.head_walk, "mode": cfg.mode, "hint_source": cfg.hint_source, "headless": cfg.headless,
-                       "mirror": cfg.mirror,
+                       "mirror": cfg.mirror, "elbow_hint": cfg.elbow_hint,
                        "max_speed": cfg.stick_max_speed, "max_omega": cfg.stick_max_omega, "gripper": cfg.gripper, "stale_ms": round(self.stale_s * 1e3, 1),
                        "ctl_timeout": self.ctl_timeout, "data_dir": self.data_dir, "sim": self.sim,
                        "reset_timeout": self.episodes.reset_timeout},

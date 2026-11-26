@@ -118,6 +118,11 @@ Mirroring reverses handedness, so a swivel angle measured with one convention fo
 about the shoulder → wrist axis) changes sign: robot swivel delta = ``elbow_sign`` × operator swivel delta, so the
 operator's "elbow outward" gives the robot arm's outward. (A per-side "outward positive" convention needs no sign.)
 
+The elbow-swivel hint (``Config.elbow_hint``, default off; ``swivel.py``): per engaged hand, the operator's swivel
+change since the engagement, from body tracking, times ``elbow_sign``, sent as the paired EE's ``swivel`` object
+(``TeleopCore.swivel_out``; ``swivel_info`` for the page). Computed whenever there is a body, sent only when on at
+the engagement's capture and still on. Off: the datagrams are exactly those without it.
+
 Armed latch (``arming.py``; the client sends targets only while armed): ``on_arm`` / ``on_disarm`` drop the
 engagement (the grip needs its release first, as always) and the riding pose (``hold_base``: captured again from the
 current command, never a stale one); after arming the sticks give no base velocity until both are seen neutral. The
@@ -134,6 +139,7 @@ import numpy as np
 
 from . import body as B
 from . import frames as F
+from . import swivel as SW
 from .arming import button, sticks_neutral
 from .hint_source import SOURCES as HINT_SOURCES, HintFilterConfig, HintSources
 
@@ -183,6 +189,8 @@ class RobotState:
     est_reset: float = 0.0
     ee_source: str = "cmd"        # "cmd" | "meas"
     base_twist: tuple = (0.0, 0.0, 0.0)   # commanded base twist (vx, vy in the base frame, w)
+    swivel: Optional[float] = None        # the WBC's ``<ee>_swivel`` (the robot arm's swivel), when it publishes it
+    swivel_w: Optional[float] = None      # the WBC's ``<ee>_swivel_w`` (the swivel hint in force)
 
     @staticmethod
     def _pose(row: dict, prefix: str):
@@ -209,7 +217,8 @@ class RobotState:
             return None
         tw = tuple(float(row.get(k, 0.0)) for k in ("base_vx", "base_vy", "base_w"))
         tw = tw if all(math.isfinite(v) for v in tw) else (0.0, 0.0, 0.0)
-        return cls(t_recv, pose[0], pose[1], bx, by, byaw, float(row.get("est_reset", 0.0)), source, tw)
+        sw = [_opt_float(row.get(f"{ee}_swivel{k}")) for k in ("", "_w")]
+        return cls(t_recv, pose[0], pose[1], bx, by, byaw, float(row.get("est_reset", 0.0)), source, tw, *sw)
 
     def twist_at(self, p_world) -> list:
         """The base's rigid-body velocity at a world point: ``[vx, vy, vz, wx, wy, wz]``, world frame."""
@@ -300,6 +309,8 @@ class Engagement:
     head_tracked: bool = True                                          # the newest frame had the head
     target_r0: Optional[np.ndarray] = None                             # the first target orientation (fit origin)
     hand_fit: Optional["VelocityFit"] = None                           # the target's velocity
+    swivel_seq: Optional[int] = None                                   # the swivel object's seq (swivel.py)
+    swivel_on: bool = False                                            # Config.elbow_hint at the capture
     head_fit: Optional["VelocityFit"] = None                           # the head's (hint) velocity, world
     captured_now: bool = False                                         # captured on the newest frame
     hint_source: str = "head"                                          # Config.hint_source at capture
@@ -368,6 +379,8 @@ class Config:
     hint_min_confidence: float = 0.5  # the body's confidence below this: fall back to the head
     hint_require_tracked: bool = True  # the joint must be tracked (not only valid)
     hint_return_s: float = 0.3        # s, the body usable this long before it takes back over from the head
+    # the elbow-swivel hint (swivel.py): send each engaged EE's ``swivel`` object (the operator's swivel change)
+    elbow_hint: bool = False
 
 
 def set_top_speed(cfg: Config, max_speed: Optional[float] = None, max_omega: Optional[float] = None) -> Config:
@@ -446,6 +459,11 @@ class TeleopCore:
         self.sources = HintSources(HintFilterConfig(cfg.hint_tau, cfg.hint_deadband_m, cfg.hint_deadband_rad,
                                                     cfg.hint_min_confidence, cfg.hint_require_tracked))
         self.on_hint = None                       # (record dict) per valid frame: the candidates side by side
+        # the elbow-swivel hint's input (swivel.py): this hand's operator arm, the swivel change while engaged
+        self.arm: Optional[SW.ArmSample] = None   # the newest valid frame's (None: no valid frame)
+        self.swivel = SW.SwivelTracker()
+        self.seqs = SW.SeqCounter()               # MultiCore shares one between its hands
+        self.swivel_sent = False                  # the last command carried this EE's swivel object
 
     # -- the mirror pairing (set by MultiCore; the module docstring "Mirror pairing") --------------
 
@@ -591,6 +609,7 @@ class TeleopCore:
         if self._tracked and self.eng is not None:
             # after the sticks: the EE target and the base hint use the same (this frame's) offset
             self._track_offset(frame)
+        self._track_swivel(verdict, body, now)
         eng = self.eng
         self.status.hint_in_force = None if eng is None else (
             ("head" if eng.head_tracked else None) if eng.hint_source == "head" else eng.hint_in_force)
@@ -600,6 +619,47 @@ class TeleopCore:
                           "engaged_source": eng.hint_source if eng is not None else None,
                           "in_force": self.status.hint_in_force,
                           "candidates": {n: c.record() for n, c in cands.items()}})
+
+    def _track_swivel(self, verdict, body: Optional["B.Body"], now: float) -> None:
+        """The elbow-swivel input (swivel.py): this hand's arm from the body block, every valid frame; while
+        engaged, the swivel change since the engagement (a new ``seq`` at each capture). Computed whether or not the
+        hint is sent (the page shows it before it is switched on)."""
+        self.arm = SW.arm_sample(body, self.cfg.hand) if verdict.valid else None
+        eng = self.eng
+        if eng is None:
+            self.swivel.stop()
+            return
+        if eng.swivel_seq is None:
+            eng.swivel_seq = self.seqs.next(now)
+            eng.swivel_on = bool(self.cfg.elbow_hint)
+            self.swivel.start(eng.swivel_seq)
+        if self.arm is not None:
+            self.swivel.update(self.arm)
+
+    def swivel_out(self) -> Optional[dict]:
+        """The datagram's ``swivel`` object for this hand's paired EE (swivel.py), or None: not engaged, no valid
+        arm in the newest frame, or no elbow direction yet since the engagement. Whether it is sent is
+        ``Config.elbow_hint``."""
+        a, sw = self.arm, self.swivel
+        if self.eng is None or not sw.active or sw.seq != self.eng.swivel_seq or a is None or not a.valid \
+                or sw.ref is None:
+            return None
+        return {"seq": sw.seq, "dpsi": round(self.elbow_sign * sw.dpsi, 5) + 0.0, "elbow": round(a.elbow_angle, 4),
+                "conf": round(a.conf, 3)}
+
+    def swivel_info(self) -> dict:
+        """The page's and ``/state``'s view of this hand's elbow-swivel hint (the paired EE's)."""
+        a, sw, out = self.arm, self.swivel, self.swivel_out()
+        r = self.last_robot
+        info = {"hand": self.cfg.hand, "enabled": bool(self.cfg.elbow_hint), "engaged": self.eng is not None,
+                "pending": bool(self.cfg.elbow_hint and self.eng is not None and not self.eng.swivel_on),
+                "elbow_sign": self.elbow_sign, "seq": sw.seq, "straight": sw.straight if sw.active else None,
+                "dpsi": out["dpsi"] if out else (round(self.elbow_sign * sw.dpsi, 5) if sw.ref is not None else None),
+                "sending": bool(self.swivel_sent), "robot_swivel": r.swivel if r is not None else None,
+                "robot_swivel_w": r.swivel_w if r is not None else None}
+        info.update(a.summary() if a is not None else {"valid": False, "reason": "no valid frame", "elbow": None,
+                                                       "conf": None, "tracked": None})
+        return info
 
     def _sticks(self, frame: dict, robot: Optional[RobotState]) -> None:
         ns = frame.get("sample_time_ns")
@@ -927,6 +987,8 @@ class TeleopCore:
         self.drop(reason)
         self.valid = False
         self.frame = None
+        self.arm = None
+        self.swivel.stop()
         self.status.state = "stale"
 
     # -- command ---------------------------------------------------------------------------------
@@ -935,8 +997,10 @@ class TeleopCore:
         if not input_fresh:
             if self.frame is not None or self.eng is not None:
                 self.stale()
+            self.swivel_sent = False
             return None
         if not self.valid or self.frame is None:
+            self.swivel_sent = False
             return None
         cfg = self.cfg
         ee: dict
@@ -945,9 +1009,15 @@ class TeleopCore:
             ee = {"frame": "world", "pos": _l(p), "quat": _l(F.quat_from_matrix(r))}
             if cfg.feedforward:
                 ee["twist"] = _l(self.feedforward()[0])
+            # switched on: from the next engagement (the WBC anchors the robot's swivel at a new seq); off: at once
+            sw = self.swivel_out() if cfg.elbow_hint and self.eng.swivel_on else None
+            if sw is not None:
+                ee["swivel"] = sw
+            self.swivel_sent = sw is not None
             self.last_target = (p, r)
             reset = self.eng.est_reset            # the estimator epoch the anchor was captured in
         else:
+            self.swivel_sent = False
             if robot is None:
                 return "alive"
             ee = self.riding(now, robot)
@@ -1036,6 +1106,9 @@ class MultiCore:
         self.cores = {h: TeleopCore(HandConfig(cfg, h, ee)) for h, ee in (cfg.hands or {}).items()}
         if len(self.cores) < 1:
             raise ValueError("MultiCore needs Config.hands")
+        seqs = SW.SeqCounter()                    # one swivel seq sequence for both hands (swivel.py)
+        for c in self.cores.values():
+            c.seqs = seqs
         self.owner: Optional[str] = None          # the hand whose engagement drives the base
         self._order: dict = {}                    # hand -> when its engagement started (engagement order)
         self._n = 0
@@ -1107,6 +1180,10 @@ class MultiCore:
     def on_hint(self, fn) -> None:
         """The hint candidates' log: from the primary core only (every core sees the same frame and body)."""
         self._primary().on_hint = fn
+
+    def swivel_info(self) -> dict:
+        """Per EE (the pairing in force): its hand's elbow-swivel input and hint (``TeleopCore.swivel_info``)."""
+        return {c.cfg.ee: c.swivel_info() for c in self.cores.values()}
 
     def hands_status(self) -> dict:
         """Per hand: its EE, state, engagements, whether it drives the base."""
@@ -1312,6 +1389,10 @@ def stick_velocity(intent: dict, max_speed: float = NATIVE_STICK_SPEED, max_omeg
     if n > max_speed:
         vx, vy = vx * max_speed / n, vy * max_speed / n
     return [vx, vy, max(-max_omega, min(max_omega, w))]
+
+
+def _opt_float(x) -> Optional[float]:
+    return float(x) if _finite(x) else None
 
 
 def _finite(x) -> bool:

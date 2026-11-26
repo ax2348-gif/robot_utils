@@ -323,6 +323,8 @@ def main(argv=None) -> int:
                     help="two hands: which arm each hand drives, decided when the first hand engages and locked until "
                          "both release: off / straight (left hand -> left arm), mirror (swapped), auto (mirror when "
                          "the robot faces the operator: headings > 90 deg apart); default %(default)s")
+    ap.add_argument("--elbow-hint", action="store_true",
+                    help="send each engaged EE's elbow-swivel input (swivel.py; needs the headset's --body)")
     ap.add_argument("--no-head-walk", action="store_true",
                     help="engaged: the base hint follows only the stick offset, not the head's travel and yaw")
     ap.add_argument("--stale-ms", type=float, default=STALE_S * 1e3, help="headset freshness timeout")
@@ -346,7 +348,7 @@ def main(argv=None) -> int:
     hands = dict(kv.split("=", 1) for kv in args.hands.split(",")) if args.hands else None
     cfg = Config(hand=args.hand, ee=(hands or {}).get(args.hand, args.ee), hands=hands, head_walk=not args.no_head_walk,
                  mode=args.mode, headless=not args.no_headless, gripper=not args.no_gripper,
-                 mirror=args.mirror if hands else "off")
+                 mirror=args.mirror if hands else "off", elbow_hint=args.elbow_hint)
     try:
         set_top_speed(cfg, args.max_speed, args.max_omega)
     except ValueError as e:

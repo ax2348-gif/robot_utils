@@ -25,6 +25,7 @@ ROBOT_AR.md "Logged placement"). The eyes are a nominal Quest 3 pair (``replay.a
 ``--body core|all`` adds the ``body`` block a headset sends with ``quest run --body`` (quest_env BODY_TRACKING.md):
 a plausible upper body (``body.plausible_skeleton``: the headset worn on the neck, shoulders from the torso, elbows
 from two-link IK to the controllers), the default joint set, fully tracked, inactive while the head is untracked.
+``HeadsetState.elbow_swivel`` turns each elbow about its shoulder → wrist axis (the ``elbow`` scenario).
 """
 from __future__ import annotations
 
@@ -219,6 +220,7 @@ class HeadsetState:
     hips_shift: tuple = (0.0, 0.0)
     body_confidence: float = 0.9
     body_active: bool = True
+    elbow_swivel: tuple = (0.0, 0.0)     # (left, right) rad: each elbow turned about its shoulder → wrist axis
 
 
 def _rpy(r, p, y):
@@ -241,7 +243,8 @@ def _body_joints(s: HeadsetState, neck_worn: bool = True) -> dict:
     out = {}
     for i, (p, r) in B.plausible_skeleton(s.head_pos, s.head_yaw, hands, neck_worn=neck_worn,
                                           chest_yaw=s.chest_yaw, hips_yaw=s.hips_yaw,
-                                          hips_shift=s.hips_shift).items():
+                                          hips_shift=s.hips_shift,
+                                          swivel={"left": s.elbow_swivel[0], "right": s.elbow_swivel[1]}).items():
         pl, rl = to_local(p, r)
         out[i] = (pl, rl, B.VALID | B.TRACKED)
     return out
@@ -477,9 +480,27 @@ def mirror_scenario(lead: float = 10.0) -> list:
             (t + 5.21, g2), (t + 5.4, g2), (t + 6.2, reach2), (t + 40.0, reach2)]
 
 
+def elbow_scenario(lead: float = 10.0) -> list:
+    """The elbow-swivel hint (``--body``, the node's ``--elbow-hint``): idle for ``lead`` s, Y arms, the right grip
+    engages, the right elbow swivels +0.6 rad about the shoulder → wrist axis (hand still), back to +0.2, releases;
+    engages again (a new seq: the change restarts at zero) and swivels -0.4 rad; idle until 40 s after the lead."""
+    idle = HeadsetState()
+    y = replace(idle, left=replace(idle.left, secondary=True))
+    g = replace(idle, right=replace(idle.right, grip=1.0))
+    out = replace(g, elbow_swivel=(0.0, 0.6))
+    back = replace(g, elbow_swivel=(0.0, 0.2))
+    rel = replace(back, right=replace(back.right, grip=0.0))
+    g2 = replace(back, right=replace(back.right, grip=1.0))
+    in2 = replace(g2, elbow_swivel=(0.0, -0.2))
+    t = lead
+    return [(0.0, idle), (t, idle), (t + 0.01, y), (t + 0.2, y), (t + 0.21, idle), (t + 1.0, idle), (t + 1.01, g),
+            (t + 1.5, g), (t + 2.5, out), (t + 3.0, out), (t + 3.5, back), (t + 4.0, back), (t + 4.01, rel),
+            (t + 4.5, rel), (t + 4.51, g2), (t + 5.0, g2), (t + 6.0, in2), (t + 40.0, in2)]
+
+
 SCENARIOS: dict[str, Callable[[], list]] = {"demo": demo_scenario, "record": record_scenario,
                                             "idle": lambda: [(0.0, HeadsetState())], "two_hands": two_hands_scenario,
-                                            "mirror": mirror_scenario}
+                                            "mirror": mirror_scenario, "elbow": elbow_scenario}
 
 
 # -- the server ------------------------------------------------------------------------------------

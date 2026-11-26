@@ -7,8 +7,9 @@ the runtime has them) as a ``body`` block in a ``teleop.quest_state.v1`` record,
 (metres), quaternion ``[x, y, z, w]``. Per-joint ``flags`` are ``XrSpaceLocationFlags``: 1 orientation valid,
 2 position valid, 4 orientation tracked, 8 position tracked.
 
-Nothing downstream uses it yet: teleop and the WBC ignore the block (it is parsed by the reader and summarised on the
-node's ``/state``; recordings keep it with the rest of each frame).
+The reader parses it (summarised on the node's ``/state``; recordings keep it with the rest of each frame). Teleop
+uses it only when asked: the base hint's chest / hips source (``hint_source.py``) and the elbow-swivel hint
+(``swivel.py``).
 
 ``parse_body(frame)`` returns None without a block (older headsets, ``--body`` off) or with a newer schema version
 (forward compatible), and raises ``BodyError`` on a malformed v1 block.
@@ -261,13 +262,14 @@ def _elbow(shoulder: np.ndarray, wrist: np.ndarray, side: float) -> np.ndarray:
 
 def plausible_skeleton(head_p_op: Sequence[float], yaw: float, hands_op: dict, *,
                        neck_worn: bool = True, chest_yaw: Optional[float] = None, hips_yaw: Optional[float] = None,
-                       hips_shift: Sequence[float] = (0.0, 0.0)) -> dict:
+                       hips_shift: Sequence[float] = (0.0, 0.0), swivel: Optional[dict] = None) -> dict:
     """A plausible upper body in operator FLU (metres), from the headset pose and the controller positions:
     joint id -> ``(p, R)`` (FLU). ``neck_worn``: the headset hangs on the neck (our operators), so the chest is just
     below it and the head above; otherwise the headset is the head. ``hands_op``: side -> wrist position or None
     (the arm then hangs). Orientations are the torso's yaw for the trunk and segment-aligned frames for the arms:
     nominal, not Meta's joint conventions. ``yaw`` is the headset's; ``chest_yaw`` (upper body, shoulders) and
-    ``hips_yaw`` (pelvis, lower spine) default to it; ``hips_shift`` moves the pelvis in the plane (FLU)."""
+    ``hips_yaw`` (pelvis, lower spine) default to it; ``hips_shift`` moves the pelvis in the plane (FLU).
+    ``swivel``: side -> rad, the elbow turned about the shoulder → wrist axis (right-handed) from the IK's choice."""
     def rot(a):
         c, s = math.cos(a), math.sin(a)
         return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
@@ -289,6 +291,12 @@ def plausible_skeleton(head_p_op: Sequence[float], yaw: float, hands_op: dict, *
         wrist = hands_op.get(side)
         wrist = shoulder - (UPPER_ARM + FOREARM - 0.01) * up if wrist is None else np.asarray(wrist, float)
         elbow = _elbow(shoulder, wrist, sgn)
+        psi = (swivel or {}).get(side, 0.0)
+        if psi:
+            ax = (wrist - shoulder) / (np.linalg.norm(wrist - shoulder) or 1.0)
+            v = elbow - shoulder
+            c, s_ = math.cos(psi), math.sin(psi)
+            elbow = shoulder + v * c + np.cross(ax, v) * s_ + ax * float(ax @ v) * (1 - c)
         wrist = elbow + (wrist - elbow) / (np.linalg.norm(wrist - elbow) or 1.0) * min(
             FOREARM, float(np.linalg.norm(wrist - elbow)))
         ru, rf = _frame_along(elbow - shoulder, up), _frame_along(wrist - elbow, up)
