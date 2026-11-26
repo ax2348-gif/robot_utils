@@ -163,7 +163,8 @@ class Humanlike:
         self.arms: dict[str, ArmGeom] = {}
         self.psi_star: dict[str, float] = {}
         self.prox_active: dict[str, float] = {}
-        self.psi_acc: dict[str, float] = {}       # the continuous swivel of the commanded arm (swivel_geom.py)
+        self.psi_acc: dict[str, float] = {}       # the continuous swivel of the commanded arm (swivel_geom.py), base frame
+        self._base_j = m.model.getJointId("base_yaw")   # the base frame: the planar root's last joint (model.py)
         self._acc: dict = {}
         self.hint: dict[str, HintState] = {}      # the operator's swivel hint per arm (while given or fading)
         for name, e in m.ees.items():
@@ -203,7 +204,13 @@ class Humanlike:
             for j in {a.S, a.E, a.W} | {c[1] for c in a.capsules} | {c[2] for c in a.capsules}:
                 self._pos[j] = np.array(m.data.oMi[j].translation)
                 self._J[j] = np.array(pin.getJointJacobian(m.model, m.data, j, pin.LOCAL_WORLD_ALIGNED)[:3])
-            self.psi_acc[a.ee] = self._acc[a.ee].update(self._pos[a.S], self._pos[a.E], self._pos[a.W])
+            # the continuous swivel in the base frame: in the world a base turn moves the S-W line about the vertical,
+            # and parallel transport along that path is not the rigid rotation (it differs by ~dyaw cos(the line's
+            # angle to the vertical)), so the swivel drifted with no arm motion and the held hint moved the elbow to
+            # "correct" it (the owner, 2026-11-26: the elbows drifted when driving by stick and stayed there). The
+            # steps are invariant under a rotation of both samples, so the hint's gradient (world) is unchanged
+            Tb = m.data.oMi[self._base_j]
+            self.psi_acc[a.ee] = self._acc[a.ee].update(*(Tb.actInv(self._pos[j]) for j in (a.S, a.E, a.W)))
 
     def _p(self, j: int):
         return self._pos[j], self._J[j]
