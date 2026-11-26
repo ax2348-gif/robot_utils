@@ -396,7 +396,10 @@ class Humanlike:
                     u = (1 - al) * u + al * v_hand / sp
                     u = u / max(np.linalg.norm(u), 1e-9)
             lo, hi = math.radians(cfg.swivel_range[0]), math.radians(cfg.swivel_range[1])
-            tgt = swivel_target(S, E, W, u, a.sign, lo, hi, cfg.swivel_beta)
+            # down: the relaxed arm, the elbow hanging below the S-W line (psi 0 is the world's down projected onto
+            # its normal plane), within the range; else the transmission-maximising swivel toward u
+            tgt = min(max(0.0, lo), hi) if cfg.swivel_dir == "down" else swivel_target(S, E, W, u, a.sign, lo, hi,
+                                                                                       cfg.swivel_beta)
             status, room = "ok", None
             if cfg.swivel_limit_aware and tg is not None:
                 psi_t, status, room = self._feasible_target(name, base, tg, tgt, t)

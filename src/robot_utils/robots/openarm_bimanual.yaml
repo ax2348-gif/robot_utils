@@ -100,13 +100,16 @@ description:
         # (the jaws in the sagittal plane, the camera turned inward) leaves Anvil's wrist at 9 % of its range, and that
         # hand pose at best at 17.7 % (whose null-space swivel then runs the wrist into its limits: the WBC's swivel
         # tests fail there); the jaws are now turned 19 deg about the tool from it
-        posture: [-0.244, -0.894, 0.616, 1.868, 0.906, -0.370, -0.920]
+        # the owner's pose (2026-11-26): the upper arm straight down, the forearm horizontal forward (elbow 90 deg),
+        # the tool forward with the wrist camera's side (end_link z) up: the zero pose with joint4 at 90 deg; J2 is
+        # then 10 deg from its limit (the arm along the body). Was [-0.244, -0.894, 0.616, 1.868, 0.906, -0.370, -0.920]
+        posture: [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
         tcp: [-0.0225, 0.0, 0.0]                   # the grasp point: Anvil's hand_tcp (robots/grippers.py anvil)
       arm_right:
         side: right
         type: openarm_v2
         joints: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
-        posture: [0.244, 0.894, -0.616, 1.868, -0.906, 0.370, 0.920]
+        posture: [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
         tcp: [-0.0225, 0.0, 0.0]
 sim:
   scene:
@@ -121,13 +124,13 @@ sim:
       # 7 joints: the start pose (the nominal posture) and the motors' estimates per joint (DM8009, DM8009, DM4340,
       # DM4340, DM4310 x 3: the reBot's 4340 / 4310 values, the 8009 as the 4340 x 1.5; ESTIMATES)
       arm_left:
-        start_q: [-0.244, -0.894, 0.616, 1.868, 0.906, -0.370, -0.920]
+        start_q: [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
         dynamic:
           armature: [0.045, 0.045, 0.03, 0.03, 0.001, 0.001, 0.001]
           viscous: [0.15, 0.15, 0.1, 0.1, 0.02, 0.02, 0.02]
           coulomb: [0.5, 0.5, 0.4, 0.4, 0.05, 0.05, 0.05]
       arm_right:
-        start_q: [0.244, 0.894, -0.616, 1.868, -0.906, 0.370, 0.920]
+        start_q: [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
         dynamic:
           armature: [0.045, 0.045, 0.03, 0.03, 0.001, 0.001, 0.001]
           viscous: [0.15, 0.15, 0.1, 0.1, 0.02, 0.02, 0.02]

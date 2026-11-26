@@ -39,7 +39,7 @@ GREEN, YELLOW, RED = (0.25, 0.9, 0.45), (1.0, 0.85, 0.2), (1.0, 0.25, 0.2)
 @dataclass
 class AidsConfig:
     ghost: bool = True
-    ghost_alpha: float = 0.35
+    ghost_alpha: float = 0.15             # see-through (0.35 was clutter with Anvil's detailed gripper, 2026-11-26)
     ghost_pos_red: float = 0.05            # m: target - measured at which the ghost is fully red
     ghost_rot_red: float = math.radians(20)  # rad
     ghost_ttl: float = 0.3                 # s: hidden when not posted again within it

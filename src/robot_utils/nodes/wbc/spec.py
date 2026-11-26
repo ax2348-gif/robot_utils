@@ -113,7 +113,8 @@ class Config:
     null_mode: str = "humanlike"
     w_swivel: float = 1.0           # the swivel attractor's weight (priority: proximity > swivel > effort > centering)
     k_swivel: float = 1.0           # 1/s: the swivel's convergence rate
-    swivel_dir: str = "head"        # the manipulability direction: head | torso | motion (humanlike.py)
+    swivel_dir: str = "head"        # the manipulability direction: head | torso | motion; down = no direction, the
+                                    # elbow hangs below the S-W line (psi* 0: the relaxed arm; humanlike.py)
     swivel_range: tuple = (-20.0, 100.0)   # deg: the swivel target's range (0 elbow down, + out)
     swivel_head: tuple = (0.12, 0.0, 1.0)  # m, base_link: the head point (swivel_dir head / motion)
     swivel_torso: tuple = (0.12, 0.0, 0.45)  # m, base_link: the torso centre (swivel_dir torso)
@@ -259,8 +260,8 @@ def make_config(changes: Optional[dict] = None, base: Optional[Config] = None) -
     c = replace(base or Config(), **changes)
     if c.null_mode not in ("humanlike", "nominal"):
         raise ValueError("null_mode must be humanlike or nominal")
-    if c.swivel_dir not in ("head", "torso", "motion"):
-        raise ValueError("swivel_dir must be head, torso or motion")
+    if c.swivel_dir not in ("head", "torso", "motion", "down"):
+        raise ValueError("swivel_dir must be head, torso, motion or down")
     if not c.swivel_range[0] < c.swivel_range[1]:
         raise ValueError("swivel_range must be [low, high] degrees, low < high")
     if not 0 <= c.swivel_hint_flex[0] < c.swivel_hint_flex[1] <= 180:
