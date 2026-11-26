@@ -31,6 +31,7 @@ from .client import (DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, Config, 
                      QuestReader, TeleopClient, WbcStream, assert_caps, close_wbc, open_wbc, quest_ctl,
                      MIRROR_MODES, set_top_speed, top_speed_caps, x_pressed)
 from .episodes import RESET_TIMEOUT, Episodes
+from .haptics import Haptics, NodeSources
 from .sim_aids import AidsConfig, SimAids
 from .eventlog import CAP_BYTES, TeleopEventLog
 from .oplog import OpLog
@@ -266,11 +267,13 @@ class QuestTeleopNode:
         self.reader = QuestReader(self.quest_host, quest_port)
         self.monitor = HeadsetMonitor(self.reader, clock)
         self.oplog = OpLog()
-        self.monitor.on_frame = self.oplog.headset
+        self.haptics = Haptics(NodeSources(self), clock=clock)    # controller vibration (haptics.py)
+        self.monitor.on_frame = self._on_headset_frame
         self.data_dir = data_dir
         self.eventlog = TeleopEventLog(data_dir, log_cap_bytes, clock=clock)
         self.eventlog.listeners.append(self.oplog.event)
         self.eventlog.listeners.append(lambda line: self.hub.state_changed())
+        self.eventlog.listeners.append(self.haptics.on_event)
         self.episodes = Episodes(self, sim, reset_timeout, estimator=estimator)
         self.autostart = bool(autostart and sim)     # the sim: start teleop by itself once the WBC answers
         self.sim = sim
@@ -344,6 +347,7 @@ class QuestTeleopNode:
         self._stop.set()
         for t in self._threads:
             t.join(2)
+        self.haptics.close()
         self.reader.close()
         self.stream.close()
         self.eventlog.close()               # everything queued is written first
@@ -382,6 +386,10 @@ class QuestTeleopNode:
 
     def set_task(self, text: str) -> dict:
         return self.episodes.set_task(text)
+
+    def _on_headset_frame(self, t_rx: float, frame: dict) -> None:
+        self.oplog.headset(t_rx, frame)
+        self.haptics.on_frame(t_rx, frame)
 
     # -- the client's observers (the loop's thread) ----------------------------------------------------------
 
@@ -787,6 +795,10 @@ class QuestTeleopNode:
                 self.monitor.get(timeout=0.02)
                 self.monitor.drain()
             now = self.clock()
+            try:
+                self.haptics.update(now)
+            except Exception:  # noqa: BLE001 (feedback never stops the loop)
+                log.exception("haptics")
             if now >= next_row:
                 next_row = now + ROW_PERIOD
                 self._publish(now, client)
@@ -1021,6 +1033,7 @@ class QuestTeleopNode:
                        "reset_timeout": self.episodes.reset_timeout},
             "latest": self.latest,
             "sim_aids": None if self.aids is None else self.aids.info(),
+            "haptics": self.haptics.info(now),
             "recording": {"enabled": False} if self.recorder is None else self.recorder.info(),
             "episode": self.episodes.open_episode(),
             "episodes": self.episodes.info(),

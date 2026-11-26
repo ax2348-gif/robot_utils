@@ -26,6 +26,11 @@ ROBOT_AR.md "Logged placement"). The eyes are a nominal Quest 3 pair (``replay.a
 a plausible upper body (``body.plausible_skeleton``: the headset worn on the neck, shoulders from the torso, elbows
 from two-link IK to the controllers), the default joint set, fully tracked, inactive while the head is untracked.
 ``HeadsetState.elbow_swivel`` turns each elbow about its shoulder → wrist axis (the ``elbow`` scenario).
+
+Haptics (quest_env HAPTICS.md): ``--haptics URL`` (the node's ``GET /haptics?stream=1``, e.g.
+``http://127.0.0.1:8080/nodes/quest_teleop/haptics?stream=1``) reads the node's ``teleop.quest_haptics.v1`` lines
+like the headset (``HapticsStream``) and plays them with ``HapticsPlayer``, a port of the headset's player, ticked
+once per frame; every frame then carries the ``haptics`` block (the ack). Without it: an older build, no block.
 """
 from __future__ import annotations
 
@@ -594,20 +599,203 @@ SCENARIOS: dict[str, Callable[[], list]] = {"demo": demo_scenario, "record": rec
                                             "mirror": mirror_scenario, "elbow": elbow_scenario}
 
 
+# -- haptics: the headset's player, ported -----------------------------------------------------------------------
+
+HAPTICS_SCHEMA = "teleop.quest_haptics.v1"
+
+
+class HapticsPlayer:
+    """A port of quest_env native/haptics.h (``haptics::Player``): the node's ``teleop.quest_haptics.v1`` lines in,
+    vibration commands out, one ``tick`` per XR frame. Pulses play once (by id, per epoch), ``delay_s`` after they
+    are first seen; a pulse older than ``MAX_AGE_S`` on arrival is skipped; a newer group on a hand replaces its
+    pulses still waiting. A level plays (re-applied in ``LEVEL_CHUNK_S`` pieces) until its line's ``ttl_s`` runs out;
+    pulses play over it. ``played`` logs every command (``t``, ``hand``, ``action`` apply / stop, ``amplitude``,
+    ``duration_s``, ``frequency_hz``, ``id``: the pulse's, None for a level)."""
+
+    MAX_AGE_S = 0.5
+    MAX_TTL_S = 1.0
+    LEVEL_CHUNK_S = 0.1
+    LEVEL_REFRESH_S = 0.05
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.epoch: Optional[str] = None
+        self.last_id = 0
+        self.lines = 0
+        self.bad = 0
+        self.connected = False             # the stream is up (HapticsStream)
+        self.played: list[dict] = []
+        self._reset_hands()
+
+    def _reset_hands(self) -> None:
+        self.pending = {"left": [], "right": []}          # [(start, pulse)]
+        self.level = {"left": (0.0, 0.0, 0.0), "right": (0.0, 0.0, 0.0)}   # (amplitude, frequency, until)
+        self.playing = {"left": None, "right": None}       # ("pulse", end) | ("level", amplitude, refresh)
+
+    def block(self) -> dict:
+        """The ``haptics`` block of each frame (the node's capability check and ack)."""
+        with self.lock:
+            return {"schema": HAPTICS_SCHEMA, "epoch": self.epoch, "last_id": self.last_id,
+                    "connected": self.connected}
+
+    def receive(self, line: str, now: Optional[float] = None) -> bool:
+        now = self.clock() if now is None else now
+        try:
+            m = json.loads(line)
+            ok = isinstance(m, dict) and m.get("schema") == HAPTICS_SCHEMA and isinstance(m.get("hands"), dict)
+        except ValueError:
+            ok = False
+        with self.lock:
+            if not ok:
+                self.bad += 1
+                return False
+            self.lines += 1
+            epoch = str(m.get("epoch"))
+            if epoch != self.epoch:
+                self.epoch, self.last_id = epoch, 0
+                self._reset_hands()
+            ttl = min(max(float(m.get("ttl_s") or 0.0), 0.0), self.MAX_TTL_S)
+            top = self.last_id
+            for hand in ("left", "right"):
+                h = m["hands"].get(hand)
+                if not isinstance(h, dict):
+                    continue
+                lv = min(max(float(h.get("level") or 0.0), 0.0), 1.0)
+                self.level[hand] = (lv, float(h.get("frequency_hz") or 0.0), now + ttl)
+                for p in sorted(h.get("pulses") or [], key=lambda p: p["id"]):
+                    if p["id"] <= self.last_id:
+                        continue
+                    top = max(top, p["id"])
+                    if float(p.get("age_s") or 0.0) > self.MAX_AGE_S:
+                        continue
+                    q = self.pending[hand]
+                    q[:] = [x for x in q if x[1]["group"] == p["group"]]     # a newer group replaces the waiting
+                    q.append((now + float(p.get("delay_s") or 0.0), p))
+            self.last_id = top
+            return True
+
+    def tick(self, now: Optional[float] = None) -> list[dict]:
+        now = self.clock() if now is None else now
+        out = []
+        with self.lock:
+            for hand in ("left", "right"):
+                q, cur = self.pending[hand], self.playing[hand]
+                due = [x for x in q if x[0] <= now]
+                if due:
+                    q[:] = [x for x in q if x[0] > now]
+                    p = due[-1][1]
+                    out.append({"t": now, "hand": hand, "action": "apply", "amplitude": p["amplitude"],
+                                "duration_s": p["duration_s"], "frequency_hz": p.get("frequency_hz", 0.0),
+                                "id": p["id"]})
+                    self.playing[hand] = ("pulse", now + p["duration_s"])
+                    continue
+                if cur is not None and cur[0] == "pulse" and now < cur[1]:
+                    continue
+                amp, freq, until = self.level[hand]
+                if amp > 0 and now < until:
+                    if cur is None or cur[0] != "level" or cur[1] != amp or now >= cur[2]:
+                        out.append({"t": now, "hand": hand, "action": "apply", "amplitude": amp,
+                                    "duration_s": self.LEVEL_CHUNK_S, "frequency_hz": freq, "id": None})
+                        self.playing[hand] = ("level", amp, now + self.LEVEL_REFRESH_S)
+                elif cur is not None:
+                    if cur[0] == "level":
+                        out.append({"t": now, "hand": hand, "action": "stop", "amplitude": 0.0, "duration_s": 0.0,
+                                    "frequency_hz": 0.0, "id": None})
+                    self.playing[hand] = None
+            self.played += out
+        return out
+
+    def disconnected(self) -> None:
+        """The stream lost: nothing more plays (the native app stops the controllers too)."""
+        with self.lock:
+            self.connected = False
+            stop = [h for h, c in self.playing.items() if c is not None and c[0] == "level"]
+            self._reset_hands()
+            self.played += [{"t": self.clock(), "hand": h, "action": "stop", "amplitude": 0.0, "duration_s": 0.0,
+                             "frequency_hz": 0.0, "id": None} for h in stop]
+
+
+class HapticsStream:
+    """The headset's haptics client, like quest_env native/haptics.h's: one long ``GET <url>`` (the node's
+    ``/haptics?stream=1``), each line into ``player.receive``; reconnects (250 ms, then up to 2 s) and drops the
+    connection after ``STALL_S`` without a byte (the node writes a line at least every second)."""
+
+    STALL_S = 2.0
+
+    def __init__(self, url: str, player: HapticsPlayer):
+        self.url, self.player = url, player
+        self.error: Optional[str] = None
+        self.connects = 0
+        self._stop = threading.Event()
+        self._resp = None
+        self._thread = threading.Thread(target=self._run, name="fake-headset-haptics", daemon=True)
+
+    def start(self) -> "HapticsStream":
+        self._thread.start()
+        return self
+
+    def close(self) -> None:
+        self._stop.set()
+        r = self._resp
+        if r is not None:
+            try:
+                r.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._thread.join(3)
+
+    def _run(self) -> None:
+        import urllib.request     # noqa: PLC0415
+        backoff = 0.25
+        while not self._stop.is_set():
+            try:
+                with urllib.request.urlopen(self.url, timeout=self.STALL_S) as r:
+                    self._resp = r
+                    self.connects += 1
+                    with self.player.lock:
+                        self.player.connected = True
+                    backoff = 0.25
+                    for raw in r:
+                        if self._stop.is_set():
+                            break
+                        self.player.receive(raw.decode(errors="replace"))
+            except Exception as e:  # noqa: BLE001 (any transport error: reconnect)
+                self.error = f"{type(e).__name__}: {e}"[:200]
+            finally:
+                self._resp = None
+            self.player.disconnected()
+            self._stop.wait(backoff)
+            backoff = min(2.0, backoff * 2)
+
+
 # -- the server ------------------------------------------------------------------------------------
 
 
 class FakeHeadsetServer:
-    """TCP server sending one JSON line per frame to every connected client (like the native app)."""
+    """TCP server sending one JSON line per frame to every connected client (like the native app). With
+    ``haptics_url`` (the node's ``/haptics?stream=1``) it plays the node's haptics like the headset: ``self.haptics``
+    (a ``HapticsPlayer``) fed by ``self.haptics_stream``, ticked once per frame sent, and every frame carries the
+    ``haptics`` block. Without: an older build (no block)."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 0):
+    def __init__(self, host: str = "127.0.0.1", port: int = 0, haptics_url: Optional[str] = None):
         self.sock = socket.create_server((host, port))
         self.port = self.sock.getsockname()[1]
         self.clients: list[socket.socket] = []
         self.lock = threading.Lock()
         self.sent = 0
+        self.haptics: Optional[HapticsPlayer] = None
+        self.haptics_stream: Optional[HapticsStream] = None
+        if haptics_url:
+            self.start_haptics(haptics_url)
         self._stop = threading.Event()
         threading.Thread(target=self._accept, name="fake-headset-accept", daemon=True).start()
+
+    def start_haptics(self, url: str) -> HapticsPlayer:
+        """Play the node's haptics from its stream at ``url`` from now on (the frames carry the block)."""
+        self.haptics = HapticsPlayer()
+        self.haptics_stream = HapticsStream(url, self.haptics).start()
+        return self.haptics
 
     def _accept(self):
         while not self._stop.is_set():
@@ -625,6 +813,9 @@ class FakeHeadsetServer:
             return len(self.clients)
 
     def send(self, frame: dict) -> None:
+        if self.haptics is not None:
+            self.haptics.tick()
+            frame = {**frame, "haptics": self.haptics.block()}
         line = (json.dumps(frame, separators=(",", ":")) + "\n").encode()
         with self.lock:
             for c in list(self.clients):
@@ -647,6 +838,8 @@ class FakeHeadsetServer:
 
     def close(self) -> None:
         self._stop.set()
+        if self.haptics_stream is not None:
+            self.haptics_stream.close()
         self.drop_clients()
         self.sock.close()
 
@@ -692,10 +885,13 @@ def main():
                                                 "robot_ar block of each record)")
     ap.add_argument("--body", choices=("off", "core", "all"), default="off",
                     help="add the body tracking block (quest_env BODY_TRACKING.md) with these joints")
+    ap.add_argument("--haptics", metavar="URL",
+                    help="play the node's haptics like the headset: its GET /haptics?stream=1 URL (e.g. "
+                         "http://127.0.0.1:8080/nodes/quest_teleop/haptics?stream=1)")
     ap.add_argument("--wait-client", action="store_true",
                     help="start the scenario only once a client is connected")
     args = ap.parse_args()
-    server = FakeHeadsetServer(args.host, args.port)
+    server = FakeHeadsetServer(args.host, args.port, haptics_url=args.haptics)
     print(f"fake headset on {args.host}:{server.port}, scenario {args.scenario} at {args.rate} Hz", flush=True)
     ar = ArView(SimResetSeq(args.ar)) if args.ar else None
     try:

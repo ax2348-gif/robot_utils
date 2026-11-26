@@ -37,6 +37,9 @@ canvas.ru-plot{width:100%;height:70px}
 #events{max-height:160px;overflow:auto;font-size:12px}
 .lim{border-left:2px solid var(--rule);padding-left:8px;margin:6px 0}
 .lim.on{border-left-color:var(--caution)}
+.cues{display:grid;grid-template-columns:auto 1fr auto auto;gap:3px 8px;align-items:center;font-size:13px;margin-top:6px}
+.cues input[type=number]{width:58px}
+.cues .ru-muted{font-size:12px}
 </style><script src="../../themes/theme.js"></script>
 </head><body data-page="quest_teleop"><div id="band"></div><div class="ru-wrap">
 <div class="ru-row ru-head">
@@ -100,6 +103,10 @@ canvas.ru-plot{width:100%;height:70px}
     <div class="ru-card" data-panel="hands" data-role="telemetry"><b>Hands</b> <span class="ru-muted">clutch ring · trigger (gripper)</span>
       <div class="hands" id="hands"></div>
     </div>
+    <div class="ru-card" data-panel="haptics" data-role="control"><b>Haptics</b> <span class="ru-muted">controller vibration</span>
+      <div class="ctl"><button class="ru" id="hapon">Haptics: on</button><span class="ru-muted" id="hapnote"></span></div>
+      <div class="cues" id="cues"></div>
+    </div>
     <div class="ru-card" data-panel="wbc" data-role="telemetry"><b>WBC</b>
       <div class="lim" id="lim"></div>
       <div class="kv" id="wbc"></div>
@@ -141,6 +148,19 @@ $("#setspeed").onclick = async () => {
   try { err(""); await RU.api("top_speed", {method: "POST", body: {max_speed: +$("#vmax").value, max_omega: +$("#wmax").value}}); }
   catch(e){ err(e.message); }
 };
+let hapOn = true, cuesBuilt = false;
+const hapCfg = body => RU.api("haptics/config", {method: "POST", body}).catch(e => err(e.message));
+$("#hapon").onclick = () => hapCfg({enabled: !hapOn});
+function buildCues(C) {   // once: the cue rows (their state is refreshed from /state)
+  $("#cues").innerHTML = Object.entries(C).map(([k, c]) => `<label title="${esc(c.doc)}"><input type="checkbox" data-cue="${k}"> ${k}</label>
+    <span class="ru-muted">${c.kind === "level" ? "continuous" : "pulse"}</span>
+    <input type="number" min="0" max="1" step="0.05" data-amp="${k}" title="amplitude 0..1">
+    <button class="ru" data-test="${k}" title="play it now on both hands (even when off)">Test</button>`).join("");
+  document.querySelectorAll("[data-cue]").forEach(b => b.onchange = () => hapCfg({cues: {[b.dataset.cue]: {enabled: b.checked}}}));
+  document.querySelectorAll("[data-amp]").forEach(b => b.onchange = () => hapCfg({cues: {[b.dataset.amp]: {amplitude: +b.value}}}));
+  document.querySelectorAll("[data-test]").forEach(b => b.onclick = () => RU.api("haptics/test", {method: "POST", body: {cue: b.dataset.test}}).catch(e => err(e.message)));
+  cuesBuilt = true;
+}
 const esc = s => String(s === null || s === undefined ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const f = (v, n) => v === null || v === undefined || !isFinite(v) ? "–" : Number(v).toFixed(n);
 const STEPS = [["released", "released", "good"], ["engaged", "engaged", "good"], ["needs_release", "needs release", "bad"],
@@ -252,6 +272,22 @@ RU.sse("events", s => {
       <div style="flex:1"><div>${k}${s.config.hands ? (s.config.hands[k] ? ` <span class="ru-muted">(${esc(TH[k] ? TH[k].ee : s.config.hands[k])}${TH[k] && TH[k].mirrored ? ", mirrored" : ""}${TH[k] && TH[k].base ? ", base" : ""})</span>` : "") : k === s.config.hand ? ` <span class="ru-muted">(${s.config.ee === "arm" ? "arm" : s.config.ee})</span>` : ""}</div>
       <div class="ru-muted" style="font-size:12px">${!h.valid ? "not tracked" : h.engaged ? "engaged" : h.needs_release ? "release first" : "released"}</div>
       <div class="grip" title="trigger ${g === null ? "–" : g.toFixed(2)}"><i style="left:calc(${g === null ? 0 : g * 100}% - 1px);${g === null ? "display:none" : ""}"></i></div></div></div>`; }).join("");
+  // haptics
+  { const HP = s.haptics || {}, HS = HP.headset || {};
+    if (!cuesBuilt && HP.cues) buildCues(HP.cues);
+    hapOn = !!HP.enabled;
+    $("#hapon").textContent = "Haptics: " + (hapOn ? "on" : "off"); $("#hapon").classList.toggle("live", hapOn);
+    for (const [k, c] of Object.entries(HP.cues || {})) {
+      const cb = document.querySelector(`[data-cue="${k}"]`), am = document.querySelector(`[data-amp="${k}"]`);
+      if (cb) { cb.checked = c.enabled; cb.disabled = !hapOn; }
+      if (am && document.activeElement !== am) am.value = c.amplitude;
+    }
+    const A = HP.ack_ms, lv = HP.levels || {};
+    $("#hapnote").textContent = (HP.readers ? "the headset reads them" + (HS.capable ? "" : " (no ack in its frames)")
+                                 : H.connected ? "the headset does not read them (an older build, or --ar off)" : "no headset")
+      + (A ? ` · round trip ${f(A.median, 0)} ms (max ${f(A.max, 0)})` : "")
+      + (lv.left > 0 || lv.right > 0 ? ` · buzzing: ${["left", "right"].filter(h => lv[h] > 0).map(h => h + " (" + HP.level_cue[h] + ")").join(", ")}` : "");
+  }
   // WBC
   const lim = W.limited_by && W.limited_by !== "none";
   $("#lim").className = "lim" + (lim ? " on" : "");

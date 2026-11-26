@@ -561,7 +561,9 @@ start charge's decision is not streamed), `solves`, `wheel_max`, per EE the targ
 `_err_pos`, `_err_rot`, `_ff_scale`, `_target_id`, `_manip`, `_reach`, `_q_cmd1..6`, `_qd1..6`; then `armed`,
 `tick_period` (ms), `tick_compute` (ms), `overruns`, `late_ticks`; then per EE `_err_meas_pos`, `_err_meas_rot`,
 `_lead_pos`, `_lead_rot`, `_lead_tau1..6` (above: "Three error numbers"); then per EE `_swivel`, `_swivel_w`
-(above: "The operator's elbow"; NaN for a 6-joint arm). `/state` shows `armed`,
+(above: "The operator's elbow"; NaN for a 6-joint arm); then per EE `_limited_by`: that arm's own binding limit this
+tick (its rows only, the `limited_by` codes: 0 none, 1 reach, 2 manipulability, 4 joint_limit, 7 lead; by the same
+priority; `diag["limited_ees"]`), so the teleop's haptics buzz the hand driving that arm. `/state` shows `armed`,
 `disarm_reason`, `latch`, `tick`, `limited_by`, `hold_reason`, `fault`, the session counters, the inputs, the lead
 bound (`arm.lead`) and the latest row.
 

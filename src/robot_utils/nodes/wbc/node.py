@@ -104,6 +104,8 @@ def stream_fields(ees, dofs=None) -> tuple[list, list, dict]:
         f += [(f"{e}_lead_tau{i}", "Nm") for i in range(1, dofs.get(e, 6) + 1)]
     for e in ees:
         f += [(f"{e}_swivel", "rad"), (f"{e}_swivel_w", "")]
+    for e in ees:
+        f += [(f"{e}_limited_by", "enum")]
     doc = {
         "t_tick": "control tick time, Pi monotonic s (the clock of target t)",
         "seq": "seq of the latest accepted datagram in force (0 = none)",
@@ -152,6 +154,8 @@ def stream_fields(ees, dofs=None) -> tuple[list, list, dict]:
                        "swivel hint anchors to it); NaN for a 6-joint arm",
         "<ee>_swivel_w": "the operator's swivel hint's weight in force (0..1: the ramped elbow x conf fades times the "
                          "robot elbow's flexion fade; 0 = none, the swivel model alone); NaN for a 6-joint arm",
+        "<ee>_limited_by": "this arm's own limit binding this tick (its rows only; the LIMITED codes, as limited_by): "
+                           "0 none, 1 reach, 2 manipulability, 4 joint_limit, 7 lead",
         "<ee>_lead_tau*": "per arm joint kp (q_cmd - q_meas): the servo's push from the lead (Nm; the lead bound "
                           "keeps it within lead_torque in contact, the measured arm extrapolated over its delay). NaN "
                           "without a measured pose",
@@ -1136,6 +1140,8 @@ class WbcNode:
             hs = ((d.get("swivel") or {}).get(e) or {}).get("hint") or {}
             sc = (d.get("swivel_cont") or {}).get(e)
             row += [nan if sc is None else sc, nan if sc is None else hs.get("weight", 0.0)]
+        le = d.get("limited_ees") or {}
+        row += [float(LIMITED.index(le[e])) if e in le else 0.0 for e in self.ees]
         self._last["out"] = out
         self.hub.publish_rows(np.array([row], dtype=np.float64), "tick")
 
