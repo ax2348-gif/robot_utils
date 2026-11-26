@@ -627,3 +627,16 @@ in pure-Python/numpy code here): ~1 ms p50, ~1.5 ms p99 of the 10 ms tick.
 
 The base fence; the MPC; a measured `ff_timeout` / `hold_timeout` / `base_start_charge` from teleop sessions; `--udp-host` on
 the robot (the LAN address in `nodes.yaml`).
+
+## Known bugs
+
+- **A released arm near a singularity blocks the base** (found 2026-11-26, sim, OpenArm; deferred). With the hands
+  released, a stick translation barely moves the base, which turns at `band_omega` (0.30 rad/s) instead until the
+  direction frees up. Recording 20261126-025455, 03:08:49–03:09:29: stick (+0.4, −0.7) m/s gave base (+0.03, −0.04,
+  +0.30); the left arm's elbow was nearly straight (J4 4°), and the swerve delivered every command. Cause: released
+  arms ride on world-frame EE targets (the stream's base pose ∘ the relative pose at release, plus a twist
+  feedforward), so each base speed change is a tick of EE error that the arm must absorb. The EE task outweighs the
+  base command in the one QP, and a singular arm cannot absorb motion along its axis. The apparent dependence on world
+  orientation is the travel direction relative to the straight arm. Fix to build: base-relative riding in the WBC (a
+  released arm's EE target in the base frame, so base motion makes no EE error). Workaround: grip, bend that elbow,
+  release.
