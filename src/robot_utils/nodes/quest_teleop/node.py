@@ -29,7 +29,7 @@ from ..common.lease import RequestError
 from ..common.server import EventLog
 from .client import (DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, Config, EpisodeButtons, LocalWbcClient,
                      QuestReader, TeleopClient, WbcStream, assert_caps, close_wbc, open_wbc, quest_ctl,
-                     MIRROR_MODES, TRANSIENT_CLASSES, ResumeConfig, set_top_speed, top_speed_caps, x_pressed)
+                     MIRROR_MODES, TRANSIENT_CLASSES, ResumeConfig, input_class, set_top_speed, top_speed_caps, x_pressed)
 from .episodes import RESET_TIMEOUT, Episodes
 from .sim_aids import AidsConfig, SimAids
 from .eventlog import CAP_BYTES, TeleopEventLog
@@ -424,7 +424,9 @@ class QuestTeleopNode:
             else:
                 kind = "latency"
             self.emit("stale", {"reason": kind, "why": why})
-            self.episodes.abort("stale", why)
+            # a transient the latch holds through keeps the episode (the hold); its escalation aborts it
+            if not (c.latch.tier in ("armed", "hold") and self.resume.transient(input_class(why))):
+                self.episodes.abort("stale", why)
         connected = bool(getattr(self.reader, "connected", False))
         if self._connected_prev and not connected:
             self.episodes.abort("telemetry_loss", "the headset stream closed")
@@ -445,7 +447,6 @@ class QuestTeleopNode:
         elif ev[0] == "hold":                     # a transient: disarmed on the wire, a re-grip resumes
             info = ev[2] if len(ev) > 2 else {}
             self.emit("held", {"reason": ev[1], "class": info.get("class"), "cue": "hold: re-grip to resume"})
-            self.episodes.abort("disarm", ev[1])
             self.events.add(f"hold: {ev[1]} (release and re-grip to resume)", "warn")
         elif ev[0] == "resumed":
             info = ev[2] if len(ev) > 2 else {}
@@ -459,6 +460,7 @@ class QuestTeleopNode:
         elif ev[0] == "escalated":                # the hold became a disarm: Y re-arms
             info = ev[2] if len(ev) > 2 else {}
             self.emit("escalated", {"reason": ev[1], **info, "cue": "disarmed: press Y"})
+            self.episodes.abort("disarm", ev[1])  # the episode survived the hold; a disarm ends it
             self.events.add(f"hold escalated to a disarm: {ev[1]} (press Y)", "warn")
         elif ev[0] == "pairing":                  # the mirror pairing locked at an engagement
             d = ev[1]

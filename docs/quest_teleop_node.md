@@ -119,6 +119,11 @@ the event log; the Pi records nothing else).
   `fault` (the WBC's stream or `/state`), `stale` (staleness / latency / rate), `telemetry_loss` (the headset stream
   closed), `b_hold`, `teleop_stop` (Stop, the watchdog, an error, the node shutting down), `reset` (the sim reset
   failed or timed out). Aborted episodes are kept by the script (training filters on the reason).
+  **A hold keeps the episode** (the re-grip resume tiers): a transient dropout the latch holds through (`held`) does
+  not abort, nor does its `stale` event; the episode goes on through the hold and the resume. A hold that escalates
+  (`escalated`: past the grace window, or serious) aborts it as `disarm`. With `--no-resume` (or the class off),
+  every dropout aborts as before (`stale` / `disarm`). Training can cut the held stretches from the `held` /
+  `resumed` events.
 - **The sim** (`--sim sim` in the sim stack): A first resets the world, one press for the operator: disarm (sent at
   once; Y presses are refused until the sequence ends) -> WBC `POST /disable` (arm and swerve disabled, the
   joint-channel session closed) -> `POST /scene/reset` on the sim (`sim_reset` with its `reset_seq`) -> wait for the
