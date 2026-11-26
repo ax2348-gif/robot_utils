@@ -433,6 +433,12 @@ class Config:
     stick_shape: bool = True          # open_wbc: take stick_accel / stick_alpha from the WBC's caps
     stick_accel: float = 0.0          # m/s^2, the shaped stick translation's rate of change (0: unshaped)
     stick_alpha: float = 0.0          # rad/s^2, the shaped stick yaw's rate of change (0: unshaped)
+    # headroom so the base can catch up (the owner, 2026-11-26): with the ramp at the base's own accel limit and the
+    # stick's full scale at its speed cap, a base that starts late (latency, steering, the start charge) could never
+    # close the gap, and the arm trailed it until the stick was released
+    stick_accel_frac: float = 0.75    # open_wbc: stick_accel / stick_alpha = this x the WBC's max_accel / max_alpha
+    stick_speed_frac: float = 0.85    # engaged: the stick's full scale = this x stick_max_speed / stick_max_omega (the
+                                      # WBC's caps stay at those)
     mirror: str = "off"               # two hands: the hand-to-arm pairing, MIRROR_MODES (``MultiCore.set_mirror``)
     # the base hint's source (module docstring; hint_source.py): head (the default, raw) | chest | hips
     hint_source: str = "head"
@@ -777,7 +783,7 @@ class TeleopCore:
         self._last_ns = ns if isinstance(ns, int) else None
         if self.eng is None or dt <= 0 or self.eng.captured_now:
             return                       # the capture frame: the offset stays zero (engaging never moves the robot)
-        v = self.stick_v(frame["control_intent"])
+        v = [x * self.cfg.stick_speed_frac for x in self.stick_v(frame["control_intent"])]
         if not self.eng.tether_on:           # the ramp (``_shape``) is the untethered alternative; tethered, the raw
             v = self._shape(v, dt)           # stick goes to the base and the tether bounds the reference instead
         base = self._commanded_base(now) if self.eng.tether_on else None

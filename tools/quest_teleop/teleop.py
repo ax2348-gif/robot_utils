@@ -289,9 +289,9 @@ def open_wbc(wbc: WbcClient, cfg: Config) -> dict:
     try:                                  # the engaged stick ramps at the base's own limits (body_frozen ``_shape``)
         cur = wbc.get_config()
         if cfg.stick_shape and cur.get("max_accel"):
-            cfg.stick_accel = float(cur["max_accel"])
+            cfg.stick_accel = cfg.stick_accel_frac * float(cur["max_accel"])
         if cfg.stick_shape and cur.get("max_alpha"):
-            cfg.stick_alpha = float(cur["max_alpha"])
+            cfg.stick_alpha = cfg.stick_accel_frac * float(cur["max_alpha"])
     except Exception:  # noqa: BLE001 (a WBC without them: the defaults)
         pass
     wbc.set_hints(default_hints(cfg))
