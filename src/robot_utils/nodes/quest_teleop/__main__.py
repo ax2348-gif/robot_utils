@@ -47,10 +47,10 @@ def main() -> None:
     p.add_argument("--hands", default=None, metavar="left=EE,right=EE",
                    help="two hands, two arms: each hand's grip clutches its EE (default on a two-arm robot: left -> "
                         "its left arm, right -> its right arm)")
-    p.add_argument("--mirror", choices=("off", "auto", "straight", "mirror"), default="off",
+    p.add_argument("--mirror", choices=("off", "auto", "straight", "mirror"), default="auto",
                    help="two hands: which arm each hand drives, decided when the first hand engages from all released "
-                        "and locked until both release: off (default) / straight = left hand -> left arm; mirror = "
-                        "swapped; auto = mirrored when the robot faces the operator (headings > 90 deg apart); "
+                        "and locked until both release: off / straight = left hand -> left arm; mirror = "
+                        "swapped; auto (default) = mirrored when the robot faces the operator (headings > 90 deg apart); "
                         "switchable on the page while no hand is engaged")
     p.add_argument("--no-head-walk", action="store_true",
                    help="engaged: the base hint follows only the stick offset, not the head's travel and yaw")

@@ -200,9 +200,9 @@ run: `python tools/quest_teleop/fake_headset.py --port 9396 --scenario two_hands
 ### Mirror pairing (`--mirror off|auto|straight|mirror`)
 
 Which arm each hand drives, decided when the first hand engages from all released and locked until both release:
-`off` (default) and `straight` = the mapping above; `mirror` = swapped (the operator's left hand drives the robot's
-right arm); `auto` = mirrored when the operator's and the robot's headings are more than 90° apart (the robot faces
-the operator). Only the pairing changes: the EE motions, the clutch and the riding are as above, and the trigger
+`off` and `straight` = the mapping above; `mirror` = swapped (the operator's left hand drives the robot's right
+arm); `auto` (the node's default) = mirrored when the operator's and the robot's headings are more than 90° apart (the
+robot faces the operator). Only the pairing changes: the EE motions, the clutch and the riding are as above, and the trigger
 follows the paired arm. The page's "pairing" row switches it while no hand is engaged (`POST /mirror/{mode}`, 409
 while one is); `/state` `config.mirror` and `teleop.pairing` (`mode`, `pairing`, `hands`, `locked`, per arm
 `mirror`, the last `decision`); a `pairing` event per decision. Dry run: `--scenario mirror`.
