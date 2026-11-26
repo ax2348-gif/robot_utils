@@ -369,6 +369,12 @@ class Config:
     stick_max_omega: float = 0.9      # rad/s, the right stick at full deflection
     hint_max_speed: float = 0.8       # m/s, the hint velocity clamp (head walking + sticks)
     hint_max_omega: float = 0.9       # rad/s
+    # engaged: the stick velocity that moves the reference (the offset, its feedforward and the base hint's rate) is
+    # ramped at the base's own limits, so the EE target never leads a base that cannot keep up (a step of 0.8 m/s
+    # against max_accel 1 m/s^2 put the reference 0.32 m ahead: the arms reached for it, 2026-11-26). ``open_wbc``
+    # sets these from the WBC's max_accel / max_alpha. 0 = off (the raw stick, as before)
+    stick_accel: float = 1.0          # m/s^2, the shaped stick translation's rate of change
+    stick_alpha: float = 1.5          # rad/s^2, the shaped stick yaw's rate of change
     mirror: str = "off"               # two hands: the hand-to-arm pairing, MIRROR_MODES (``MultiCore.set_mirror``)
     # the base hint's source (module docstring; hint_source.py): head (the default, raw) | chest | hips
     hint_source: str = "head"
@@ -443,6 +449,7 @@ class TeleopCore:
         self.hold_base: Optional[tuple] = None    # released: the command at release relative to the base
         self.last_robot: Optional[RobotState] = None
         self.offset = np.zeros(3)                 # stick offset (x, y, yaw), world; zero at every engagement
+        self.v_shaped = np.zeros(3)               # engaged: the stick velocity ramped at stick_accel / stick_alpha
         self.reg: Optional[np.ndarray] = None    # third person: A = robot ∘ operator⁻¹ (planar), the registration
         self.reg_reset: Optional[float] = None   # the estimator epoch it was made in
         self._click = True                       # the right stick click, last frame (True: wait for a release)
@@ -542,6 +549,7 @@ class TeleopCore:
         eng.head_last = (eng.head_p0.copy(), eng.head_yaw0)
         eng.operator = F.OperatorFrame(eng.head_p0, eng.head_yaw0)
         self.offset = np.zeros(3)
+        self.v_shaped = np.zeros(3)
         eng.ee_anchor = eng.robot.to_local(*eng.target)
         eng.ee_rel = eng.ee_anchor
         eng.hand_anchor = eng.operator.pose(*hp)
@@ -577,6 +585,18 @@ class TeleopCore:
         """After arming: the sticks seen neutral (both, inside the native dead zone)."""
         if not self.sticks_live and sticks_neutral(frame):
             self.sticks_live = True
+
+    def _shape(self, v, dt: float) -> list:
+        """Engaged: the stick velocity ramped toward ``v`` at ``stick_accel`` (the translation, as a vector) and
+        ``stick_alpha`` (the yaw); 0 = that part unshaped. Never clipped by the robot's state: only the rate of change
+        is limited, so a stick held always reaches its full velocity."""
+        cfg, s, v = self.cfg, self.v_shaped, np.asarray(v, float)
+        d = v[:2] - s[:2]
+        n, cap = float(np.linalg.norm(d)), cfg.stick_accel * dt
+        s[:2] = v[:2] if cfg.stick_accel <= 0 or n <= cap else s[:2] + d * (cap / n)
+        cap = cfg.stick_alpha * dt
+        s[2] = v[2] if cfg.stick_alpha <= 0 else s[2] + min(max(v[2] - s[2], -cap), cap)
+        return [float(x) for x in s]
 
     def stick_v(self, intent: dict) -> list:
         """The sticks' base velocity, zero until they were seen neutral after arming."""
@@ -682,7 +702,7 @@ class TeleopCore:
         self._last_ns = ns if isinstance(ns, int) else None
         if self.eng is None or dt <= 0 or self.eng.captured_now:
             return                       # the capture frame: the offset stays zero (engaging never moves the robot)
-        v = self.stick_v(frame["control_intent"])
+        v = self._shape(self.stick_v(frame["control_intent"]), dt)
         yaw = robot.base_yaw if robot is not None else self.eng.robot.yaw
         # stick forward = the robot's forward (headless: the operator's facing, through the registration)
         d_xy = F.rot_z(self._stick_yaw(frame, yaw))[:2, :2] @ np.array(v[:2]) * dt
@@ -774,6 +794,7 @@ class TeleopCore:
         eng.hand_fit = VelocityFit(self.cfg.ff_window, (self.cfg.ff_max_speed, self.cfg.ff_max_omega))
         eng.head_fit = VelocityFit(self.cfg.ff_window, (self.cfg.hint_max_speed, self.cfg.hint_max_omega))
         self.offset = np.zeros(3)
+        self.v_shaped = np.zeros(3)
         if eng.mode == "third":
             if self.reg is None:
                 self._register(frame, "first clutch (no registration yet)")
@@ -985,7 +1006,7 @@ class TeleopCore:
         tw = eng.hand_fit.velocity(6)
         hv = eng.head_fit.velocity(3) if self.cfg.head_walk and eng.head_tracked else np.zeros(3)
         hv[:2] = self._map_rot() @ hv[:2]
-        sv = self.stick_v(self.frame["control_intent"]) if self.frame is not None else [0.0, 0.0, 0.0]
+        sv = self.v_shaped if self.frame is not None else [0.0, 0.0, 0.0]   # the shaped stick (``_shape``)
         yaw = self.last_robot.base_yaw if self.last_robot is not None else eng.robot.yaw
         yaw = self._stick_yaw(self.frame, yaw)
         hv = hv + np.concatenate([F.rot_z(yaw)[:2, :2] @ np.array(sv[:2]), [sv[2]]])
