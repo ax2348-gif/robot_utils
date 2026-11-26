@@ -268,6 +268,8 @@ module, as the scenes to come; `scene.cart_door_setup`: `closer`, `cart_mass`).
   behind the bar for the fingers), its axis 7 cm in from the free edge (0.83 m from the hinge axis). It is lowered
   into the arm's band: a forward grasp reaches x 0.8 m from the base's centre at z ≤ 0.55, 0.78 at 0.65, 0.73 at
   0.70 (IK on the model; a person's handle at ~1.0 m is above the arm). 25 mm in the 49.6 mm `GAP_MAX`.
+- **A second pull bar** at a person's standard handle height, centred **1.05 m** up (z 0.85–1.25), the same tube,
+  posts and axis: for the human-scale OpenArm (shoulders 1.07 m) and for comparing a handle placed for people.
 - **The closer** (on by default, `closer` = its moment holding the door shut, **3.0 N m**; 0 = none, the door stays
   where it is left): a spring (`stiffness` 2.0 N m/rad, `springref` −1.5 rad, i.e. relaxed 1.5 rad past shut, so a
   near-constant moment) — **3.0 N m shut, 4.1 at 30°, 5.1 at 60°, 6.1 at 90°, 6.8 at 110°** — and a closing-speed
