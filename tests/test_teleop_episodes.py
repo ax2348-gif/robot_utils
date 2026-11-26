@@ -275,7 +275,18 @@ def test_abort_on_staleness_and_latency_with_resume_off():
     assert last_abort(env2)[0] == "stale" and env2.events("stale")[-1]["detail"]["reason"] == "latency"
 
 
-def test_abort_on_telemetry_loss(env):
+def test_a_telemetry_blackout_the_latch_holds_through_keeps_the_episode(env):
+    """The reader drops a connection silent for 1 s and reopens it: armed (or holding), the episode goes on."""
+    recording(env)
+    env.node.reader.connected = False
+    env.rig.run(IDLE, 1)
+    assert not env.events("episode_abort") and env.ep.state == "recording"
+
+
+def test_abort_on_telemetry_loss_when_not_resumable():
+    env = Env()
+    env.node.set_resume(enabled=False)
+    env.rig.latch.resume = env.node.resume
     recording(env)
     env.node.reader.connected = False
     env.rig.run(IDLE, 1)

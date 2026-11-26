@@ -98,7 +98,8 @@ def test_armed_is_one_short_pulse_on_both_hands_with_increasing_ids(hx):
 @pytest.mark.parametrize("kind,detail,cue,n", [
     ("disarmed", {"reason": "x"}, "disarmed", 2), ("held", {}, "held", 2), ("hold", {"reason": "input stale"}, "held", 2),
     ("resumed", {}, "resumed", 1), ("resume_refused", {}, "held", 2), ("escalated", {}, "disarmed", 2),
-    ("disabled", {"reason": "x"}, "disabled", 1), ("estop", {"reason": "page"}, "disabled", 1)])
+    ("disabled", {"reason": "x"}, "disabled", 1), ("estop", {"reason": "page"}, "disabled", 1),
+    ("y_refused", {"reason": "a grip is pressed"}, "refused", 3)])
 def test_event_kinds_map_through_the_table(hx, kind, detail, cue, n):
     h, _, _ = hx
     made = h.on_event({"kind": kind, "detail": detail})
@@ -106,7 +107,7 @@ def test_event_kinds_map_through_the_table(hx, kind, detail, cue, n):
     assert [p for p in made if p["hand"] == "left"] and len([p for p in made if p["hand"] == "right"]) == n
     if cue == "disabled":
         assert made[0]["duration_s"] == 0.4
-    if n == 2:
+    if n >= 2:
         right = [p for p in made if p["hand"] == "right"]
         assert right[1]["delay_s"] > right[0]["delay_s"] and right[0]["group"] == right[1]["group"]
 

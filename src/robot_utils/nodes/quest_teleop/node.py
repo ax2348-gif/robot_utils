@@ -437,7 +437,10 @@ class QuestTeleopNode:
                 self.episodes.abort("stale", why)
         connected = bool(getattr(self.reader, "connected", False))
         if self._connected_prev and not connected:
-            self.episodes.abort("telemetry_loss", "the headset stream closed")
+            # a blackout the latch holds through (the reader reopens a silent connection after 1 s: the same headset
+            # session is a gap) keeps the episode; its escalation aborts it
+            if not (c is not None and c.latch.tier in ("armed", "hold") and self.resume.transient("input_gap")):
+                self.episodes.abort("telemetry_loss", "the headset stream closed")
         self._connected_prev = connected
         row, _ = self.stream.latest()
         st = (row or {}).get("state")
@@ -461,6 +464,9 @@ class QuestTeleopNode:
             self.emit("resumed", {"arm_seq": ev[1], **info})
             self.events.add(f"resumed by a re-grip ({info.get('hand')}) after {info.get('after_s')} s: "
                             f"{info.get('cause')}")
+        elif ev[0] == "y_refused":                # a Y press that did not arm: why (the page only showed it)
+            self.emit("y_refused", {"reason": ev[1]})
+            self.events.add(f"Y refused: {ev[1]}", "warn")
         elif ev[0] == "resume_refused":
             info = ev[2] if len(ev) > 2 else {}
             self.emit("resume_refused", {"arm_seq": ev[1], **info})

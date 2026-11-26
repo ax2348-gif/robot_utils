@@ -113,7 +113,8 @@ TRANSIENT_CLASSES = ("input_stale", "input_late", "input_gap", "input_invalid", 
                      "wbc_disarm", "no_command")
 # the WBC's own disarm reasons (its /state disarm_reason) that are short dropouts: everything else is serious
 WBC_TRANSIENT_PREFIXES = ("control tick overrun", "input stale", "estimator: ", "client: armed false")
-SERIOUS_DISCONTINUITIES = ("reconnect", "session", "revision")
+SERIOUS_DISCONTINUITIES = ("session", "revision")   # a "reconnect" alone (the same headset session: the reader
+# reopens a connection silent for 1 s) is a gap, transient: a Wi-Fi blackout over a second was a disarm before
 # the classes judged per frame: present from the frame that showed them until a valid frame with the left controller
 # active (between frames the tick cannot see them)
 FRAME_CLASSES = ("input_invalid", "left_inactive")
@@ -199,6 +200,7 @@ class ArmLatch:
         if self.pending is not None:
             self.pending = None
             self.reason = f"arm cancelled: {why}"
+            self.events.append(("y_refused", why))   # a Y press that enabled but did not arm
 
     def _spoil(self, why: str = "") -> None:
         """The current press is spoiled (Y must be released and pressed again); a pending arm is cancelled."""
@@ -479,6 +481,7 @@ class ArmLatch:
         if why:
             self.reason = f"not armed: {why} (release Y and press again)"
             self._spoil()
+            self.events.append(("y_refused", why))   # logged and felt (the operator can't see the page)
             return
         self.y_count += 1
         if self.y_count < self.cfg.y_frames:

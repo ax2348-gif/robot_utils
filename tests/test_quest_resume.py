@@ -212,12 +212,35 @@ def test_an_estimator_reset_is_never_resumed():
     assert not lt.armed
 
 
-def test_a_reconnect_is_serious():
+def test_a_reconnect_of_the_same_headset_session_holds_and_a_regrip_resumes():
+    """The reader reopens a connection silent for 1 s: a Wi-Fi blackout, the same headset session: a gap."""
     rig, moved = engaged_rig()
     rig.conn += 1                                        # the TCP stream reconnected
     rig.run(IDLE, 3)
-    assert rig.latch.tier == "disarmed"
+    assert rig.latch.tier == "hold" and rig.latch.hold["class"] == "input_gap"
+    rig.run(IDLE, 60)                                    # the gate's window and recovery after the reconnect
     rig.run(moved, 3)
+    assert rig.latch.armed
+
+
+def test_a_new_headset_session_is_serious():
+    rig, moved = engaged_rig()
+    rig.hs.session_base += 1                                  # the headset app restarted
+    rig.run(IDLE, 3)
+    assert rig.latch.tier == "disarmed"
+    rig.run(IDLE, 60)
+    rig.run(moved, 3)
+    assert not rig.latch.armed
+
+
+def test_a_refused_y_press_is_an_event_with_its_reason():
+    rig, moved = engaged_rig()
+    rig.hs.session_base += 1                                  # serious: Y needed
+    rig.run(IDLE, 3)
+    n0 = len(rig.client_events)
+    rig.run(Y(GRIP), 4)                                  # Y with a grip pressed: refused
+    ev = [e for e in rig.client_events[n0:] if e[0] == "y_refused"]
+    assert len(ev) == 1 and "grip" in ev[0][1]
     assert not rig.latch.armed
 
 
@@ -404,7 +427,7 @@ def test_a_serious_cause_before_the_wbc_confirms_a_resume_escalates():
     rig.wbc.refuse_arm = "arm_far"                       # the resume is sent but not taken yet
     rig.frame(moved)
     assert rig.latch.armed and rig.latch.resuming
-    rig.conn += 1                                        # a reconnect before the WBC row answers
+    rig.hs.session_base += 1                                  # a new headset session before the WBC row answers
     rig.frame(moved)
     assert rig.latch.tier == "disarmed" and kinds(rig)[-1] == "escalated"
 

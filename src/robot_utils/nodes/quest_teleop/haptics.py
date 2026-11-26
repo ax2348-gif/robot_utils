@@ -69,6 +69,7 @@ SHORT = ((0.0, 0.06),)                   # (delay_s, duration_s) per pulse
 TWO_SHORT = ((0.0, 0.06), (0.14, 0.06))
 LONG = ((0.0, 0.4),)
 TAP = ((0.0, 0.04),)
+THREE_TAPS = ((0.0, 0.03), (0.08, 0.03), (0.16, 0.03))
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,8 @@ CUES = {
     "disarmed": CueSpec("pulse", TWO_SHORT, 2, True, 0.6, "disarmed (X, stale input, the WBC's latch): two short"),
     "held": CueSpec("pulse", TWO_SHORT, 2, True, 0.6, "held (the WBC holds: input stale, no lease, ...): two short"),
     "disabled": CueSpec("pulse", LONG, 3, True, 0.8, "the WBC disabled (X, a stop, an e-stop, a fault): one long"),
+    "refused": CueSpec("pulse", THREE_TAPS, 2, True, 0.7, "a Y press that did not arm (the reason is in the event "
+                       "log and on the page): three quick taps"),
     "contact": CueSpec("pulse", TAP, None, True, 0.5, "a gripper closed on something: one tap on the hand driving it"),
     "limit": CueSpec("level", enabled=False, amplitude=0.15,
                      doc="while the WBC limits an arm (reach, manipulability, joint limit): a low buzz on the hand "
@@ -109,6 +112,7 @@ EVENT_CUES: dict = {
     "escalated": ("disarmed", None),           # a hold escalated to a disarm (press Y)
     "disabled": ("disabled", None),
     "estop": ("disabled", None),
+    "y_refused": ("refused", None),            # a Y press that did not arm
 }
 
 

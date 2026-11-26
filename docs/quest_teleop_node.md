@@ -28,8 +28,9 @@ input, a gap, an unfocused frame, the left controller briefly off, the WBC rows 
 a tick overrun, its `hold_timeout`, an unusable estimator pose) **holds**: the robot holds as on a disarm, the
 armed line shows `HOLD — <cause>: release and re-grip to resume` (or `waiting for it to clear (t / 2.0 s)`), and once
 the cause has cleared **a release and re-grip resumes with no Y** (a new `arm_seq`; the WBC's latch and its
-`arm_target_pos/rot` check are unchanged). Longer than `--resume-grace`, or serious (a reconnect, a new session, an
-estimator reset or pose jump, the WBC disabled or in a fault, any other WBC disarm reason): `DISARMED — press Y`.
+`arm_target_pos/rot` check are unchanged). A reconnect of the same headset session (the reader reopens a connection
+silent for 1 s: a Wi-Fi blackout) is a gap, and the episode goes on through it. Longer than `--resume-grace`, or
+serious (a new headset session, an estimator reset or pose jump, the WBC disabled or in a fault, any other WBC disarm reason): `DISARMED — press Y`.
 X, the e-stop, Stop and a sim reset are deliberate: never resumed. The page's **re-grip resume** row: On / Off, the
 grace window, and one toggle per transient class (`input_stale`, `input_late`, `input_gap`, `input_invalid`,
 `left_inactive`, `wbc_stale`, `wbc_disarm`, `no_command`; off: that cause disarms as before); `POST /resume`
@@ -157,7 +158,8 @@ raw edges in valid frames, plus a refused A: `action`, `reason`), `armed` (`arm_
 `stale` (`reason`: staleness / latency / rate; `why`), the tiered recovery's `held` (`reason`, `class`, `cue`: a
 transient put the client in the hold; not the WBC's `hold` above), `resumed` (`arm_seq`, `hand`, `after_s`, `cause`,
 `class`: a re-grip resumed it), `resume_refused` (`arm_seq`, `cause`, `refusals`: the WBC refused the resume; still
-holding), `escalated` (`reason`, `cause`, `class`, `cue`: the hold became a disarm, Y re-arms), `teleop_start` (`session`, `transport`), `teleop_stop`
+holding), `escalated` (`reason`, `cause`, `class`, `cue`: the hold became a disarm, Y re-arms), `y_refused` (`reason`:
+a Y press that did not arm, e.g. input not fresh, a grip pressed, the WBC's state stale; also felt), `teleop_start` (`session`, `transport`), `teleop_stop`
 (`reason`), `sim_reset` (`reset_seq`), `sim_pause` / `sim_resume` (auto pause: `reason`). Episode ids `YYYYMMDD-NNNN` (a counter per local day).
 
 One append-only file per local day, `<data dir>/events-YYYYMMDD.jsonl`; each line is flushed and fsynced as it is
@@ -366,6 +368,7 @@ the round trip cue -> frame acknowledging it. Without `--ar` (or an older quest_
 | held | `hold` (the WBC's; not its echo of a disarm), `held`, `resume_refused` | two short | on, 0.6 |
 | resumed | `resumed` | one short | on, 0.6 |
 | disabled | `disabled`, `estop` | one long (400 ms) | on, 0.8 |
+| refused | `y_refused` (a Y press that did not arm; why: the event and the page) | three quick taps (30 ms) | on, 0.7 |
 | contact | an arm's gripper closing on something: its force limit binding (`g_limiting`) or the jaws stalled short of the goal for 50 ms | one tap (40 ms) on the hand whose trigger drives that gripper | on, 0.5 |
 | limit | the WBC's per-arm `<ee>_limited_by` (reach, manipulability, joint_limit; `limit_kinds`) while armed and that hand engaged; an older WBC: its global `limited_by` on every engaged hand | continuous, held 150 ms past the last limited row | off, 0.15 |
 | grip | in contact | continuous, amplitude x max(0.3, `g_force / g_force_max`) | off, 0.3 |
