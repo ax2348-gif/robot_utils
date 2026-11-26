@@ -374,3 +374,17 @@ def test_a_released_hint_holds_the_elbow_and_the_next_grip_continues_from_there(
     off = T.Run(wmodel, T.POSTURE, HOLD, 800, hint_fn=fn, cfg_over={"swivel_hint_hold": False})
     po = np.array(off.psi_cont["arm_right"])
     assert abs(po[k(3.9)] - po[k(1.9)]) > 0.1                              # without the hold it drifts back
+
+
+def test_the_continuous_swivel_ignores_base_motion(wmodel):
+    """The arm still on a turning, driving base: the continuous swivel stays put (it is measured in the base frame;
+    in the world, parallel transport along the S-W line's turn about the vertical drifted it ~50 deg per 90 deg of
+    yaw, and the held hint swung the elbows while driving by stick)."""
+    from robot_utils.nodes.wbc.humanlike import Humanlike
+    from robot_utils.nodes.wbc.spec import make_config
+    T = _oa()
+    qa = {e: np.array(T.POSTURE[e], float) for e in wmodel.ees}
+    h = Humanlike(wmodel, make_config({}))
+    for k in range(91):
+        h.prepare(wmodel.config((0.3 * k / 90, -0.2 * k / 90, math.radians(k)), qa))
+    assert all(abs(v) < 1e-6 for v in h.psi_acc.values()), h.psi_acc
