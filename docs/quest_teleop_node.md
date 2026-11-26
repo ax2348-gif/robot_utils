@@ -200,6 +200,28 @@ dropped; its frame is used as before.
 Use `body.parse_body(frame)` to read it. `Body.joint("left_elbow")` returns `(p, q_xyzw, flags)` in LOCAL. The
 elbow is OpenXR's "arm lower" joint (ids 11 and 16).
 
+### The base hint's source (`--hint-source head|chest|hips`)
+
+While engaged, the base hint follows the headset by default (`head`). With body tracking it can follow the chest or
+the pelvis (`hips`) instead, smoothed, and falling back to the headset when the body is not usable. The rules are
+in tools/quest_teleop/README.md, "The base hint's source". It applies to the robot and the sim alike, from the next
+grip.
+
+- **Settings.** `--hint-tau`, `--hint-deadband M RAD` and `--hint-min-confidence`.
+- **Page.** "base follows Head / Chest / Hips", with the source in force and the body's confidence.
+- **API.** `POST /hint_source/{head|chest|hips}`.
+- **`/state`.** `config.hint_source`, and `teleop.hint`:
+  - `selected`;
+  - `engaged_source` (this engagement's);
+  - `in_force` (`head` while falling back, null when lost);
+  - `confidence`;
+  - `why_not` (why the selected body source is unusable);
+  - `switches`.
+- **Operator stream.** While teleop runs, a `hint` record per valid headset frame holds all three candidates (head,
+  chest, hips), raw and smoothed, whichever source is selected.
+- **Analysis.** `tools/quest_teleop/hint_analysis.py <recording>` reports jitter at rest, filter lag and head-vs-body
+  yaw divergence.
+
 ### On-device check (not yet done)
 
 The headset is worn on the neck, so Meta's body model sees a "head" about 25 cm low. Before the elbows are used,
@@ -223,7 +245,9 @@ check their quality:
    - its position relative to the shoulder (the elbow should go where it visibly is).
 
    Run the same check once with the headset on the head as a reference.
-4. Look for the failure modes:
+4. Run `tools/quest_teleop/hint_analysis.py` on a recording of standing, reaching with a torso twist and walking.
+   It compares how the head, chest and hips sources jitter and diverge before you choose one.
+5. Look for the failure modes:
    - the elbows frozen or mirrored;
    - the flags dropping to 3 (inferred, not tracked);
    - confidence collapsing in the pull-up or overhead poses;

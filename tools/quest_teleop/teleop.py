@@ -175,7 +175,7 @@ class TeleopClient:
             v = self.gate.check(f)
             now = self.clock()
             self.latch.on_frame(f.data, v, row, t_row, now, self.gate.fresh(now))
-            self.core.on_frame(f.data, v, robot, now)
+            self.core.on_frame(f.data, v, robot, now, getattr(f, "body", None))
             if self.on_frame is not None:
                 self.on_frame(f.data, v, now, self.gate.fresh(now))
             self._latch_events(f.data)

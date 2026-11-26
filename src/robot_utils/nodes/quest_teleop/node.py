@@ -479,6 +479,8 @@ class QuestTeleopNode:
         client.session_opened(info)
         self._hook(client)
         wbc.on_sent = self.oplog.sent
+        # the base hint's three candidates (head, chest, hips; raw and smoothed) per frame, for offline analysis
+        client.core.on_hint = lambda rec: self.oplog.publish({"type": "hint", **rec})
         self.monitor.drain()            # frames from before the start are not this client's
         with self.lock:
             self.wbc, self.client = wbc, client
@@ -502,6 +504,17 @@ class QuestTeleopNode:
             self.events.add(f"mode: {mode} person (from the next grip)")
         self.hub.state_changed()
         return {"mode": self.cfg.mode}
+
+    def set_hint_source(self, source: str) -> dict:
+        """What moves the base hint while engaged: ``head`` (the headset), ``chest`` or ``hips`` (body tracking,
+        smoothed, falling back to the headset). Read at each engagement: applies from the next grip."""
+        if source not in ("head", "chest", "hips"):
+            raise ValueError(f"hint source must be head, chest or hips, not {source!r}")
+        old, self.cfg.hint_source = self.cfg.hint_source, source
+        if source != old:
+            self.events.add(f"base hint source: {source} (from the next grip)")
+        self.hub.state_changed()
+        return {"hint_source": self.cfg.hint_source}
 
     def set_headless(self, on: bool) -> dict:
         """Third person, registered: the left stick moves the robot along the operator's facing (applies at once)."""
@@ -886,6 +899,12 @@ class QuestTeleopNode:
                 "engagements": core.status.engagements if core else 0,
                 "registered": bool(core and core.status.registered),
                 "registration": core.status.registration if core else "",
+                "hint": {"selected": self.cfg.hint_source,
+                         "engaged_source": core.eng.hint_source if core and core.eng else None,
+                         "in_force": core.status.hint_in_force if core else None,
+                         "confidence": core.status.hint_confidence if core else None,
+                         "why_not": (core.status.hint_reason or None) if core else None,
+                         "switches": core.status.hint_switches if core else 0},
                 "sent": dict(w.sent) if w else None, "renew_errors": w.renew_errors if w else None,
                 "transport": w.transport if w else None, "session": w.session if w else None,
                 "wbc_caps": dict(w.caps) if w else None,
@@ -916,7 +935,7 @@ class QuestTeleopNode:
                        "max_latency_ms": round(self.max_latency * 1e3, 1), "min_rate": self.min_rate,
                        "quest_host": self.quest_host, "quest_port": self.quest_port,
                        "ssh_host": self.ssh_host, "ar": self.ar, "scheme": self.scheme, "body": self.body, "hand": cfg.hand, "ee": cfg.ee,
-                       "head_walk": cfg.head_walk, "mode": cfg.mode, "headless": cfg.headless,
+                       "head_walk": cfg.head_walk, "mode": cfg.mode, "hint_source": cfg.hint_source, "headless": cfg.headless,
                        "max_speed": cfg.stick_max_speed, "max_omega": cfg.stick_max_omega, "gripper": cfg.gripper, "stale_ms": round(self.stale_s * 1e3, 1),
                        "ctl_timeout": self.ctl_timeout, "data_dir": self.data_dir, "sim": self.sim,
                        "reset_timeout": self.episodes.reset_timeout},

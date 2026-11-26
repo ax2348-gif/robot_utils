@@ -151,6 +151,15 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
             raise HTTPException(422, "on or off")
         return await asyncio.to_thread(node.aids.set_ghost, state == "on")
 
+    @app.post("/hint_source/{source}", tags=["control"],
+              summary="What moves the base hint while engaged (`head` | `chest` | `hips`; body tracking, smoothed, "
+                      "falling back to the headset); applies from the next grip")
+    async def set_hint_source(source: str):
+        try:
+            return node.set_hint_source(source)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
     @app.post("/headless/{state}", tags=["control"], summary="Headless left stick (`on` | `off`, third person, "
                                                               "registered): the stick moves along the operator's facing")
     async def set_headless(state: str):

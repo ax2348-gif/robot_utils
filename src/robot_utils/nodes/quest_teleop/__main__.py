@@ -47,6 +47,15 @@ def main() -> None:
                    help="third person: the left stick moves the robot along its own forward instead of the "
                         "operator's facing (headless, the default; switchable on the page)")
     p.add_argument("--no-gripper", action="store_true")
+    p.add_argument("--hint-source", choices=("head", "chest", "hips"), default="head",
+                   help="what moves the base hint while engaged: the headset (default), or with body tracking "
+                        "(--body) the chest or the pelvis, smoothed, falling back to the headset (switchable on the "
+                        "page; from the next grip; tools/quest_teleop/README.md)")
+    p.add_argument("--hint-tau", type=float, default=0.15, help="s: body sources' low-pass time constant")
+    p.add_argument("--hint-deadband", type=float, nargs=2, default=(0.02, 0.03), metavar=("M", "RAD"),
+                   help="body sources' deadband: metres in the plane, radians of yaw")
+    p.add_argument("--hint-min-confidence", type=float, default=0.5,
+                   help="body confidence below this: the base hint falls back to the headset")
     p.add_argument("--max-speed", type=float, default=0.8,
                    help="m/s: the left stick's full deflection and the base hint's clamp (the WBC's own caps still "
                         "apply; switchable on the page; default %(default)s)")
@@ -95,7 +104,9 @@ def main() -> None:
     from .server import create_app
     if a.autostart and a.sim in ("none", ""):
         p.error("--autostart is for a sim stack only (--sim)")
-    cfg = Config(hand=a.hand, ee=a.ee, head_walk=not a.no_head_walk, mode=a.mode, headless=not a.no_headless, gripper=not a.no_gripper)
+    cfg = Config(hand=a.hand, ee=a.ee, head_walk=not a.no_head_walk, mode=a.mode, headless=not a.no_headless, gripper=not a.no_gripper,
+                 hint_source=a.hint_source, hint_tau=a.hint_tau, hint_deadband_m=a.hint_deadband[0],
+                 hint_deadband_rad=a.hint_deadband[1], hint_min_confidence=a.hint_min_confidence)
     try:
         set_top_speed(cfg, a.max_speed, a.max_omega)
     except ValueError as e:

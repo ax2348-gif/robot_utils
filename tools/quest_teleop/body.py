@@ -260,24 +260,29 @@ def _elbow(shoulder: np.ndarray, wrist: np.ndarray, side: float) -> np.ndarray:
 
 
 def plausible_skeleton(head_p_op: Sequence[float], yaw: float, hands_op: dict, *,
-                       neck_worn: bool = True) -> dict:
+                       neck_worn: bool = True, chest_yaw: Optional[float] = None, hips_yaw: Optional[float] = None,
+                       hips_shift: Sequence[float] = (0.0, 0.0)) -> dict:
     """A plausible upper body in operator FLU (metres), from the headset pose and the controller positions:
     joint id -> ``(p, R)`` (FLU). ``neck_worn``: the headset hangs on the neck (our operators), so the chest is just
     below it and the head above; otherwise the headset is the head. ``hands_op``: side -> wrist position or None
     (the arm then hangs). Orientations are the torso's yaw for the trunk and segment-aligned frames for the arms:
-    nominal, not Meta's joint conventions."""
-    c, s = math.cos(yaw), math.sin(yaw)
-    rz = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
-    fwd, left, up = rz[:, 0], rz[:, 1], np.array([0.0, 0.0, 1.0])
+    nominal, not Meta's joint conventions. ``yaw`` is the headset's; ``chest_yaw`` (upper body, shoulders) and
+    ``hips_yaw`` (pelvis, lower spine) default to it; ``hips_shift`` moves the pelvis in the plane (FLU)."""
+    def rot(a):
+        c, s = math.cos(a), math.sin(a)
+        return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    rz, rc = rot(yaw), rot(yaw if chest_yaw is None else chest_yaw)
+    rh = rot(yaw if hips_yaw is None else hips_yaw)
+    fwd, left, up = rc[:, 0], rc[:, 1], np.array([0.0, 0.0, 1.0])
     hp = np.asarray(head_p_op, float)
-    neck = hp - (0.0 if neck_worn else 0.15) * up - 0.03 * fwd
+    neck = hp - (0.0 if neck_worn else 0.15) * up - 0.03 * rz[:, 0]
     head = neck + 0.20 * up if neck_worn else hp
     chest = neck - 0.15 * up
-    hips = chest - 0.45 * up
-    out = {JOINT_IDS["root"]: (hips - 0.95 * up, rz), JOINT_IDS["hips"]: (hips, rz),
-           JOINT_IDS["spine_lower"]: (hips + 0.10 * up, rz), JOINT_IDS["spine_middle"]: (hips + 0.22 * up, rz),
-           JOINT_IDS["spine_upper"]: (hips + 0.34 * up, rz), JOINT_IDS["chest"]: (chest, rz),
-           JOINT_IDS["neck"]: (neck, rz), JOINT_IDS["head"]: (head, rz)}
+    hips = chest - 0.45 * up + np.array([hips_shift[0], hips_shift[1], 0.0])
+    out = {JOINT_IDS["root"]: (hips - 0.95 * up, rh), JOINT_IDS["hips"]: (hips, rh),
+           JOINT_IDS["spine_lower"]: (hips + 0.10 * up, rh), JOINT_IDS["spine_middle"]: (hips + 0.22 * up, rh),
+           JOINT_IDS["spine_upper"]: (hips + 0.34 * up, rc), JOINT_IDS["chest"]: (chest, rc),
+           JOINT_IDS["neck"]: (neck, rc), JOINT_IDS["head"]: (head, rz)}
     for side, sgn in (("left", 1.0), ("right", -1.0)):
         scap = chest + 0.07 * sgn * left + 0.04 * up
         shoulder = chest + 0.18 * sgn * left + 0.02 * up
@@ -288,8 +293,8 @@ def plausible_skeleton(head_p_op: Sequence[float], yaw: float, hands_op: dict, *
             FOREARM, float(np.linalg.norm(wrist - elbow)))
         ru, rf = _frame_along(elbow - shoulder, up), _frame_along(wrist - elbow, up)
         p = f"{side}_"
-        out[JOINT_IDS[p + "shoulder"]] = (shoulder, rz)
-        out[JOINT_IDS[p + "scapula"]] = (scap, rz)
+        out[JOINT_IDS[p + "shoulder"]] = (shoulder, rc)
+        out[JOINT_IDS[p + "scapula"]] = (scap, rc)
         out[JOINT_IDS[p + "arm_upper"]] = (shoulder, ru)
         out[JOINT_IDS[p + "arm_lower"]] = (elbow, rf)
         out[JOINT_IDS[p + "hand_wrist_twist"]] = (elbow + 0.8 * (wrist - elbow), rf)

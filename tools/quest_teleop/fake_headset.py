@@ -212,6 +212,13 @@ class HeadsetState:
     focused: bool = True
     session: int = 1
     align: bool = False                  # the A button
+    # the body block (Headset(body=...)): the upper body's and the pelvis's yaw (None: the head's), the pelvis
+    # shifted in the plane (FLU), the confidence and whether the body is tracked at all
+    chest_yaw: Optional[float] = None
+    hips_yaw: Optional[float] = None
+    hips_shift: tuple = (0.0, 0.0)
+    body_confidence: float = 0.9
+    body_active: bool = True
 
 
 def _rpy(r, p, y):
@@ -228,11 +235,13 @@ def head_r_op(yaw: float, pitch: float = 0.0):
     return F.rot_z(yaw) @ F.rot_axis((0, 1, 0), pitch) @ F.C
 
 
-def _body_joints(s: HeadsetState) -> dict:
+def _body_joints(s: HeadsetState, neck_worn: bool = True) -> dict:
     """The plausible skeleton for a state, in LOCAL: id -> (p, R, flags)."""
     hands = {k: (np.asarray(h.pos, float) if h.tracked else None) for k, h in (("left", s.left), ("right", s.right))}
     out = {}
-    for i, (p, r) in B.plausible_skeleton(s.head_pos, s.head_yaw, hands).items():
+    for i, (p, r) in B.plausible_skeleton(s.head_pos, s.head_yaw, hands, neck_worn=neck_worn,
+                                          chest_yaw=s.chest_yaw, hips_yaw=s.hips_yaw,
+                                          hips_shift=s.hips_shift).items():
         pl, rl = to_local(p, r)
         out[i] = (pl, rl, B.VALID | B.TRACKED)
     return out
@@ -242,8 +251,9 @@ class Headset:
     """Builds native-shaped frames from a HeadsetState."""
 
     def __init__(self, body_frozen: bool = True, session_base: int = 1_700_000_000_000_000_000,
-                 ar: Optional["ArView"] = None, body: Optional[str] = None):
+                 ar: Optional["ArView"] = None, body: Optional[str] = None, neck_worn: bool = True):
         self.ar = ar
+        self.neck_worn = neck_worn                                   # the body's headset: on the neck or the head
         self.body = body if body in ("core", "all") else None      # the body block's joint subset; None: no block
         self.intent = NativeIntent(body_frozen)
         self.session_base = session_base
@@ -291,9 +301,10 @@ class Headset:
 
     def body_block(self, s: HeadsetState, time_ns: int) -> dict:
         """The body tracking block for a state (inactive while the head is untracked)."""
-        if not s.head_tracked:
+        if not s.head_tracked or not s.body_active:
             return B.encode({}, active=False, confidence=0.0, time_ns=time_ns, subset=self.body)
-        return B.encode(_body_joints(s), confidence=0.9, time_ns=time_ns, subset=self.body)
+        return B.encode(_body_joints(s, self.neck_worn), confidence=s.body_confidence, time_ns=time_ns,
+                        subset=self.body)
 
 
 class ArView:
@@ -345,6 +356,8 @@ class SimResetSeq:
 
 
 def _lerp(a, b, u):
+    if a is None or b is None:                       # optional fields (the body's yaws): step
+        return a if u < 1 else b
     if isinstance(a, bool) or isinstance(a, int) and isinstance(b, int):
         return a if u < 1 else b
     if isinstance(a, tuple):

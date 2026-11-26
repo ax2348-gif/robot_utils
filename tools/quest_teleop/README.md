@@ -184,6 +184,48 @@ behind, the base about 18 mm (the same QP test). `Config(feedforward=False)` tur
   drive with the sticks, walk and let the robot mirror, or both. Whatever the sticks achieved is in the base pose the
   next engagement captures, so nothing carries over.
 
+### The base hint's source (`Config.hint_source`; `hint_source.py`)
+
+"The head's motion" above is the default source, `head`: the headset, raw, as before. With body tracking
+(quest_env `--body`) the hint can follow the operator's body instead:
+
+- `chest`: the upper body; Meta's chest joint.
+- `hips`: the pelvis, i.e. where the operator walks.
+
+The source is read at each engagement, like the person mode, so a toggle mid-engagement changes nothing until the
+next grip.
+
+A body source has the same structure as the head. It uses its horizontal displacement, read in the engagement's
+operator frame, and its yaw change since the engagement. It drives link 1 (the base reference) and link 2's frame
+(the hand is read relative to it): a head turn alone with the hips selected turns neither the base nor the EE
+target.
+
+**Yaw.** A joint's yaw is the heading of one of its own axes: the most horizontal one, picked when the joint is first
+seen. Only its changes count, so no Meta axis convention is assumed. Height is never used, so the headset can sit
+on the neck or the head.
+
+**Smoothing.** Positions and yaw go through a low-pass (`hint_tau`, 0.15 s), then a deadband: the output trails by
+`hint_deadband_m` (2 cm) and `hint_deadband_rad` (0.03 rad), with no step.
+
+**Fallback.** The head takes over, smoothed the same way, when the body source is not usable:
+- no body block;
+- body not active;
+- confidence below `hint_min_confidence` (0.5);
+- the joint not valid, or not tracked (`hint_require_tracked`).
+
+The body takes back over once it has been usable for `hint_return_s` (0.3 s). Every switch, loss and return starts
+a new segment where the last one ended, so neither the hint nor the target jumps.
+
+**Logging.** All three candidates are computed on every frame, raw and smoothed, whichever source is selected. The
+node logs them as `hint` records in the operator stream.
+
+**Analysis.** `hint_analysis.py <recording>` reports, per candidate:
+- the jitter at rest (yaw-rate std, position mm), raw and smoothed;
+- the filter lag;
+- the yaw divergence between head and body.
+
+It can also recompute the candidates from the headset frames with other filter settings (`--recompute`).
+
 ## The remote-consumer rules (DEMO.md)
 
 Per frame (`quest_stream.QuestGate`): schema and `control_intent` present; a new TCP connection, provider or intent
