@@ -6,6 +6,15 @@ dof: 7
 # the MIT gains: OpenArm's own (openarm_description assets/arm/openarm_v2.0/config/control/control_gains.yaml)
 kp: [70.0, 70.0, 70.0, 60.0, 10.0, 10.0, 10.0]
 kd: [2.75, 2.5, 2.0, 2.0, 0.7, 0.6, 0.5]
+# Notes (2026-11-26), not in force:
+# - the owner's trial, kd x2 on J1-4 and x3 on J5-7 for Anvil's heavier wrist (link7 236 g + a 0.7 kg hand vs Enactic's
+#   ~0.6 kg: about 2x the wrist joints' inertia, so a velocity step's time constant J / kd doubled, 9 -> 18 ms on J5):
+#   kd [5.5, 5.0, 4.0, 4.0, 2.1, 1.8, 1.5] (tmp/anvil-kd 94192f3); reverted
+# - Anvil's own (github.com/anvil-robotics/anvil-loader config/openarm_v2_*.yaml, the 8th value the gripper): Quest
+#   teleop and inference kp [40, 40, 40, 40, 6, 7, 7, 0.1] kd [3.0, 3.0, 3.0, 3.0, 0.2, 0.2, 0.2, 0.04]; leader-follower
+#   (follower) kp [120, 120, 120, 120, 12, 15.5, 12.5, 0.1], same kd; homing kp [20 x4, 5 x4] kd [2.75, 2.5, 0.7, 0.4,
+#   0.7, 0.6, 0.5, 0.1]; gravity torque_scaling [0.9, 0.9, 0.8, 1.0, 0.8, 0.8, 0.8]; control mode position forwarding
+#   (whether a velocity reference is sent is unchecked: without one kd only damps, which may be why their wrist kd is low)
 tau_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]   # the gravity feedforward: the model's torque (no calibration yet)
 # torque limits at the output (N m): the joint efforts (Anvil's URDF, the same as Enactic's
 # config/joint/joint_limits.yaml), the peak torques of the Damiao motors they match: DM8009 (joints 1-2), DM4340 (3-4), DM4310 (5-7) (openarm_can supports these; the mapping
