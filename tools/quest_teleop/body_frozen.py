@@ -371,10 +371,11 @@ class Config:
     hint_max_omega: float = 0.9       # rad/s
     # engaged: the stick velocity that moves the reference (the offset, its feedforward and the base hint's rate) is
     # ramped at the base's own limits, so the EE target never leads a base that cannot keep up (a step of 0.8 m/s
-    # against max_accel 1 m/s^2 put the reference 0.32 m ahead: the arms reached for it, 2026-11-26). ``open_wbc``
-    # sets these from the WBC's max_accel / max_alpha. 0 = off (the raw stick, as before)
-    stick_accel: float = 1.0          # m/s^2, the shaped stick translation's rate of change
-    stick_alpha: float = 1.5          # rad/s^2, the shaped stick yaw's rate of change
+    # against max_accel 1 m/s^2 put the reference 0.32 m ahead: the arms reached for it, 2026-11-26). With
+    # ``stick_shape`` ``open_wbc`` sets the rates from the WBC's max_accel / max_alpha. 0 = that part off (the raw stick)
+    stick_shape: bool = True          # open_wbc: take stick_accel / stick_alpha from the WBC's caps
+    stick_accel: float = 0.0          # m/s^2, the shaped stick translation's rate of change (0: unshaped)
+    stick_alpha: float = 0.0          # rad/s^2, the shaped stick yaw's rate of change (0: unshaped)
     mirror: str = "off"               # two hands: the hand-to-arm pairing, MIRROR_MODES (``MultiCore.set_mirror``)
     # the base hint's source (module docstring; hint_source.py): head (the default, raw) | chest | hips
     hint_source: str = "head"

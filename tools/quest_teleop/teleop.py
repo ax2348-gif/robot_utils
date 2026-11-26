@@ -288,9 +288,9 @@ def open_wbc(wbc: WbcClient, cfg: Config) -> dict:
     assert_caps(wbc, top_speed_caps(cfg))
     try:                                  # the engaged stick ramps at the base's own limits (body_frozen ``_shape``)
         cur = wbc.get_config()
-        if cfg.stick_accel > 0 and cur.get("max_accel"):
+        if cfg.stick_shape and cur.get("max_accel"):
             cfg.stick_accel = float(cur["max_accel"])
-        if cfg.stick_alpha > 0 and cur.get("max_alpha"):
+        if cfg.stick_shape and cur.get("max_alpha"):
             cfg.stick_alpha = float(cur["max_alpha"])
     except Exception:  # noqa: BLE001 (a WBC without them: the defaults)
         pass
