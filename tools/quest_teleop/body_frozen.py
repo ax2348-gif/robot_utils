@@ -113,13 +113,12 @@ newest row are per arm), so the released arms do not move either.
 
 The interface for consumers (the elbow-swivel hint): ``MultiCore.pairing`` ({hand: ee} in force),
 ``MultiCore.mirrored``, ``MultiCore.pairing_info()`` (also in the node's ``/state`` ``teleop.pairing``), and per core
-``TeleopCore.mirrored`` / ``TeleopCore.elbow_sign`` (+1 straight, -1 mirrored; constant for the whole engagement).
-Mirroring reverses handedness, so a swivel angle measured with one convention for both arms (a right-handed angle
-about the shoulder → wrist axis) changes sign: robot swivel delta = ``elbow_sign`` × operator swivel delta, so the
-operator's "elbow outward" gives the robot arm's outward. (A per-side "outward positive" convention needs no sign.)
+``TeleopCore.mirrored`` (constant for the whole engagement). The elbow swivel needs no pairing sign: it is sent
+with the per-side "positive = out" convention (``swivel.SIDE_SIGN``, the WBC's), so the operator's elbow out drives
+the paired robot arm's elbow out in either pairing (mirrored: its mirror image).
 
 The elbow-swivel hint (``Config.elbow_hint``, default off; ``swivel.py``): per engaged hand, the operator's swivel
-change since the engagement, from body tracking, times ``elbow_sign``, sent as the paired EE's ``swivel`` object
+change since the engagement, from body tracking (positive = out), sent as the paired EE's ``swivel`` object
 (``TeleopCore.swivel_out``; ``swivel_info`` for the page). Computed whenever there is a body, sent only when on at
 the engagement's capture and still on. Off: the datagrams are exactly those without it.
 
@@ -473,10 +472,9 @@ class TeleopCore:
         return bool(getattr(self.cfg, "mirrored", False))
 
     @property
-    def elbow_sign(self) -> float:
-        """+1 straight, -1 mirrored: robot elbow-swivel delta = elbow_sign × the operator's (one convention for both
-        arms; mirroring reverses handedness)."""
-        return -1.0 if self.mirrored else 1.0
+    def swivel_sign(self) -> float:
+        """The operator's arm's side sign (swivel.SIDE_SIGN): the right-handed swivel × this is positive out."""
+        return SW.SIDE_SIGN[self.cfg.hand]
 
     # -- the armed latch -------------------------------------------------------------------------
 
@@ -644,7 +642,7 @@ class TeleopCore:
         if self.eng is None or not sw.active or sw.seq != self.eng.swivel_seq or a is None or not a.valid \
                 or sw.ref is None:
             return None
-        return {"seq": sw.seq, "dpsi": round(self.elbow_sign * sw.dpsi, 5) + 0.0, "elbow": round(a.elbow_angle, 4),
+        return {"seq": sw.seq, "dpsi": round(self.swivel_sign * sw.dpsi, 5) + 0.0, "elbow": round(a.elbow_angle, 4),
                 "conf": round(a.conf, 3)}
 
     def swivel_info(self) -> dict:
@@ -653,8 +651,8 @@ class TeleopCore:
         r = self.last_robot
         info = {"hand": self.cfg.hand, "enabled": bool(self.cfg.elbow_hint), "engaged": self.eng is not None,
                 "pending": bool(self.cfg.elbow_hint and self.eng is not None and not self.eng.swivel_on),
-                "elbow_sign": self.elbow_sign, "seq": sw.seq, "straight": sw.straight if sw.active else None,
-                "dpsi": out["dpsi"] if out else (round(self.elbow_sign * sw.dpsi, 5) if sw.ref is not None else None),
+                "seq": sw.seq, "straight": sw.straight if sw.active else None,
+                "dpsi": out["dpsi"] if out else (round(self.swivel_sign * sw.dpsi, 5) if sw.ref is not None else None),
                 "sending": bool(self.swivel_sent), "robot_swivel": r.swivel if r is not None else None,
                 "robot_swivel_w": r.swivel_w if r is not None else None}
         info.update(a.summary() if a is not None else {"valid": False, "reason": "no valid frame", "elbow": None,
@@ -1212,7 +1210,6 @@ class MultiCore:
         return {"mode": self.cfg.mirror, "pairing": "mirror" if self.mirrored else "straight",
                 "hands": self.pairing, "locked": bool(self.engaged),
                 "mirror": {e: c.mirrored for e, c in by_ee.items()},
-                "elbow_sign": {e: c.elbow_sign for e, c in by_ee.items()},
                 "decision": self.decision}
 
     def _set_pairing(self, mirrored: bool) -> None:

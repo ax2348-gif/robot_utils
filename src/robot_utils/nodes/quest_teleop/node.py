@@ -559,7 +559,7 @@ class QuestTeleopNode:
         m = self.cfg.mirror == "mirror" and set(hands) == {"left", "right"}
         pair = {"left": hands["right"], "right": hands["left"]} if m else dict(hands)
         return {"mode": self.cfg.mirror, "pairing": "mirror" if m else "straight", "hands": pair, "locked": False,
-                "mirror": {e: m for e in hands.values()}, "elbow_sign": {e: -1.0 if m else 1.0 for e in hands.values()},
+                "mirror": {e: m for e in hands.values()},
                 "decision": None}
 
     def set_elbow_hint(self, on: bool) -> dict:

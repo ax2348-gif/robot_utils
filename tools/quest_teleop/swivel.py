@@ -8,8 +8,10 @@ to (mirror pairing, ``body_frozen.py``), the datagram's EE carries an optional `
 - ``seq``: new on every engagement of the hand paired to this EE (``SeqCounter``): the WBC re-anchors the robot's
   swivel when it changes. Not the headset's ``engagement_id``: that counts per hand from 0 and restarts with each
   XR session, so after a mirror swap or a new session an EE could see an id it has already seen.
-- ``dpsi``: rad, the operator's swivel change since that engagement, times the pairing's ``elbow_sign`` (+1
-  straight, -1 mirrored: mirroring reverses handedness).
+- ``dpsi``: rad, the operator's swivel change since that engagement, **positive = the elbow moving out** (away from
+  the body), for either arm: the WBC's convention (``wbc/swivel_geom.py``: +1 for the left arm, -1 for the right),
+  so out maps to out whatever the pairing (mirror needs no sign: the operator's left elbow out drives the robot's
+  right elbow out, its mirror image).
 - ``elbow``: rad, the operator's upper-arm–forearm angle (π = straight).
 - ``conf``: 0..1, the body's confidence with the three joints' tracked flags folded in (``arm_sample``).
 
@@ -27,8 +29,9 @@ smooths and anchors the hint to the robot: nothing of that here.
   lag the frame's controller sample), so a body lag cannot read as a swivel; and the controller-to-wrist offset
   depends on how the controller is held. Meta's solver places the wrist from the controller anyway.
 
-**The swivel change** is the elbow's rotation about the shoulder → wrist axis, right-handed (the one convention for
-both arms, as ``TeleopCore.elbow_sign`` expects), accumulated frame by frame by parallel transport: the previous
+**The swivel change** is the elbow's rotation about the shoulder → wrist axis, measured right-handed and then signed
+by the operator's arm (``SIDE_SIGN``: +1 left, -1 right, so positive is out for both), accumulated frame by frame
+by parallel transport: the previous
 elbow direction (the elbow's offset from the axis, normalised) is carried to the new axis by the minimal rotation
 between the two axes, and the step is the signed angle from it to the new elbow direction about the new axis. No
 fixed reference direction (a "down" reference is singular with the arm hanging or raised vertically): the hanging
@@ -55,6 +58,7 @@ JOINTS = {side: (f"{side}_arm_upper", f"{side}_arm_lower", f"{side}_hand_wrist")
 MIN_AXIS_M = 0.05          # shoulder–wrist distance below this: no axis
 MIN_PERP_M = 0.02          # the elbow this close to the axis (elbow angle within ~8° of straight): no direction
 MAX_AXIS_STEP = math.radians(150)   # the axis turned more than this since the last defined sample: restart
+SIDE_SIGN = {"left": 1.0, "right": -1.0}   # right-handed angle x this = positive out (the WBC's swivel_geom sign)
 INFERRED_FACTOR = 0.5      # conf: each joint valid but not position-tracked (inferred) halves the confidence
 
 

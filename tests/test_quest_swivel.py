@@ -109,8 +109,9 @@ def sw_of(cmd, ee="arm"):
 
 
 def test_dpsi_sign_and_magnitude_straight():
-    """Swivelling the right elbow +0.6 rad about the shoulder -> wrist axis (right-handed) gives dpsi +0.6, and -0.4
-    gives -0.4, with the hand still; the elbow angle and the confidence are the body's."""
+    """Swivelling the right elbow +0.6 rad about the shoulder -> wrist axis (right-handed) gives dpsi -0.6 (the right
+    arm's side sign: positive is out), and -0.4 gives +0.4, with the hand still; the elbow angle and the confidence
+    are the body's."""
     rig = Rig(elbow_hint=True)
     rig.arm()
     g = grip(IDLE)
@@ -122,30 +123,31 @@ def test_dpsi_sign_and_magnitude_straight():
     u, v = sh - el, wr - el
     assert s0["elbow"] == pytest.approx(math.acos(u @ v / np.linalg.norm(u) / np.linalg.norm(v)), abs=2e-3)
     c = rig.ramp(g, swivel(g, 0.6))
-    assert sw_of(c)["dpsi"] == pytest.approx(0.6, abs=3e-3) and sw_of(c)["seq"] == s0["seq"]
+    assert sw_of(c)["dpsi"] == pytest.approx(-0.6, abs=3e-3) and sw_of(c)["seq"] == s0["seq"]
     assert sw_of(c)["elbow"] == pytest.approx(s0["elbow"], abs=2e-3)    # a swivel keeps the elbow angle
     c = rig.ramp(swivel(g, 0.6), swivel(g, -0.4), 40)
-    assert sw_of(c)["dpsi"] == pytest.approx(-0.4, abs=3e-3)
+    assert sw_of(c)["dpsi"] == pytest.approx(0.4, abs=3e-3)
     info = rig.core.swivel_info()
     assert info["valid"] and info["sending"] and info["enabled"] and not info["straight"]
 
 
-def test_the_left_arm_and_a_mirrored_pairing_flip_the_sign():
-    """Two hands: the right hand straight drives arm_right with +dpsi; mirrored (the right hand drives arm_left)
-    the same operator motion is sent as -dpsi on arm_left; the released arm carries no swivel. The left elbow's
-    own motion is measured the same way (one right-handed convention)."""
-    for mode, ee, sign in (("straight", "arm_right", 1.0), ("mirror", "arm_left", -1.0)):
+def test_the_pairing_does_not_change_the_sign():
+    """Two hands: the same right-elbow motion is sent with the same dpsi whether the right hand drives arm_right
+    (straight) or arm_left (mirrored): positive is out for every arm, so out maps to out (mirrored: its mirror
+    image) with no pairing sign; the released arm carries no swivel. The left arm's right-handed angle is not
+    negated (its side sign is +1)."""
+    for mode, ee in (("straight", "arm_right"), ("mirror", "arm_left")):
         rig = Rig(hands=HANDS, mirror=mode, elbow_hint=True)
         rig.arm()
         g = grip(IDLE)
         rig.frames(g, 3)
         c = rig.ramp(g, swivel(g, 0.5))
         assert rig.core.pairing["right"] == ee
-        assert sw_of(c, ee)["dpsi"] == pytest.approx(sign * 0.5, abs=3e-3)
+        assert sw_of(c, ee)["dpsi"] == pytest.approx(-0.5, abs=3e-3)
         other = ({"arm_left", "arm_right"} - {ee}).pop()
         assert "swivel" not in c["ees"][other]
         info = rig.core.swivel_info()
-        assert info[ee]["hand"] == "right" and info[ee]["elbow_sign"] == sign and info[ee]["sending"]
+        assert info[ee]["hand"] == "right" and "elbow_sign" not in info[ee] and info[ee]["sending"]
         assert not info[other]["engaged"] and not info[other]["sending"] and info[other]["dpsi"] is None
     rig = Rig(hands=HANDS, elbow_hint=True)
     rig.arm()
@@ -153,6 +155,34 @@ def test_the_left_arm_and_a_mirrored_pairing_flip_the_sign():
     rig.frames(g, 3)
     c = rig.ramp(g, swivel(g, -0.7, "left"))
     assert sw_of(c, "arm_left")["dpsi"] == pytest.approx(-0.7, abs=3e-3)
+
+
+def _outward_raw(side: str) -> float:
+    """The fake skeleton's right-handed swivel (rad) that moves ``side``'s elbow out, away from the body's midline,
+    found from the geometry (not assumed)."""
+    hands = {"left": np.array(IDLE.left.pos), "right": np.array(IDLE.right.pos)}
+    sgn = 1.0 if side == "left" else -1.0          # FLU: +y is the operator's left
+    elbow = B.JOINT_IDS[f"{side}_arm_lower"]
+    lateral = {r: sgn * B.plausible_skeleton((0, 0, 0), 0.0, hands, swivel={side: r})[elbow][0][1]
+               for r in (-0.5, 0.0, 0.5)}
+    assert lateral[0.5] != lateral[-0.5]
+    return 0.5 if lateral[0.5] > lateral[0.0] else -0.5
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("mode", ["straight", "mirror"])
+def test_elbow_out_is_positive_for_either_arm_and_pairing(side, mode):
+    """The WBC's convention (wbc/swivel_geom.py: +1 left, -1 right): the operator's elbow moving out (away from the
+    body) is a positive dpsi on whichever arm that hand drives, straight or mirrored."""
+    raw = _outward_raw(side)
+    rig = Rig(hands=HANDS, mirror=mode, elbow_hint=True)
+    rig.arm()
+    g = grip(IDLE, side)
+    rig.frames(g, 3)
+    c = rig.ramp(g, swivel(g, raw, side))
+    ee = rig.core.pairing[side]
+    assert ee == HANDS[side] if mode == "straight" else ee != HANDS[side]
+    assert sw_of(c, ee)["dpsi"] == pytest.approx(0.5, abs=3e-3)
 
 
 @pytest.mark.parametrize("down", [True, False])
@@ -167,12 +197,12 @@ def test_the_vertical_arm_is_not_singular(down):
     rig.frames(g, 3)
     sk = B.plausible_skeleton((0, 0, 0), 0.0, {"left": None, "right": wrist})
     np.testing.assert_allclose(sk[B.JOINT_IDS["right_arm_upper"]][0], R_SHOULDER, atol=1e-9)   # the axis is vertical
-    c = rig.ramp(g, swivel(g, 2.6), 60)
-    assert sw_of(c)["dpsi"] == pytest.approx(2.6, abs=5e-3)
+    c = rig.ramp(g, swivel(g, 2.6), 60)                          # the right arm: dpsi is minus the right-handed angle
+    assert sw_of(c)["dpsi"] == pytest.approx(-2.6, abs=5e-3)
     c = rig.ramp(swivel(g, 2.6), swivel(g, 4.0), 40)            # past pi: the sum is unbounded
-    assert sw_of(c)["dpsi"] == pytest.approx(4.0, abs=5e-3)
+    assert sw_of(c)["dpsi"] == pytest.approx(-4.0, abs=5e-3)
     c = rig.ramp(swivel(g, 4.0), swivel(g, -1.0), 120)
-    assert sw_of(c)["dpsi"] == pytest.approx(-1.0, abs=5e-3)
+    assert sw_of(c)["dpsi"] == pytest.approx(1.0, abs=5e-3)
 
 
 def test_a_new_seq_per_engagement():
@@ -227,10 +257,10 @@ def test_omitted_without_a_valid_body():
     broken["on"] = True
     c = rig.ramp(swivel(g, 0.3), swivel(g, 0.5), 10)            # the elbow not valid: nothing sent, dpsi held
     assert sw_of(c) is None and rig.core.swivel_info()["reason"] == "right_arm_lower not valid"
-    assert rig.core.swivel_info()["dpsi"] == pytest.approx(0.3, abs=3e-3)
+    assert rig.core.swivel_info()["dpsi"] == pytest.approx(-0.3, abs=3e-3)    # the right arm: minus
     broken["flags"] = B.VALID                                    # inferred, not tracked
     c = rig.frames(swivel(g, 0.5), 1)
-    assert sw_of(c)["dpsi"] == pytest.approx(0.5, abs=3e-3)     # bridged across the gap
+    assert sw_of(c)["dpsi"] == pytest.approx(-0.5, abs=3e-3)    # bridged across the gap
     assert sw_of(c)["conf"] == pytest.approx(0.45)
     broken["on"] = False
     assert sw_of(rig.frames(swivel(g, 0.5), 1))["conf"] == pytest.approx(0.9)
@@ -336,8 +366,8 @@ def wbc_peer():
 
 def test_elbow_scenario_over_the_fake_headset(wbc_peer):
     """End to end (fake_headset ``elbow_scenario``, ``--body core``; the reader parses the body): the right elbow
-    swivels +0.6 then back to +0.2 in the first engagement and -0.4 in the second; the datagrams carry the swivel
-    object with those changes under two seqs, and the client sees the WBC's swivel columns."""
+    swivels +0.6 (right-handed) then back to +0.2 in the first engagement and -0.4 in the second; the datagrams carry
+    the swivel object with those changes, signed positive-out (the right arm: negated), under two seqs, and the client sees the WBC's swivel columns."""
     from quest_teleop.quest_stream import QuestReader
     from quest_teleop.teleop import TeleopClient, close_wbc, open_wbc
     from quest_teleop.wbc_client import WbcClient, WbcStream
@@ -371,7 +401,8 @@ def test_elbow_scenario_over_the_fake_headset(wbc_peer):
     assert len(seqs) == 2, seqs
     first = [s["dpsi"] for s in sws if s["seq"] == seqs[0]]
     second = [s["dpsi"] for s in sws if s["seq"] == seqs[1]]
-    assert first[0] == pytest.approx(0.0, abs=1e-3) and max(first) == pytest.approx(0.6, abs=0.01)
-    assert first[-1] == pytest.approx(0.2, abs=0.01)
-    assert second[0] == pytest.approx(0.0, abs=1e-3) and second[-1] == pytest.approx(-0.4, abs=0.01)
+    # the scenario turns the right elbow right-handed; positive-out flips the right arm's sign
+    assert first[0] == pytest.approx(0.0, abs=1e-3) and min(first) == pytest.approx(-0.6, abs=0.01)
+    assert first[-1] == pytest.approx(-0.2, abs=0.01)
+    assert second[0] == pytest.approx(0.0, abs=1e-3) and second[-1] == pytest.approx(0.4, abs=0.01)
     assert info["robot_swivel"] == pytest.approx(0.3) and info["robot_swivel_w"] == pytest.approx(0.7)

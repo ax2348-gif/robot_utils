@@ -248,19 +248,15 @@ def test_off_is_the_old_behaviour():
     assert cmds["off"] == cmds["straight"]
 
 
-def test_mirror_flag_and_elbow_sign():
+def test_mirror_flag():
     rig = Rig("mirror")
     info = rig.core.pairing_info()
     assert info["pairing"] == "mirror" and info["mirror"] == {"arm_left": True, "arm_right": True}
-    assert info["elbow_sign"] == {"arm_left": -1.0, "arm_right": -1.0}
-    assert rig.core.cores["left"].elbow_sign == -1.0 and rig.core.cores["left"].mirrored
+    assert "elbow_sign" not in info and rig.core.cores["left"].mirrored   # the swivel needs no pairing sign
     hs = rig.core.hands_status()
     assert hs["left"]["ee"] == "arm_right" and hs["left"]["mirrored"]
     rig.core.set_mirror("straight")
-    assert rig.core.pairing_info()["elbow_sign"] == {"arm_left": 1.0, "arm_right": 1.0}
-    assert rig.core.cores["right"].elbow_sign == 1.0
-    one = Rig("off").core.cores["right"]
-    assert one.elbow_sign == 1.0
+    assert not rig.core.pairing_info()["mirror"]["arm_left"] and not rig.core.cores["right"].mirrored
     with pytest.raises(ValueError):
         MultiCore(Config(hands={"right": "arm"}, mirror="bogus"))
     single = MultiCore(Config(hands={"right": "arm"}))
@@ -284,7 +280,7 @@ def test_node_toggle_state_and_event(tmp_path):
         node.set_mirror("sideways")
     out = node.set_mirror("mirror")                            # not running: the configured pairing
     assert out["mirror"] == "mirror" and out["pairing"]["hands"] == {"left": "arm_right", "right": "arm_left"}
-    assert out["pairing"]["elbow_sign"] == {"arm_left": -1.0, "arm_right": -1.0}
+    assert out["pairing"]["mirror"] == {"arm_left": True, "arm_right": True}
     core = MultiCore(node.cfg)                                 # running: the client's core (shares node.cfg)
     node.client = SimpleNamespace(core=core)
     assert node.pairing_info()["pairing"] == "mirror"

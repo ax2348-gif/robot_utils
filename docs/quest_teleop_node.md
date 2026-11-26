@@ -183,7 +183,7 @@ right arm); `auto` = mirrored when the operator's and the robot's headings are m
 the operator). Only the pairing changes: the EE motions, the clutch and the riding are as above, and the trigger
 follows the paired arm. The page's "pairing" row switches it while no hand is engaged (`POST /mirror/{mode}`, 409
 while one is); `/state` `config.mirror` and `teleop.pairing` (`mode`, `pairing`, `hands`, `locked`, per arm
-`mirror` and `elbow_sign`, the last `decision`); a `pairing` event per decision. Dry run: `--scenario mirror`.
+`mirror`, the last `decision`); a `pairing` event per decision. Dry run: `--scenario mirror`.
 body_frozen.py "Mirror pairing".
 
 ## The AR view (`--ar`)
@@ -259,7 +259,7 @@ tools/quest_teleop/swivel.py has the rules.
 | Field | Meaning |
 |---|---|
 | `seq` | new on every engagement of the hand paired to this EE: strictly increasing per client, seeded from the clock in ms (not the headset's per-hand `engagement_id`, which restarts with each XR session and repeats across hands) |
-| `dpsi` | rad: the operator's swivel change since that engagement × the pairing's `elbow_sign` (+1 straight, -1 mirrored) |
+| `dpsi` | rad: the operator's swivel change since that engagement, **positive = the elbow moving out** (away from the body) for either arm: the right-handed angle about the shoulder → wrist axis × +1 (left arm) / −1 (right arm), the WBC's convention (`wbc/swivel_geom.py`). So out maps to out in either pairing: mirrored, the operator's left elbow out drives the robot's right elbow out (its mirror image), no extra sign |
 | `elbow` | rad: the operator's upper-arm–forearm angle, π = straight |
 | `conf` | 0..1: the body's confidence × 0.5 per joint (of the three) whose position is valid but not tracked |
 
@@ -276,7 +276,7 @@ tools/quest_teleop/swivel.py has the rules.
   applies from each hand's next grip (the WBC anchors at a new `seq`), off at once. Off, the datagrams are exactly
   those without it. It needs `--body` (warned otherwise).
 - **`/state`.** `config.elbow_hint`, and `teleop.swivel` per EE (the pairing in force, while teleop runs): `hand`,
-  `enabled`, `engaged`, `pending` (on, but this engagement started before), `sending`, `seq`, `elbow_sign`,
+  `enabled`, `engaged`, `pending` (on, but this engagement started before), `sending`, `seq`,
   `valid` / `reason` (the input), `dpsi`, `elbow`, `conf`, `tracked` (of the three joints), `straight`, and the
   WBC's `robot_swivel` / `robot_swivel_w` when its stream has `<ee>_swivel` / `<ee>_swivel_w` (else null).
 - **Page.** A line per arm under the toggle: the input (elbow angle and confidence, or why it is not valid), Δψ while

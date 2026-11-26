@@ -230,7 +230,8 @@ It can also recompute the candidates from the headset frames with other filter s
 
 Off by default. On, each engaged hand's paired EE carries `swivel: {seq, dpsi, elbow, conf}`: the operator's elbow
 rotation about the shoulder → wrist axis since the engagement (body tracking: `arm_upper`, `arm_lower`,
-`hand_wrist`; parallel transport, no fixed reference), times the pairing's `elbow_sign`. Input only: the WBC fades,
+`hand_wrist`; parallel transport, no fixed reference), positive = the elbow moving out for either arm (the WBC's
+convention), so no sign for mirror pairing. Input only: the WBC fades,
 smooths and anchors it. Omitted without a valid body. The rules are in `swivel.py`; the node's side in
 docs/quest_teleop_node.md, "The elbow-swivel hint".
 
