@@ -61,6 +61,9 @@ def main() -> None:
                    help="third person: the left stick moves the robot along its own forward instead of the "
                         "operator's facing (headless, the default; switchable on the page)")
     p.add_argument("--no-gripper", action="store_true")
+    p.add_argument("--no-tether", action="store_true",
+                   help="engaged: the stick offset is the raw stick integral, not held within 5 cm / 0.1 rad of the "
+                        "WBC's commanded base (the stick tether; switchable on the page, from the next grip)")
     p.add_argument("--hint-source", choices=("head", "chest", "hips"), default="head",
                    help="what moves the base hint while engaged: the headset (default), or with body tracking "
                         "(--body) the chest or the pelvis, smoothed, falling back to the headset (switchable on the "
@@ -142,7 +145,7 @@ def main() -> None:
                  gripper=not a.no_gripper, mirror=a.mirror if hands else "off",
                  hint_source=a.hint_source, hint_tau=a.hint_tau, hint_deadband_m=a.hint_deadband[0],
                  hint_deadband_rad=a.hint_deadband[1], hint_min_confidence=a.hint_min_confidence,
-                 elbow_hint=a.elbow_hint)
+                 elbow_hint=a.elbow_hint, tether=not a.no_tether)
     if a.mirror != "off" and not hands:
         logging.warning("--mirror %s ignored: one-hand teleop", a.mirror)
     if a.elbow_hint and a.body == "off":

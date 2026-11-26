@@ -16,8 +16,8 @@ Options: `--wbc` (instance name or URL; default `wbc`), `--arm`, `--swerve` (ins
 `--ssh-host` (default `quest`: this machine's
 `~/.ssh/config`), `--quest` / `--quest-port` (the headset's stream; default: the ssh host's `HostName` from
 `ssh -G`, port 9391), `--ar` (below), `--scheme` (default `body-frozen`), `--hand`, `--ee`, `--no-head-walk`,
-`--no-gripper`, `--stale-ms` (as `teleop.py`), `--ctl-timeout` (overall limit of one quest up / down, default
-240 s), `--wait` (quest up waits this long for the stream, default 30 s), `--data-dir` (the event log, default
+`--no-gripper`, `--no-tether` (below), `--stale-ms` (as `teleop.py`), `--ctl-timeout` (overall limit of one quest
+up / down, default 240 s), `--wait` (quest up waits this long for the stream, default 30 s), `--data-dir` (the event log, default
 `~/.local/share/robot_utils/quest_teleop/`), `--log-cap-mb` (its size cap, 200), `--sim` (the sim node, instance or
 URL, when the stack is a sim: A resets it; default `none`), `--reset-timeout` (5 s), `--max-speed` /
 `--max-omega` (the top speed, below; 0.8 m/s, 0.9 rad/s), `--resume-grace` (2 s), `--resume-hold-max` (60 s),
@@ -36,6 +36,14 @@ grace window, and one toggle per transient class (`input_stale`, `input_late`, `
 `left_inactive`, `wbc_stale`, `wbc_disarm`, `no_command`; off: that cause disarms as before); `POST /resume`
 (`enabled`, `grace_s`, `hold_max_s`, `classes`), applied at once. The operator stream's `tier` column: 0 disarmed, 1
 hold, 2 armed.
+
+**Stick tether** (on; `--no-tether`, the page's "Stick tether" toggle, `POST /tether/{on|off}`; from the next
+grip). Engaged, the stick offset leads the WBC's commanded base by at most 5 cm / 0.1 rad (zero while the base brakes
+from the stick, frozen without a fresh WBC row), and the arm keeps the commanded base's heading for the stick's yaw,
+so the arm does not reach ahead while the base accelerates and does not swing back when it brakes. The base hint's
+velocity is still the raw stick. Walking's lead is unchanged. `/state`: `config.tether`; `teleop.tether` (engaged,
+on): `xy`, `yaw` (`idle` / `active` / `braking`), `lead_m`, `lead_rad` (the stick's share of the lead).
+tools/quest_teleop/body_frozen.py, "The stick tether".
 
 **Top speed and the WBC caps.** `--max-speed` / `--max-omega` (or `POST /top_speed {"max_speed", "max_omega"}`,
 the page's **top speed** row) set the sticks' full deflection (the native 0.45 m/s / 0.8 rad/s rescaled; the left
@@ -193,7 +201,8 @@ On a two-arm robot (`--robot rebot_bimanual`) each hand drives its own arm by de
 `arm_left`, the right `arm_right`; each trigger is its own arm's gripper; a released arm rides with the base; a hand
 that is not tracked only rides. The base: no hand engaged, the sticks; one engaged, that hand's engagement (as with
 one hand); both engaged, the hand that engaged first keeps the base until it releases, then the other's engagement
-takes over (it tracked the same head and stick motion, so it continues from where the base is). `--hands
+takes over (it tracked the same head and stick motion, each tethered to the same commanded base, so it continues
+from where the base is). `--hands
 left=EE,right=EE` maps them otherwise; `--hand` / `--ee` select one-hand teleop (default `arm_right`). The e-stop
 goes to every arm; the page labels each hand's arm (and which drives the base); `/state` `teleop.hands` per hand. Dry
 run: `python tools/quest_teleop/fake_headset.py --port 9396 --scenario two_hands` and the sim stack's
@@ -400,6 +409,7 @@ per cue (plays it even when off; a level cue as a 1 s pulse). `POST /haptics/con
 | `POST /mirror/{off\|auto\|straight\|mirror}` | two hands: the pairing mode (409 while a hand is engaged) |
 | `POST /hint_source/{head\|chest\|hips}` | the base hint's source, from the next grip |
 | `POST /elbow_hint/{on\|off}` | the elbow-swivel hint: on from each hand's next grip, off at once |
+| `POST /tether/{on\|off}` | the stick tether, from the next grip |
 | `POST /task {"text"}` | the task of the next episodes (in `/state.task` and each `episode_start`) |
 | `GET /oplog/stream` | the operator stream (above) |
 | `GET /eventlog?since_seq=N&limit=M` | JSON lines (`application/x-ndjson`) after N from the log files, at most M (default 1000): repeat from the last seq until fewer come back |

@@ -60,8 +60,56 @@ dead zone and full scale 0.45 m/s / 0.8 rad/s applied natively; ``stick_velocity
   + the head's motion since engagement (displacement and gravity-aligned yaw change, mapped through the frozen frames
   as body-frozen does for the arm) + the stick **offset** ``(x, y, yaw)`` (world). The offset starts at zero on every
   engagement and integrates the sticks: x/y along the robot base frame at integration time (stick forward = robot
-  forward), yaw from the right stick. Standing still and driving with the sticks, walking with the robot mirroring,
-  or both. Whatever the sticks achieved is in the base pose the next engagement captures.
+  forward), yaw from the right stick, held to the commanded base by the stick tether (below). Standing still and
+  driving with the sticks, walking with the robot mirroring, or both. Whatever the sticks achieved is in the base
+  pose the next engagement captures.
+
+**The stick tether** (``Config.tether``, on; read at each engagement). Integrated raw, the offset moves the base
+reference, and the EE target composed on it, at full stick speed the instant the stick moves, while the WBC
+accelerates the base at its ``max_accel`` / ``max_alpha``: the reference leads the base by up to v²/2a (0.32 m at
+0.8 m/s and 1 m/s², 0.27 rad at 0.9 rad/s and 1.5 rad/s²), the arm reaches to cover it, and swings back when the stick
+is released and the base brakes past the reference. Tethered, each frame after the stick's increment:
+
+- **The commanded base** ``B``: the newest stream row's base pose (the one ``RobotState.base`` and the riding target
+  use) advanced by its commanded twist over the row's age plus ``ride_lead`` (``_commanded_base``). Missing or older
+  than ``robot_stale_s``: the offset **freezes** (the stick's increment is dropped).
+- **The lead** ``L = H - B`` (the base reference ``H = _hint_pose()`` minus ``B``; x, y world, yaw), split into
+  walking's share ``W`` and the stick's share ``S = L - W``. ``W`` is the lead when the stick starts (from idle: the
+  lead so far is walking's); from then on it grows with the reference's own motion with the stick held (the head's,
+  mapped: ``H`` before this frame's increment minus ``H`` after the last step), and the base's progress is credited
+  to it **first**: the component of the base's motion along ``W``, clamped to ``[0, |W|]`` (translation and yaw
+  separately). Why: the inputs drive one base and their leads cannot be split by measurement; walking is the
+  operator's intent (a walking lead is never dragged back, and the base consumes it by moving towards it), the
+  stick's share is what the base has not done of the stick's motion beyond that. A rule that kept ``W`` fixed while
+  the offset follows the base would make the base chase a lead it can never close.
+- **Per channel** (translation, yaw), from the stick (outside the native dead zone) and the base's commanded twist
+  against the walking hint velocity (``tether_settle_v`` / ``_w``): **deflected** (active): ``|S|`` at most
+  ``tether_pos`` (0.05 m, norm) / ``tether_yaw`` (0.1 rad): the reference waits for the base, never more than that
+  ahead; **idle while the base still moves from the stick** (braking; the first idle frame always): bound zero: the
+  offset follows the base, so the robot stops where its braking puts it, no snap-back; **idle and settled**: the
+  offset freezes, the channel idle (``S`` = 0; ``W`` restarts with the next stick). Gripped while the base still moves
+  (driven released): both moving channels start braking.
+- **The projection** moves only the stick channel: third person ``s`` / ``sigma``, first person ``C`` (a world
+  translation; a turn about the reference's position, as a stick increment). ``eng.head_d`` / ``head_dyaw`` are never
+  touched.
+- **The base hint** keeps the raw stick velocity in ``vx, vy, omega`` (``feedforward``): never clipped by the base's
+  state (modules perpendicular to the stick would otherwise give 0 forever), so steering, the WBC's start charge and
+  its acceleration limit act as before. Its pose and heading lead the base by at most the bound.
+- **Link 2's frame takes the commanded base's yaw for the stick's yaw** (``arm_yaw`` = the stick's yaw share after
+  the projection): a translation lead only offsets the EE (≤ 5 cm; the hand's deltas still map exactly), but a yaw
+  lead would rotate link 2, the hand's deltas and the whole arm pose, about the base. Third person: ``sigma_arm =
+  sigma - arm_yaw`` replaces ``sigma`` in link 2 (``_sigma``); first person: ``C_arm = Rot_P(-arm_yaw) · C``, ``C``
+  turned back about the reference's position ``P`` (``_compose``). Either way the EE's frame has yaw ``B.yaw +
+  W.yaw``: the commanded base's, plus walking's lead, which keeps leading as designed. Capture: ``arm_yaw`` = 0 and
+  ``S`` = 0, so engaging moves nothing. A right-stick re-registration in place adds ``S`` to ``W`` (the reference
+  does not move).
+- **The EE feedforward** is the target's own fitted velocity, so the tethered offset's rate (the base's), not the
+  raw stick.
+
+Two hands: each core tethers its own offset to the same commanded base; the base hint comes from the owner. Both
+references stay within their bound of the base, so a handover moves the hint by at most the two cores' leads
+(``test_quest_stick_tether.py``: 4 mm; untethered, each core's reference integrated the stick from its own engagement
+and the handover jumped 0.2 m). ``tether`` off: exactly the raw integral (the datagrams before the tether).
 
 **The hint's source** (``Config.hint_source``, read at each engagement like ``mode``): ``head`` (the headset, raw: the
 behaviour described above), ``chest`` or ``hips`` (Meta body tracking's joints, ``hint_source.py``). A body source
@@ -75,7 +123,8 @@ motion from then on counts, from the new source. Neither height nor where the he
 Velocity feedforward while engaged (so the robot keeps up with a walking operator instead of trailing by v / k):
 the EE target carries ``twist`` = the target's own velocity (the hand's motion mapped through the frozen frames,
 linear and angular) and the base hint carries the hint target's velocity (``vx``, ``vy``, ``omega``: the head's
-motion mapped as ``head_d`` is, plus the stick offset's rate, exact). Both are least-squares slopes over the frames
+motion mapped as ``head_d`` is, plus the raw stick velocity, exact; tethered, the target's own velocity carries the
+tethered offset's rate, not the raw stick). Both are least-squares slopes over the frames
 of the last ``ff_window`` (60 ms) on ``sample_time_ns``: exact for a steady motion, about ``ff_window / 2`` (30 ms)
 behind a change of speed; clamped; zero while the head is lost (and its history restarts). Every engagement starts
 them at zero: only frames of this engagement count, and they ramp in with the window's fill (re-engaging never moves
@@ -319,6 +368,14 @@ class Engagement:
     seg_yaw0: float = 0.0                                              # its anchor yaw (unwrapped, smoothed)
     seg_acc: np.ndarray = field(default_factory=lambda: np.zeros(3))   # the total (dx, dy, dyaw) at its start
     body_ok_since: Optional[float] = None                              # the selected body source usable since
+    # the stick tether (module docstring "The stick tether"): per channel idle | active | braking
+    tether_on: bool = False                                            # Config.tether at the capture
+    tether: dict = field(default_factory=lambda: {"xy": "idle", "yaw": "idle"})
+    tether_w: np.ndarray = field(default_factory=lambda: np.zeros(3))  # walking's share of the lead (world x, y; yaw)
+    tether_s: np.ndarray = field(default_factory=lambda: np.zeros(3))  # the stick's share after the projection
+    tether_h: Optional[np.ndarray] = None                              # the reference, last tether step (x, y, yaw)
+    tether_b: Optional[np.ndarray] = None                              # the commanded base, last tether step
+    arm_yaw: float = 0.0                                               # the stick yaw share kept out of link 2
 
 
 def body_frozen_target(eng: Engagement, hand_p_local, hand_r_local):
@@ -380,6 +437,15 @@ class Config:
     hint_return_s: float = 0.3        # s, the body usable this long before it takes back over from the head
     # the elbow-swivel hint (swivel.py): send each engaged EE's ``swivel`` object (the operator's swivel change)
     elbow_hint: bool = False
+    # the stick tether (module docstring "The stick tether"): engaged, the stick offset leads the WBC's commanded
+    # base by at most this (the stick's share of the lead; zero while the base brakes from the stick), and link 2
+    # takes the commanded base's yaw for the stick's yaw. Off: the offset is the raw stick integral (before 2026-11-26).
+    # Read at each engagement.
+    tether: bool = True
+    tether_pos: float = 0.05          # m, the stick's translation lead (norm) while deflected
+    tether_yaw: float = 0.1           # rad, the stick's heading lead while deflected (the base hint only)
+    tether_settle_v: float = 0.02     # m/s: stick idle, the base's commanded velocity within this of the walking
+    tether_settle_w: float = 0.03     # rad/s  hint's: settled (the braking ends, the offset freezes)
 
 
 def set_top_speed(cfg: Config, max_speed: Optional[float] = None, max_omega: Optional[float] = None) -> Config:
@@ -423,6 +489,7 @@ class Status:
     hint_confidence: Optional[float] = None   # the body's confidence (the newest frame), None without a body
     hint_switches: int = 0        # fallbacks and returns (body sources)
     hint_reason: str = ""         # why the selected source is not in force
+    tether: Optional[dict] = None  # engaged, tether on: per channel state and the stick's share of the lead
 
 
 class TeleopCore:
@@ -533,6 +600,10 @@ class TeleopCore:
         if yaw is None or hp is None or eng.target is None:
             return False
         ref = np.array(self._hint_pose())
+        # tethered: the reference does not move, so the stick's share joins the anchored lead and link 2's frame is
+        # the reference's (the target, composed with the arm's yaw, becomes the new anchor below)
+        eng.tether_w = eng.tether_w + eng.tether_s
+        eng.tether_s, eng.arm_yaw = np.zeros(3), 0.0
         self.reg = _pl_compose(ref, _pl_inverse(operator_planar(head[0], yaw)))
         self.reg_reset = eng.est_reset
         eng.robot = F.PlanarFrame(ref[0], ref[1], ref[2], float(eng.robot.p[2]))
@@ -617,13 +688,16 @@ class TeleopCore:
         self._engagement(frame, verdict, robot, now)
         if self.valid and self.frame is not None:
             self._gates(frame)
-            self._sticks(frame, robot)
+            self._sticks(frame, robot, now)
             self._clicks(frame)
         if self._tracked and self.eng is not None:
             # after the sticks: the EE target and the base hint use the same (this frame's) offset
             self._track_offset(frame)
         self._track_swivel(verdict, body, now)
         eng = self.eng
+        self.status.tether = None if eng is None or not eng.tether_on else {
+            "xy": eng.tether["xy"], "yaw": eng.tether["yaw"], "lead_m": round(float(np.hypot(*eng.tether_s[:2])), 4),
+            "lead_rad": round(float(eng.tether_s[2]), 4)}
         self.status.hint_in_force = None if eng is None else (
             ("head" if eng.head_tracked else None) if eng.hint_source == "head" else eng.hint_in_force)
         if cands is not None and self.on_hint is not None:
@@ -674,7 +748,7 @@ class TeleopCore:
                                                        "conf": None, "tracked": None})
         return info
 
-    def _sticks(self, frame: dict, robot: Optional[RobotState]) -> None:
+    def _sticks(self, frame: dict, robot: Optional[RobotState], now: float) -> None:
         ns = frame.get("sample_time_ns")
         dt = 0.0
         if isinstance(ns, int) and self._last_ns is not None:
@@ -683,6 +757,10 @@ class TeleopCore:
         if self.eng is None or dt <= 0 or self.eng.captured_now:
             return                       # the capture frame: the offset stays zero (engaging never moves the robot)
         v = self.stick_v(frame["control_intent"])
+        base = self._commanded_base(now) if self.eng.tether_on else None
+        if self.eng.tether_on and base is None:
+            return                       # tethered, no fresh robot state: the offset freezes (the increment is lost)
+        h0 = np.array(self._hint_pose()) if base is not None else None   # before this frame's stick increment
         yaw = robot.base_yaw if robot is not None else self.eng.robot.yaw
         # stick forward = the robot's forward (headless: the operator's facing, through the registration)
         d_xy = F.rot_z(self._stick_yaw(frame, yaw))[:2, :2] @ np.array(v[:2]) * dt
@@ -700,6 +778,121 @@ class TeleopCore:
             # third person: the translation in the world (left, T(s)), the yaw on the robot only (right, R(sigma))
             self.offset[:2] += d_xy
             self.offset[2] += d_yaw
+        if base is not None:
+            self._tether(v, base, h0)
+
+    # -- the stick tether (module docstring "The stick tether") ------------------------------------
+
+    def _commanded_base(self, now: float) -> Optional[np.ndarray]:
+        """The WBC's commanded base (x, y, yaw, world) predicted to when the WBC applies this frame's command: the
+        stream row's pose advanced by its commanded twist over the row's age plus ``ride_lead`` (as the released
+        riding target). None when there is no row or it is older than ``robot_stale_s``."""
+        r = self.last_robot
+        if r is None or now - r.t_recv > self.cfg.robot_stale_s:
+            return None
+        dt = max(0.0, now - r.t_recv) + self.cfg.ride_lead
+        vx, vy, w = r.base_twist
+        c, s_ = math.cos(r.base_yaw), math.sin(r.base_yaw)
+        return np.array([r.base_x + (c * vx - s_ * vy) * dt, r.base_y + (s_ * vx + c * vy) * dt,
+                         F.wrap(r.base_yaw + w * dt)])
+
+    @staticmethod
+    def _diff(a, b) -> np.ndarray:
+        """Planar poses ``a - b``: (x, y) world, yaw wrapped."""
+        return np.array([a[0] - b[0], a[1] - b[1], F.wrap(a[2] - b[2])])
+
+    def _walk_velocity(self) -> np.ndarray:
+        """The walking part of the hint velocity (world vx, vy, omega): the head's (or body source's) fit, mapped;
+        zero when not walking or the head is lost. Feedforward on or off."""
+        eng = self.eng
+        if not (self.cfg.head_walk and eng.head_tracked) or eng.head_fit is None:
+            return np.zeros(3)
+        hv = eng.head_fit.velocity(3)
+        hv[:2] = self._map_rot() @ hv[:2]
+        return hv
+
+    def _base_moving(self, walk) -> tuple:
+        """(translation, yaw): the commanded base moves other than the walking hint asks (the stick's motion)."""
+        r = self.last_robot
+        vx, vy, w = r.base_twist
+        v = F.rot_z(r.base_yaw)[:2, :2] @ np.array([vx, vy])
+        return (float(np.hypot(v[0] - walk[0], v[1] - walk[1])) > self.cfg.tether_settle_v,
+                abs(w - walk[2]) > self.cfg.tether_settle_w)
+
+    def _shift(self, d_xy) -> None:
+        """Move the base reference by a world translation through the stick channel only."""
+        if self.eng.mode == "first":
+            self.eng.correction[:2] += d_xy
+        else:
+            self.offset[:2] += d_xy
+
+    def _turn(self, d_yaw: float) -> None:
+        """Turn the base reference about its own position through the stick channel only."""
+        if self.eng.mode == "first":
+            c = self.eng.correction
+            x, y, _ = self._hint_pose()
+            pivot = np.array([x, y])
+            c[:2] = F.rot_z(d_yaw)[:2, :2] @ (c[:2] - pivot) + pivot
+            c[2] += d_yaw
+        else:
+            self.offset[2] += d_yaw
+
+    def _tether(self, v, base, h0) -> None:
+        """After this frame's stick increment: per channel (translation, yaw) its state; the lead split into walking's
+        and the stick's shares (walking's first credited with the base's progress); the stick's share projected into
+        the bound (deflected: ``tether_pos`` / ``tether_yaw``; braking: zero; idle: nothing) through the stick channel
+        only; link 2 keeps the stick's yaw share out (``arm_yaw``). ``h0``: the reference before the increment."""
+        eng, cfg = self.eng, self.cfg
+        moving = self._base_moving(self._walk_velocity())
+        tracked = eng.tether_h is not None and eng.tether_b is not None
+        w = eng.tether_w
+        if tracked:
+            # walking's share: + the reference's own motion since the last step (the head's, the stick held), - the
+            # base's progress towards it (only up to the share: never past it, never away from it)
+            w += self._diff(h0, eng.tether_h)
+            w[2] = F.wrap(w[2])
+            db = self._diff(base, eng.tether_b)
+            for ix in ([0, 1], [2]):
+                n = float(np.linalg.norm(w[ix]))
+                if n > 1e-12:
+                    u = w[ix] / n
+                    w[ix] -= u * min(n, max(0.0, float(db[ix] @ u)))
+        bound = {}
+        for k, (ch, ix) in enumerate((("xy", [0, 1]), ("yaw", [2]))):
+            deflected = (v[0] != 0 or v[1] != 0) if ch == "xy" else v[2] != 0
+            prev = eng.tether[ch]
+            new = "active" if deflected else "braking" if prev == "active" or (prev == "braking" and moving[k]) \
+                else "idle"
+            if (prev == "idle" or not tracked) and new == "active":   # the stick starts: the lead so far is walking's
+                w[ix] = self._diff(h0, base)[ix]
+            if new == "active":
+                bound[ch] = cfg.tether_pos if ch == "xy" else cfg.tether_yaw
+            elif prev != "idle":                              # braking, and the frame it settles: onto the base
+                bound[ch] = 0.0
+            eng.tether[ch] = new
+        share = self._diff(self._hint_pose(), base) - w
+        share[2] = F.wrap(share[2])
+        if "xy" in bound:
+            n, r = float(np.hypot(share[0], share[1])), bound["xy"]
+            if n > r:
+                corr = share[:2] * (r / n - 1.0)
+                self._shift(corr)
+                share[:2] += corr
+        if "yaw" in bound:
+            r = bound["yaw"]
+            y = min(r, max(-r, float(share[2])))
+            if y != share[2]:
+                self._turn(y - share[2])
+            share[2] = y
+            eng.arm_yaw = y
+        for ch, ix in (("xy", [0, 1]), ("yaw", [2])):
+            if eng.tether[ch] == "idle":
+                share[ix] = 0.0                               # idle: no stick share (the offset is frozen)
+        if eng.tether["xy"] == eng.tether["yaw"] == "idle":
+            eng.tether_h = eng.tether_b = None                # not tracked while idle: restarts with the stick
+        else:
+            eng.tether_h, eng.tether_b = np.array(self._hint_pose()), np.asarray(base, float).copy()
+        eng.tether_s = share
 
     def _engagement(self, frame: dict, verdict, robot: Optional[RobotState], now: float) -> None:
         if verdict.discontinuity:
@@ -785,6 +978,14 @@ class TeleopCore:
                 eng.robot = F.PlanarFrame(ref[0], ref[1], ref[2], float(eng.robot.p[2]))
                 self.offset = np.array([robot.base_x - ref[0], robot.base_y - ref[1],
                                         F.wrap(robot.base_yaw - ref[2])])
+        eng.tether_on = bool(self.cfg.tether)
+        if eng.tether_on:
+            # the base still moving from the stick (driven released): braking from the start, the offset follows it
+            vb = F.rot_z(robot.base_yaw)[:2, :2] @ np.array(robot.base_twist[:2])
+            if float(np.hypot(*vb)) > self.cfg.tether_settle_v:
+                eng.tether["xy"] = "braking"
+            if abs(robot.base_twist[2]) > self.cfg.tether_settle_w:
+                eng.tether["yaw"] = "braking"
         eng.captured_now = True
         self.eng = eng
         self._track(frame)
@@ -909,7 +1110,10 @@ class TeleopCore:
     def _sigma(self) -> float:
         """The stick yaw applied inside the hand delta: the third-person stick yaw (it turns the robot, not the
         direction mappings); 0 in first person, whose stick yaw lives in the anchor correction."""
-        return float(self.offset[2]) if self.eng is not None and self.eng.mode == "third" else 0.0
+        if self.eng is None or self.eng.mode != "third":
+            return 0.0
+        # tethered: the stick's yaw share is kept out (link 2's frame has the commanded base's yaw)
+        return float(self.offset[2]) - self.eng.arm_yaw if self.eng.arm_yaw else float(self.offset[2])
 
     def _compose(self, with_sticks: bool = True) -> tuple:
         """World target = the base reference without the stick terms (``A ∘ O(t)``: base at engagement + the
@@ -926,6 +1130,15 @@ class TeleopCore:
         if eng.mode == "third":
             return p + np.array([self.offset[0], self.offset[1], 0.0]), r
         c = eng.correction
+        if eng.arm_yaw:
+            # tethered: C turned back by the stick's yaw share about the base reference, so link 2's frame has the
+            # commanded base's yaw: x -> R(-a) (C x - P) + P
+            a = eng.arm_yaw
+            hx, hy, _ = self._hint_pose()
+            pv = np.array([hx, hy, 0.0])
+            ra = F.rot_z(-a)
+            rz = F.rot_z(c[2] - a)
+            return rz @ p + ra @ (np.array([c[0], c[1], 0.0]) - pv) + pv, rz @ r
         rz = F.rot_z(c[2])
         return rz @ p + np.array([c[0], c[1], 0.0]), rz @ r
 
@@ -1183,6 +1396,7 @@ class MultiCore:
         lead = self._lead().status                # the base hint: the core the base follows
         st.hint_in_force, st.hint_confidence, st.hint_reason = lead.hint_in_force, lead.hint_confidence, lead.hint_reason
         st.hint_switches = sum(c.status.hint_switches for c in cs)
+        st.tether = lead.tether
         return st
 
     @property

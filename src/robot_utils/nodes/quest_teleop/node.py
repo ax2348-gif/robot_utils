@@ -630,6 +630,15 @@ class QuestTeleopNode:
         self.hub.state_changed()
         return {"hint_source": self.cfg.hint_source}
 
+    def set_tether(self, on: bool) -> dict:
+        """The stick tether (tools/quest_teleop/body_frozen.py): engaged, the stick offset stays within
+        ``tether_pos`` / ``tether_yaw`` of the WBC's commanded base. Read at each engagement: from the next grip."""
+        old, self.cfg.tether = self.cfg.tether, bool(on)
+        if self.cfg.tether != old:
+            self.events.add(f"stick tether {'on' if on else 'off'} (from the next grip)")
+        self.hub.state_changed()
+        return {"tether": self.cfg.tether}
+
     def set_headless(self, on: bool) -> dict:
         """Third person, registered: the left stick moves the robot along the operator's facing (applies at once)."""
         old, self.cfg.headless = self.cfg.headless, bool(on)
@@ -1054,6 +1063,7 @@ class QuestTeleopNode:
                          "confidence": core.status.hint_confidence if core else None,
                          "why_not": (core.status.hint_reason or None) if core else None,
                          "switches": core.status.hint_switches if core else 0},
+                "tether": core.status.tether if core else None,
                 "swivel": self.swivel_info(),
                 "sent": dict(w.sent) if w else None, "renew_errors": w.renew_errors if w else None,
                 "transport": w.transport if w else None, "session": w.session if w else None,
@@ -1087,7 +1097,7 @@ class QuestTeleopNode:
                        "ssh_host": self.ssh_host, "ar": self.ar, "scheme": self.scheme, "body": self.body, "hand": cfg.hand, "ee": cfg.ee,
                        "hands": dict(cfg.hands) if cfg.hands else None,
                        "head_walk": cfg.head_walk, "mode": cfg.mode, "hint_source": cfg.hint_source, "headless": cfg.headless,
-                       "mirror": cfg.mirror, "elbow_hint": cfg.elbow_hint,
+                       "mirror": cfg.mirror, "elbow_hint": cfg.elbow_hint, "tether": cfg.tether,
                        "max_speed": cfg.stick_max_speed, "max_omega": cfg.stick_max_omega, "gripper": cfg.gripper, "stale_ms": round(self.stale_s * 1e3, 1),
                        "ctl_timeout": self.ctl_timeout, "data_dir": self.data_dir, "sim": self.sim,
                        "reset_timeout": self.episodes.reset_timeout, "resume": self.resume.info()},

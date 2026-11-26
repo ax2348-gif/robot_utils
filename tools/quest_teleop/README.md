@@ -17,7 +17,8 @@ tools/quest_teleop/quest_down          # stop the headset's telemetry
 
 `teleop.py` options: `--hand left|right` (the hand that drives the arm, default right), `--ee` (default `arm`),
 `--no-head-walk` (engaged: the base hint follows only the stick offset), `--stale-ms` (default 200),
-`--max-latency-ms` (default 150), `--min-rate` (default 30 Hz), `--no-gripper`, `--udp-host`, `--max-speed` /
+`--max-latency-ms` (default 150), `--min-rate` (default 30 Hz), `--no-gripper`, `--no-tether` (the raw stick
+offset, below), `--udp-host`, `--max-speed` /
 `--max-omega` (the top speed: the sticks' full deflection and the hint clamp, asserted as the WBC's caps for the
 lease and restored at the end; docs/quest_teleop_node.md). Ctrl-C stops sending, disables, restores the WBC caps
 and releases the lease. The status line shows ARMED / disarmed, the engagement state, whether
@@ -207,7 +208,8 @@ stream's commanded base twist `base_vx, base_vy` read as base-frame components a
 by `v / k` (measured in the QP at 0.5 m/s: the EE 142 mm behind, the base 250 mm). So the engaged EE target carries
 `twist` = the target's own velocity (the hand's motion through the frozen frames, linear and angular), and the base
 hint carries `vx, vy` (pose) and `omega` (heading) = the hint target's velocity (the head's motion mapped as the
-hint's position is, plus the stick offset's rate, exact). Both are least-squares slopes over the frames of the last
+hint's position is, plus the raw stick velocity, exact; the EE's twist, the target's own velocity, carries the
+tethered offset's rate). Both are least-squares slopes over the frames of the last
 `ff_window` = 60 ms on `sample_time_ns`: exact for a steady motion, about 30 ms (half the window) behind a change of
 speed. Clamped: the EE 1 m/s and 3 rad/s, the hint to the stick maxima (`hint_max_speed` / `hint_max_omega`, 0.8 m/s, 0.9 rad/s; the WBC clamps further to its own caps). Zero
 while the head is lost (its history restarts). **Every engagement starts them at zero**: only this engagement's
@@ -222,9 +224,25 @@ behind, the base about 18 mm (the same QP test). `Config(feedforward=False)` tur
   omega, frame: world, weight 0.5, tol 0.05}}}` (`vx, vy, omega`: the feedforward above) = the base pose at engagement + the head's motion since engagement (displacement in
   the engagement's operator frame mapped through the platform yaw at engagement; gravity-aligned yaw change) + the
   stick **offset**. The offset starts at zero on every engagement and integrates the sticks per frame: x/y along the
-  robot base frame at integration time (stick forward = robot forward), yaw from the right stick. Stand still and
-  drive with the sticks, walk and let the robot mirror, or both. Whatever the sticks achieved is in the base pose the
-  next engagement captures, so nothing carries over.
+  robot base frame at integration time (stick forward = robot forward), yaw from the right stick, tethered (below).
+  Stand still and drive with the sticks, walk and let the robot mirror, or both. Whatever the sticks achieved is in
+  the base pose the next engagement captures, so nothing carries over.
+- **The stick tether** (`Config.tether`, on; `--no-tether`; read at each grip; body_frozen.py, "The stick tether").
+  Integrated raw, the offset moved the reference (and the EE target on it) at full stick speed at once while the
+  WBC accelerates the base at 1 m/s²: the reference led by up to v²/2a (0.32 m at 0.8 m/s; 0.27 rad turning), the
+  arm reached for it and swung back when the base braked past it. Tethered, each frame: the lead of the reference
+  over the WBC's **commanded** base (the stream row advanced by its twist over its age + `ride_lead`) is split into
+  walking's share (the lead when the stick starts, plus the head's motion since, minus the base's progress towards
+  it) and the stick's share, and only the stick offset moves so the stick's share is within `tether_pos` 0.05 m /
+  `tether_yaw` 0.1 rad while the stick is deflected, zero while the base still brakes from it (the robot stops
+  where its braking puts it), frozen once settled or without a fresh row. The base hint's `vx, vy, omega` keep the
+  raw stick (never clipped by the base's state, so steering and the WBC's start charge act as before). Link 2's
+  frame takes the commanded base's yaw for the stick's yaw (third person `sigma - arm_yaw`, first person `C` turned
+  back about the reference), so the hand's motion since the grip maps exactly onto the arm relative to the robot;
+  the translation lead (≤ 5 cm) only offsets it. Measured (`test_quest_stick_tether.py`, a stand-in base at 1 m/s²,
+  1.5 rad/s²): 1 s full forward, the arm off the commanded base 0.32 m → 0.05 m; braking, 0.31 m → 0; full yaw, the
+  arm's heading off the base 0.27 rad → 0.5 mrad (the row's prediction); a hand delta while driving and turning
+  (first person) 30 mm → 0 off.
 
 ### The base hint's source (`Config.hint_source`; `hint_source.py`)
 
@@ -385,6 +403,10 @@ HTTP, a rows stream, UDP) through engagement, stick, release, a network outage a
 `test_quest_ctl.py`: `quest_up/down/status` against a fake SSH runner and the fake headset stream.
 `test_quest_buttons.py` (Y / X, every client disarm trigger, no recovery re-arms, the gates after arming) and
 `test_quest_latency.py` (late, slow, recovery), pure on `tests/quest_latch_fakes.py`; `test_quest_stick_offset.py`
-(the target and the hint share this frame's stick offset). `test_quest_resume.py` (the tiers: a short gap holds and
-a re-grip resumes without Y or a jump, the window, X, an estimator reset, a reconnect, a grip held through, the WBC's
+(untethered: the target and the hint share this frame's stick offset); `test_quest_stick_tether.py` (a stand-in base
+with an acceleration limit and a steering delay: the arm on the commanded base while driving, braking without
+snap-back, the steering delay, the yaw, the hand delta's exact mapping, walking unchanged, stale rows, two hands'
+handover, off, walking and the stick together, the node toggle). The stick tests in `test_quest_teleop.py` use a
+fixed robot that never follows the hint, so they run untethered. `test_quest_resume.py` (the tiers: a short gap
+holds and a re-grip resumes without Y or a jump, the window, X, an estimator reset, a reconnect, a grip held through, the WBC's
 own disarm reasons, a refused resume, unfocused spells, the node's events, `/state` and config).
