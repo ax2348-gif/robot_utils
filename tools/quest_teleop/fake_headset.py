@@ -707,13 +707,12 @@ class HapticsPlayer:
         return out
 
     def disconnected(self) -> None:
-        """The stream lost: nothing more plays (the native app stops the controllers too)."""
+        """The stream lost: waiting pulses and levels dropped; a level playing gets a stop at the next tick (a pulse
+        ends by itself), as the native player."""
         with self.lock:
             self.connected = False
-            stop = [h for h, c in self.playing.items() if c is not None and c[0] == "level"]
-            self._reset_hands()
-            self.played += [{"t": self.clock(), "hand": h, "action": "stop", "amplitude": 0.0, "duration_s": 0.0,
-                             "frequency_hz": 0.0, "id": None} for h in stop]
+            self.pending = {"left": [], "right": []}
+            self.level = {"left": (0.0, 0.0, 0.0), "right": (0.0, 0.0, 0.0)}
 
 
 class HapticsStream:
