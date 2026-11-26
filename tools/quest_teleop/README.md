@@ -90,6 +90,14 @@ Every disarm while armed falls in one of three tiers (`/state` `teleop.tier`: `t
   cause disarm as before; `enabled = False` restores "every disarm needs Y". The node: `--resume-grace`,
   `--resume-hold-max`, `--resume-off CLASS,...`, `--no-resume`, `POST /resume`, the page's "re-grip resume" row.
 
+**Measured (event logs 2026-11-24 / 25, the sim on the Mac, load up to ~40).** Detection values sit just past
+their limits: input stale at 201–217 ms (limit 200; a few 314–1018 ms), latency 150–303 ms (median 164–175; limit
+150), the WBC's estimator pose 0.30–0.42 s old (a few 1.9 s; limit 0.3), its estimator stream 0.35–0.56 s (limit
+0.35), tick overruns 101–180 ms (one 606; limit 0.1 s). Disarm to the next Y: median 1.7–2.1 s (min 0.8). So nearly
+every dropout is short and overload-driven: the tiers keep every limit as it was (they decide when the robot stops
+following) and hold instead; `grace_s` 2 s covers every input gap logged and about the time a Y took. The event log
+records detections, not how long a dropout lasted (the hold's `held` → `resumed` / `escalated` now does).
+
 **Headset latency detection** (`QuestGate`): per frame, latency = arrival (our clock) − `sample_time_ns` (the
 headset's), over the running minimum of that difference in the session (the clock offset cancels). A frame more
 than 150 ms over that baseline, or fewer than 30 frames/s over the last 0.5 s, makes the input **stale**
