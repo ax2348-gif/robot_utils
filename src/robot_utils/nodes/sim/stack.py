@@ -1,6 +1,6 @@
 """python -m robot_utils.nodes.sim.stack [--port 8080] [--host 127.0.0.1] [--robot NAME] [--nodes a,b,...]
                                         [--runtime-dir DIR] [--robot-host botcore | --no-pull]
-                                        [--wbc-udp-port N] [--quest HOST[:PORT]]
+                                        [--wbc-udp-port N] [--quest-stream HOST[:PORT]]
 
 The whole robot stack on the MuJoCo sim world, on this machine (docs/sim.md, "The sim stack"): the landing page
 (``robot_utils.frontend``) with the sim registry (``stack_nodes.yaml``: every node in its sim mode), which then
@@ -13,7 +13,7 @@ packaged one with the nodes that read the robot profile (description, sim, wbc, 
 given ``--robot NAME``, the ``arm`` instance replaced by one arm node instance per arm of the robot (``arm_left``,
 ``arm_right``, ...), and the instances the robot cannot run (its profile's ``stack.without``) left out
 (``robot_registry``; written to <runtime dir>/robot/). The default robot keeps the packaged registry as is.
-``--wbc-udp-port`` moves the WBC's target datagrams off 9410 (a second stack next to another); ``--quest`` points
+``--wbc-udp-port`` moves the WBC's target datagrams off 9410 (a second stack next to another); ``--quest-stream`` points
 quest_teleop at another headset stream (e.g. ``tools/quest_teleop/fake_headset.py``) instead of the ssh host's; the
 quest_teleop AR view follows ``--port``.
 
@@ -314,7 +314,7 @@ def main(argv=None) -> int:
                    help="robot profile (robots/; default $ROBOT_UTILS_ROBOT, else rebot): which robot the stack runs")
     p.add_argument("--wbc-udp-port", type=int, default=None,
                    help="the WBC's target datagram port (default: the registry's, 9410)")
-    p.add_argument("--quest", default=None, metavar="HOST[:PORT]",
+    p.add_argument("--quest-stream", default=None, metavar="HOST[:PORT]",
                    help="quest_teleop's headset stream (default: the ssh host's), e.g. a fake headset on this machine")
     p.add_argument("--nodes", default=DEFAULT_NODES, help=f"instances to start, in order (default {DEFAULT_NODES}); "
                                                           "the others in the registry get a Start button")
@@ -356,8 +356,8 @@ def main(argv=None) -> int:
     cfg = a.config or registry_path()
     from ...robots import DEFAULT, load as load_robot
     robot = load_robot(a.robot)
-    if robot.name != DEFAULT or a.robot or a.wbc_udp_port or a.quest:
-        cfg, arms = robot_registry(cfg, robot, sock_dir, port=a.port, wbc_udp_port=a.wbc_udp_port, quest=a.quest)
+    if robot.name != DEFAULT or a.robot or a.wbc_udp_port or a.quest_stream:
+        cfg, arms = robot_registry(cfg, robot, sock_dir, port=a.port, wbc_udp_port=a.wbc_udp_port, quest=a.quest_stream)
         a.nodes = start_list(a.nodes, arms, set((robot.stack or {}).get("without") or []))
         log(f"robot {robot.name}: arms {', '.join(arms) or 'none'}; registry {cfg}")
     snapshot_robot(cfg, a.robot_host, not a.no_pull)
