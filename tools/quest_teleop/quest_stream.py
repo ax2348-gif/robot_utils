@@ -196,21 +196,24 @@ class QuestGate:
         self.offset_min: Optional[float] = None    # min over the session of (arrival - sample time)
         self.latency: Optional[float] = None       # the newest valid frame's, over that baseline (s)
         self.arrivals: deque = deque()             # valid arrivals within rate_window
+        self._arrivals_lock = threading.Lock()     # rate() is also read by the node's /state and stream threads
         self.t_first: Optional[float] = None       # the first valid arrival of the session
         self.good_since: Optional[float] = None    # good frames continuously since (None: bad now)
         self.timing_reason = "no frames yet"
 
     def _reset_timing(self) -> None:
         self.offset_min = self.latency = self.t_first = self.good_since = None
-        self.arrivals.clear()
+        with self._arrivals_lock:
+            self.arrivals.clear()
 
     def rate(self, now: float) -> float:
         """Valid frames per second over the last ``rate_window`` (``rate_window`` 0: the rate check is off: inf)."""
         if self.rate_window <= 0:
             return float("inf")
-        while self.arrivals and self.arrivals[0] <= now - self.rate_window:
-            self.arrivals.popleft()
-        return sum(1 for t in self.arrivals if t <= now) / self.rate_window
+        with self._arrivals_lock:             # the loop appends while other threads read (a race crashed the step)
+            while self.arrivals and self.arrivals[0] <= now - self.rate_window:
+                self.arrivals.popleft()
+            return sum(1 for t in self.arrivals if t <= now) / self.rate_window
 
     def _rate_due(self, now: float) -> bool:
         """The rate is judged once a full window has passed since the session's (or connection's) first frame."""
@@ -249,7 +252,8 @@ class QuestGate:
         ns = f.data.get("sample_time_ns")
         if self.t_first is None:
             self.t_first = f.arrived
-        self.arrivals.append(f.arrived)
+        with self._arrivals_lock:
+            self.arrivals.append(f.arrived)
         why = None
         if not isinstance(ns, int) or isinstance(ns, bool):
             self.latency = None
