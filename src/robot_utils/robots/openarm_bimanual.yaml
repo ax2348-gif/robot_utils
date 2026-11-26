@@ -129,6 +129,8 @@ stack:
 # arm-proximity term between the two arms' upper-arm / forearm capsules (wbc/humanlike.py; off by default, and off
 # with one arm). Strictly short range: zero beyond 5 cm of clearance; weight 30 over the swivel's 1 (docs/wbc.md)
 wbc:
+  # the base's linear acceleration cap (m/s²; the default 2.0): the tall human-scale torso tips at 2 (the owner, 2026-11-25)
+  max_accel: 1.0
   w_arm_proximity: 30.0
   proximity_clearance: 0.05
   # the swivel model's head and torso points (base_link), at the human scale above (H = 1.313 m; Winter): the eyes

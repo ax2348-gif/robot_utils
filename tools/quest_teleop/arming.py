@@ -293,7 +293,13 @@ class ArmLatch:
         if h is None or not h["classifying"]:
             return
         h["classifying"] = False
-        if wbc_reason_transient(reason) and self.resume.transient("wbc_disarm"):
+        if not (reason or "").strip() and self.resume.transient("wbc_disarm"):
+            # no reason: the WBC already moved on (armed again, or its /state not answering on a lossy link). Still
+            # a hold: a serious cause is caught on its own (an estimator reset in the rows, the WBC disabled or
+            # faulted), and the re-grip still passes the WBC's arming checks
+            h["cause"] = "the WBC disarmed (no reason reported)"
+            self.reason = f"hold: {h['cause']} (re-grip to resume)"
+        elif wbc_reason_transient(reason) and self.resume.transient("wbc_disarm"):
             h["cause"] = f"the WBC disarmed: {reason}"
             self.reason = f"hold: {h['cause']} (re-grip to resume)"
         else:

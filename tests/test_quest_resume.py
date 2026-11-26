@@ -407,3 +407,15 @@ def test_a_serious_cause_before_the_wbc_confirms_a_resume_escalates():
     rig.conn += 1                                        # a reconnect before the WBC row answers
     rig.frame(moved)
     assert rig.latch.tier == "disarmed" and kinds(rig)[-1] == "escalated"
+
+
+def test_a_wbc_disarm_with_no_reported_reason_holds_and_a_named_serious_one_escalates():
+    """The WBC's disarm_reason is None when it already moved on (or its /state didn't answer): a hold, not a Y."""
+    lt = make_rig().latch
+    lt._enter_hold("the WBC disarmed (its /state disarm_reason)", "wbc_disarm", 0.0)
+    lt.hold["classifying"] = True
+    lt.wbc_disarm_reason(None, 0.1)
+    assert lt.tier == "hold" and "no reason reported" in lt.hold["cause"]
+    lt.hold["classifying"] = True
+    lt.wbc_disarm_reason("estimator reset (world frame changed)", 0.2)
+    assert lt.tier == "disarmed"
