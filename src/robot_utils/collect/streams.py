@@ -33,8 +33,8 @@ from .records import RawSplitter, Rsf1Splitter, header_time, rows_times
 
 log = logging.getLogger("collect")
 
-DEFAULT_STREAMS = ("camera/color", "wrist_camera/color", "arm/stream", "swerve/stream", "estimator/stream",
-                   "wbc/stream", "quest_teleop/oplog/stream")
+DEFAULT_STREAMS = ("camera/color", "wrist_camera/color", "camera/imu/stream", "arm/stream", "swerve/stream",
+                   "estimator/stream", "wbc/stream", "quest_teleop/oplog/stream")
 OPLOG_SPEC = "quest_teleop/oplog/stream"
 SCENE3D_SPEC = "sim/scene3d/stream"
 SIM_STREAMS = DEFAULT_STREAMS + (SCENE3D_SPEC,)     # a sim stack: the defaults plus the rigid scene

@@ -28,9 +28,11 @@ in sim mode next to the real ones.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -112,13 +114,47 @@ def start_list(nodes: str, arms: list, without) -> str:
     return ",".join(out)
 
 
-class Frontend:
-    """The landing page's API on its TCP port."""
+class _UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path: str, timeout: float):
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
 
-    def __init__(self, port: int):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+class Frontend:
+    """The landing page's API: on its TCP port, or on its unix socket only (``uds``: --port 0, no TCP at all, e.g.
+    for an agent that may reach the robot only through a filtering proxy: tools/agent_rings)."""
+
+    def __init__(self, port: int, uds: Optional[str] = None):
         self.base = f"http://127.0.0.1:{port}"
+        self.uds = uds
+
+    def _uds_call(self, method: str, path: str, timeout: float):
+        c = _UnixConnection(self.uds, timeout)
+        try:
+            c.request(method, path, body=b"" if method == "POST" else None)
+            r = c.getresponse()
+            data = r.read()
+            try:
+                body = json.loads(data or b"null")
+            except ValueError:
+                body = None
+            if r.status >= 400:
+                return r.status, {"detail": (body or {}).get("detail") if isinstance(body, dict) else str(data[:200])}
+            return r.status, body
+        finally:
+            c.close()
 
     def call(self, method: str, path: str, timeout: float = 30.0):
+        if self.uds:
+            try:
+                return self._uds_call(method, path, timeout)
+            except OSError as e:
+                raise urllib.error.URLError(e) from e
         req = urllib.request.Request(self.base + path, method=method, data=b"" if method == "POST" else None)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -212,10 +248,66 @@ def report_cameras(fe: Frontend) -> None:
         log(f"sim camera {name}: serial {serial}, mount " + (("calibrated: " + ", ".join(cal)) if cal else "NOMINAL"))
 
 
+QUEST_RETRY_S = 10.0          # --quest: quest up again this often while the headset does not answer
+QUEST_TRIES = 30              # ... at most this many times (5 minutes)
+
+
+def quest_bring_up(fe: Frontend, stopping: dict) -> bool:
+    """--quest: the headset up with the AR view (the node's ``POST /quest/up``: ssh, update, telemetry, the stream),
+    retried while the headset does not answer (asleep, offline); then ``POST /start`` (the WBC lease and enable).
+    The operator then only puts the headset on and presses Y."""
+    node = "/nodes/quest_teleop"
+    last = None
+    for attempt in range(1, QUEST_TRIES + 1):
+        st, body = fe.call("POST", f"{node}/quest/up", timeout=20.0)
+        if st not in (200, 409):
+            log(f"quest up refused ({st}): {(body or {}).get('detail')}")
+            return False
+        end = time.monotonic() + 300
+        ctl: dict = {}
+        while time.monotonic() < end and not stopping["flag"]:
+            time.sleep(1.0)
+            st, state = fe.call("GET", f"{node}/state", timeout=10.0)
+            ctl = (state or {}).get("ctl") or {} if st == 200 else {}
+            if ctl and not ctl.get("busy"):
+                break
+        if stopping["flag"]:
+            return False
+        lines = [ln.get("line", "") if isinstance(ln, dict) else str(ln) for ln in ctl.get("lines") or []]
+        if ctl.get("rc") == 0:
+            for line in lines[-4:]:
+                log(f"headset: {line}")
+            break
+        if lines != last:
+            for line in lines[-6:]:
+                log(f"headset: {line}")
+            last = lines
+        if attempt == 1:
+            log("the headset is not up yet. Wake it (press its power button once), check that Tailscale is "
+                f"Connected on it and on this machine; retrying every {QUEST_RETRY_S:.0f} s (Ctrl-C stops the stack; "
+                "python3 tools/quest_teleop/quest_setup.py --check diagnoses the setup)")
+        t = time.monotonic() + QUEST_RETRY_S
+        while time.monotonic() < t and not stopping["flag"]:
+            time.sleep(0.3)
+        if stopping["flag"]:
+            return False
+    else:
+        log("gave up on the headset; press Quest up on the teleop page once it is awake, then Start")
+        return False
+    st, body = fe.call("POST", f"{node}/start", timeout=40.0)
+    if st != 200:
+        log(f"teleop start refused: {(body or {}).get('detail')} (press Start on the teleop page to retry)")
+        return False
+    log("teleop running: put the headset on (or around your neck), face the simulated robot, press Y (left "
+        "controller) to arm, hold the right grip to move the arm; the sticks drive the base")
+    return True
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m robot_utils.nodes.sim.stack", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--port", type=int, default=8080, help="the landing page's TCP port (default 8080)")
+    p.add_argument("--port", type=int, default=8080, help="the landing page's TCP port (default 8080); 0 = no TCP at all, "
+                                                         "its unix socket <runtime>/robot/frontend.sock only")
     p.add_argument("--host", default="127.0.0.1",
                    help="address for --port (default 127.0.0.1: this machine only; 0.0.0.0 for the LAN / a headset)")
     p.add_argument("--robot", default=None,
@@ -233,9 +325,21 @@ def main(argv=None) -> int:
     p.add_argument("--robot-host", default=os.environ.get("ROBOT_SNAPSHOT_HOST", "botcore"),
                    help="ssh host of the robot whose description (measured mounts, active calibrations) the sim uses: "
                         "refreshed at start when it answers, else the previous snapshot (default botcore)")
+    p.add_argument("--quest", action="store_true",
+                   help="one-step Quest teleop: serve on every interface (unless --host is given), start the "
+                        "quest_teleop node too, bring the headset up with the AR view (`ssh quest`, retried while it "
+                        "sleeps) and start teleop; Ctrl-C also stops the headset's telemetry")
     p.add_argument("--no-pull", action="store_true", default=bool(os.environ.get("ROBOT_SNAPSHOT_NO_PULL")),
                    help="use the description snapshot as it is (python -m robot_utils.nodes.sim.snapshot refreshes it)")
     a = p.parse_args(argv)
+    if a.quest:
+        if "--host" not in (argv if argv is not None else sys.argv[1:]):
+            a.host = "0.0.0.0"           # the headset fetches the AR view from this machine
+        if "quest_teleop" not in [n.strip() for n in a.nodes.split(",")]:
+            a.nodes += ",quest_teleop"
+        if a.port != 8080:
+            log(f"note: the registry's quest_teleop passes --ar :8080, so the headset's AR view looks for port 8080, "
+                f"not {a.port}")
 
     env = dict(os.environ, PYTHONUNBUFFERED="1")
     if a.runtime_dir:
@@ -246,7 +350,7 @@ def main(argv=None) -> int:
     if len(str(sock_dir / "sim" / "sim" / "camera-wrist_camera.sock")) > 103:
         p.error(f"socket directory {sock_dir} is too long for unix sockets; use a shorter --runtime-dir")
 
-    fe = Frontend(a.port)
+    fe = Frontend(a.port, uds=str(sock_dir / "frontend.sock") if a.port == 0 else None)
     if fe.up():
         p.error(f"something already answers on port {a.port} (another stack?); stop it or use --port")
     cfg = a.config or registry_path()
@@ -257,8 +361,9 @@ def main(argv=None) -> int:
         a.nodes = start_list(a.nodes, arms, set((robot.stack or {}).get("without") or []))
         log(f"robot {robot.name}: arms {', '.join(arms) or 'none'}; registry {cfg}")
     snapshot_robot(cfg, a.robot_host, not a.no_pull)
-    cmd = [sys.executable, "-m", "robot_utils.frontend", "--config", cfg, "--port", str(a.port), "--host", a.host,
-           "--no-observe"]
+    cmd = [sys.executable, "-m", "robot_utils.frontend", "--config", cfg, "--no-observe"]
+    if a.port:                                     # --port 0: the unix socket only (no TCP listener)
+        cmd += ["--port", str(a.port), "--host", a.host]
     log(f"landing page: {' '.join(cmd[1:])}")
     front = subprocess.Popen(cmd, env=env, start_new_session=True)
 
@@ -290,12 +395,15 @@ def main(argv=None) -> int:
                 stopping["flag"] = True
         if not stopping["flag"]:
             shown = "localhost" if a.host in ("127.0.0.1", "0.0.0.0", "::") else a.host
-            url = (os.environ.get("ROBOT_STACK_URL") or f"http://{shown}:{a.port}/").rstrip("/")   # behind a proxy
+            url = (os.environ.get("ROBOT_STACK_URL") or (f"http://{shown}:{a.port}/" if a.port
+                                                          else f"unix:{fe.uds}")).rstrip("/")   # behind a proxy
             log(f"up: {', '.join(started)}")
             log(f"landing page  {url}/")
             log(f"sim world     {url}/nodes/sim/")
             log(f"sockets       {sock_dir}")
             log("Ctrl-C stops everything")
+            if a.quest and "quest_teleop" in started:
+                quest_bring_up(fe, stopping)
         while not stopping["flag"] and front.poll() is None:
             time.sleep(0.3)
         if front.poll() is not None and not stopping["flag"]:
@@ -307,6 +415,15 @@ def main(argv=None) -> int:
             running = [n["name"] for n in (body if isinstance(body, list) else (body or {}).get("nodes", []))
                        if (n.get("managed") or {}).get("state") in ("running", "starting")]
             order = [n for n in reversed(started) if n in running] + [n for n in running if n not in started]
+            if a.quest and "quest_teleop" in running:
+                log("stopping the headset's telemetry (quest down)")
+                fe.call("POST", "/nodes/quest_teleop/quest/down", timeout=10.0)
+                end = time.monotonic() + 30
+                while time.monotonic() < end:
+                    st, state = fe.call("GET", "/nodes/quest_teleop/state", timeout=10.0)
+                    if st != 200 or not ((state or {}).get("ctl") or {}).get("busy"):
+                        break
+                    time.sleep(0.5)
             for name in order:
                 log(f"stopping {name}")
                 fe.call("POST", f"/api/nodes/{name}/stop", timeout=30.0)
