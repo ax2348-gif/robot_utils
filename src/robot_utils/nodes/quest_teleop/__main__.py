@@ -33,6 +33,9 @@ def main() -> None:
                         "headset at that port (the robot's frontend: :80; the sim stack: :8080), 'host[:port]' or a "
                         "URL, or 'off' (default %(default)s)")
     p.add_argument("--scheme", choices=("body-frozen", "standard"), default="body-frozen")
+    p.add_argument("--body", choices=("off", "core", "all"), default="off",
+                   help="quest up: Meta body tracking in each headset frame (quest_env BODY_TRACKING.md; runtime "
+                        "1.7.0); recorded and shown on /state, used by nothing yet (default %(default)s)")
     p.add_argument("--hand", choices=("left", "right"), default="right", help="the hand that drives the arm")
     p.add_argument("--ee", default="arm", help="end-effector name in the WBC")
     p.add_argument("--no-head-walk", action="store_true",
@@ -100,7 +103,7 @@ def main() -> None:
     off = lambda v: None if v in ("none", "") else v   # noqa: E731
     node = QuestTeleopNode(a.wbc, arm=off(a.arm), swerve=off(a.swerve), quest_host=a.quest, quest_port=a.quest_port,
                            ssh_host=a.ssh_host, cfg=cfg, stale_s=a.stale_ms / 1e3, max_latency=a.max_latency_ms / 1e3,
-                           min_rate=a.min_rate, ar=a.ar, scheme=a.scheme, ctl_timeout=a.ctl_timeout,
+                           min_rate=a.min_rate, ar=a.ar, scheme=a.scheme, body=a.body, ctl_timeout=a.ctl_timeout,
                            wait=a.wait, name=a.name, data_dir=a.data_dir or DATA_DIR,
                            log_cap_bytes=int(a.log_cap_mb * 1024 * 1024), sim=off(a.sim),
                            reset_timeout=a.reset_timeout,

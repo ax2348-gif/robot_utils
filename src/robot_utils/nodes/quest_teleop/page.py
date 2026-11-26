@@ -181,6 +181,14 @@ RU.sse("events", s => {
   $("#armed").textContent = !running ? "" : T.armed ? `ARMED (press ${T.arm_seq})` : `disarmed${T.disarm_reason ? " — " + T.disarm_reason : ""}${T.disabled_by_x ? " · WBC disabled by X (Y re-enables)" : ""}`;
   $("#reason").title = T.transport || "";
   // headset link
+  function bodyText(b) {   // body tracking (quest_env BODY_TRACKING.md): information only
+    if (!b || (!b.present && !b.frames)) return "off";
+    if (!b.present) return `none for ${b.age === null ? "–" : b.age.toFixed(1) + " s"}`;
+    if (!b.available) return "unavailable: " + esc(b.reason || "");
+    if (!b.active) return "not active";
+    return `${b.tracked}/${b.sent} tracked · ${esc(b.joint_set)} · ${esc(b.fidelity || "fidelity –")} · conf ${f(b.confidence, 2)}`
+      + (b.bad ? ` · ${b.bad} bad` : "");
+  }
   const age = H.age === null ? "–" : (H.age < 1 ? (H.age * 1e3).toFixed(0) + " ms" : H.age.toFixed(1) + " s");
   const link = [
     ["stream", `${esc(s.config.quest_host)}:${s.config.quest_port} · ${H.connected ? "connected" : "not connected"}`],
@@ -189,6 +197,7 @@ RU.sse("events", s => {
     ["focus", H.focused === null ? "–" : (H.focused ? "focused" : "not focused")],
     ["battery", esc(H.battery ? H.battery.text : "not reported")],
     ["XR session", esc(H.xr_state || "–")],
+    ["body", bodyText(H.body)],
     ["session", esc(H.session_id || "–") + (H.scheme ? " · " + esc(H.scheme) : "")],
   ];
   if (!H.connected && H.last_error) link.push(["error", esc(H.last_error)]);

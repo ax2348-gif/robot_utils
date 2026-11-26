@@ -26,6 +26,10 @@ never re-arms anything: the client needs a new Y press). A frame without ``sampl
 Limits of the baseline (a later item: a windowed minimum or a real clock-offset estimate): the running minimum of
 arrival − sample time since the connect cannot see a latency that is already there, constant, from the connect, and
 it drifts with the two clocks' relative drift. For the first tests the headset runs on the direct LAN.
+
+Body tracking (``body.py``; quest_env BODY_TRACKING.md): a frame's optional ``body`` block is parsed and validated by
+the reader into ``Frame.body`` (None without one). A malformed block is counted (``counts["body_bad"]``, the
+message in ``last_body_error``) and dropped: the frame itself is delivered unchanged. The gate ignores the block.
 """
 from __future__ import annotations
 
@@ -37,6 +41,11 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Optional
+
+try:
+    from . import body as body_mod
+except ImportError:                    # run as a script with tools/quest_teleop on the path
+    import body as body_mod            # type: ignore[no-redef]
 
 SCHEMA = "teleop.quest_state.v1"
 INTENT_SCHEMA = "teleop.operator_intent.v1"
@@ -53,6 +62,7 @@ class Frame:
     data: dict
     arrived: float       # our monotonic clock
     conn: int            # connection number (increments on every (re)connect)
+    body: Optional["body_mod.Body"] = None   # the parsed body block (body.py), None without a valid one
 
 
 class QuestReader:
@@ -67,8 +77,9 @@ class QuestReader:
         self.frames: "queue.Queue[Frame]" = queue.Queue(maxsize)
         self.conn = 0
         self.connected = False
-        self.counts = {"frames": 0, "bad_lines": 0, "connects": 0, "overflow": 0}
+        self.counts = {"frames": 0, "bad_lines": 0, "connects": 0, "overflow": 0, "body": 0, "body_bad": 0}
         self.last_error: Optional[str] = None
+        self.last_body_error: Optional[str] = None
         self._stop = threading.Event()
         self._sock: Optional[socket.socket] = None
         self._thread = threading.Thread(target=self._run, name="quest-reader", daemon=True)
@@ -112,6 +123,19 @@ class QuestReader:
                 pass
             self.frames.put_nowait(f)
 
+    def _body(self, data: dict) -> Optional["body_mod.Body"]:
+        if "body" not in data:
+            return None
+        try:
+            b = body_mod.parse_body(data)
+        except body_mod.BodyError as e:
+            self.counts["body_bad"] += 1
+            self.last_body_error = str(e)
+            return None
+        if b is not None:
+            self.counts["body"] += 1
+        return b
+
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
@@ -134,7 +158,7 @@ class QuestReader:
                             self.counts["bad_lines"] += 1
                             continue
                         self.counts["frames"] += 1
-                        self._put(Frame(data, t, self.conn))
+                        self._put(Frame(data, t, self.conn, self._body(data)))
             except OSError as e:
                 self.last_error = f"{type(e).__name__}: {e}"
             finally:

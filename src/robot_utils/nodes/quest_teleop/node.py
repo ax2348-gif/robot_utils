@@ -121,6 +121,9 @@ class HeadsetMonitor:
         self.last: Optional[dict] = None
         self.last_t: Optional[float] = None
         self.frames = 0
+        self.body = None                             # the newest parsed body block (quest_teleop body.py)
+        self.body_t: Optional[float] = None          # its arrival (our clock)
+        self.body_frames = 0
         self.on_frame: Optional[Callable] = None     # (t_rx, frame) for every frame (the operator stream)
         self._lock = threading.Lock()
 
@@ -131,6 +134,10 @@ class HeadsetMonitor:
             self.arrivals.append(f.arrived)
             self.last, self.last_t = f.data, f.arrived
             self.frames += 1
+            b = getattr(f, "body", None)
+            if b is not None:
+                self.body, self.body_t = b, f.arrived
+                self.body_frames += 1
         if self.on_frame is not None:
             self.on_frame(f.arrived, f.data)
 
@@ -170,6 +177,20 @@ class HeadsetMonitor:
                 "temperature_c": dev.get("temperature_c") if isinstance(dev.get("temperature_c"), (int, float))
                 else None, "text": quest_ctl.QuestCtl.battery(SimpleNamespace(device=dev, live=True))}
 
+    def body_info(self, now: float) -> dict:
+        """The body tracking block (quest_env BODY_TRACKING.md), summarised: ``present`` (a valid block arrived in
+        the last second), the newest block's availability / fidelity / joint counts, its ``age`` on our clock,
+        and the reader's count of malformed blocks. Information only: nothing uses the body yet."""
+        with self._lock:
+            b, t, n = self.body, self.body_t, self.body_frames
+        counts = getattr(self.reader, "counts", {}) or {}
+        out = {"present": b is not None and t is not None and now - t <= 1.0,
+               "age": None if t is None else round(now - t, 4), "frames": n,
+               "bad": counts.get("body_bad", 0), "last_error": getattr(self.reader, "last_body_error", None)}
+        if b is not None:
+            out.update(b.summary())
+        return out
+
     def snapshot(self, now: float) -> dict:
         with self._lock:
             n = sum(1 for t in self.arrivals if now - t <= 1.0)
@@ -185,7 +206,8 @@ class HeadsetMonitor:
                 "scheme": intent.get("scheme"),
                 "connects": getattr(r, "counts", {}).get("connects"),
                 "last_error": getattr(r, "last_error", None),
-                "hands": self.hands() if d else None}
+                "hands": self.hands() if d else None,
+                "body": self.body_info(now)}
 
 
 class DeadlineRunner:
@@ -206,7 +228,8 @@ class QuestTeleopNode:
                  quest_host: Optional[str] = None, quest_port: int = DEFAULT_PORT,
                  ssh_host: str = "quest", cfg: Optional[Config] = None, stale_s: float = STALE_S,
                  max_latency: float = MAX_LATENCY_S, min_rate: float = MIN_RATE_HZ,
-                 ar: str = ":80", scheme: str = "body-frozen", ctl_timeout: float = 240.0, wait: float = 30.0,
+                 ar: str = ":80", scheme: str = "body-frozen", body: str = "off", ctl_timeout: float = 240.0,
+                 wait: float = 30.0,
                  runner_factory: Optional[Callable] = None, probe: Optional[Callable] = None,
                  wbc_client_factory: Callable = LocalWbcClient, name: str = "quest_teleop",
                  clock: Callable[[], float] = time.monotonic, data_dir: Optional[str] = None,
@@ -228,6 +251,7 @@ class QuestTeleopNode:
         self.max_latency, self.min_rate = max_latency, min_rate
         self.ar = ar
         self.scheme = scheme
+        self.body = body            # quest up: Meta body tracking off / core / all (information only; nothing uses it)
         self.ctl_timeout, self.wait = ctl_timeout, wait
         self.runner_factory = runner_factory or (lambda host: quest_ctl.SshRunner(host))
         self.probe = probe or quest_ctl.probe_stream
@@ -631,7 +655,9 @@ class QuestTeleopNode:
                 ar = self.ar_url()
                 self._ctl_log(f"robot AR: {ar or 'off'}")
                 wait = max(1.0, min(self.wait, deadline - self.clock()))
-                rc = ctl.up(self.scheme, False, False, wait, ar)
+                if self.body != "off":
+                    self._ctl_log(f"body tracking: {self.body}")
+                rc = ctl.up(self.scheme, False, False, wait, ar, self.body)
             else:
                 rc = ctl.down()
         except Exception as e:  # noqa: BLE001
@@ -889,7 +915,7 @@ class QuestTeleopNode:
             "config": {"wbc": self.wbc_target, "arm": self.arm_target, "swerve": self.swerve_target,
                        "max_latency_ms": round(self.max_latency * 1e3, 1), "min_rate": self.min_rate,
                        "quest_host": self.quest_host, "quest_port": self.quest_port,
-                       "ssh_host": self.ssh_host, "ar": self.ar, "scheme": self.scheme, "hand": cfg.hand, "ee": cfg.ee,
+                       "ssh_host": self.ssh_host, "ar": self.ar, "scheme": self.scheme, "body": self.body, "hand": cfg.hand, "ee": cfg.ee,
                        "head_walk": cfg.head_walk, "mode": cfg.mode, "headless": cfg.headless,
                        "max_speed": cfg.stick_max_speed, "max_omega": cfg.stick_max_omega, "gripper": cfg.gripper, "stale_ms": round(self.stale_s * 1e3, 1),
                        "ctl_timeout": self.ctl_timeout, "data_dir": self.data_dir, "sim": self.sim,

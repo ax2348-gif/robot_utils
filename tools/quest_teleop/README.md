@@ -231,7 +231,7 @@ quest` in `~/.ssh/config`, the quest-dev-runtime SSH server): `sh "$QUEST_ENV_RO
 `~/.config/quest-env/root` as `profile.sh` does (`q` itself exists only in interactive shells). It automates only the
 headset side.
 
-- `quest_up [--scheme body-frozen|standard] [--demo] [--ar [URL|:PORT]] [--restart] [--wait 30]`: SSH reachability (a clear message if
+- `quest_up [--scheme body-frozen|standard] [--demo] [--ar [URL|:PORT]] [--body off|core|all] [--restart] [--wait 30]`: SSH reachability (a clear message if
   the headset is asleep or offline); `git fetch` and compare with the upstream, `quest pull` only when behind and
   never over a dirty tree (reported, not forced); `quest run --no-viewer --scheme=…` (`-s` with `--demo`), skipped
   when the stream already answers in the wanted mode and nothing was pulled; waits for port 9391; prints session,
@@ -240,7 +240,9 @@ headset side.
   `--ar` adds the headset's robot AR view (quest_env ROBOT_AR.md). Bare `--ar` is this machine's sim stack (started
   with `--host 0.0.0.0`, port 8080; `--ar :PORT` for another) at this machine's address on the route to the headset
   (its Tailscale address when the headset is reached over Tailscale); `--ar URL` or `--ar host[:port]` otherwise. A changed or dropped
-  URL restarts telemetry (it is read once at native start).
+  URL restarts telemetry (it is read once at native start). `--body core|all` adds Meta body tracking to every frame
+  (`quest run --body=…`, quest_env BODY_TRACKING.md; runtime 1.7.0). It is never passed when off, because an older
+  quest_env rejects the option. Changing it restarts telemetry.
 - `quest_down`: `quest stop`. `quest_status`: `quest status`, the mode file, the XR session state (the telemetry
   process's last `OpenXR session state` line in logcat), stream liveness, battery.
 - Live check (2026-11-21, headset awake but not worn): SSH, the root, fetch/behind/dirty, `quest run`, `quest stop`
@@ -259,7 +261,19 @@ Nothing destructive is ever sent (read-only queries, `fetch`, `pull --ff-only` t
 `control_intent` from `NativeIntent`, a Python port of the native `teleop::Intent`: hysteresis, release rules,
 body-frozen deltas, the stick mapping). Scenarios are keyframes in operator terms (`demo`: engage, reach, walk,
 turn the head, stick, release, focus loss, session change; `idle`). `play(..., pause=, on_tick=)` simulates
-network outages and dropped connections in tests.
+network outages and dropped connections in tests. `--body core|all` (`Headset(body=...)`) adds a plausible body
+block: the headset on the neck, shoulders from the torso, elbows by two-link IK to the controllers.
+
+## Body tracking (`body.py`)
+
+`body.py` holds the joint names (`XrFullBodyJointMETA`) and `parse_body(frame)`, which validates the
+`teleop.quest_body.v1` block (quest_env BODY_TRACKING.md). It returns None without a block or with a newer schema
+version, and raises `BodyError` on a malformed one.
+
+It also has `encode` (builds a block, as the headset writes it) and `plausible_skeleton` (the fake headset's).
+
+`QuestReader` puts the parsed block on `Frame.body`. It counts malformed blocks in `counts["body_bad"]` and still
+delivers their frames. Nothing in the teleop client reads it.
 
 ## Tests
 
