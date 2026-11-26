@@ -266,3 +266,40 @@ def test_mirror_flag_and_elbow_sign():
     single = MultiCore(Config(hands={"right": "arm"}))
     with pytest.raises(ValueError, match="left and a right"):
         single.set_mirror("auto")
+
+
+# -- the node: the option, the toggle, /state and the event ---------------------------------------------------
+
+
+def test_node_toggle_state_and_event(tmp_path):
+    from types import SimpleNamespace
+
+    from robot_utils.nodes.common.lease import RequestError
+    from robot_utils.nodes.quest_teleop.node import QuestTeleopNode
+    node = QuestTeleopNode("http://127.0.0.1:9", quest_host="127.0.0.1", quest_port=9,
+                           cfg=Config(hand="right", ee="arm_right", hands=dict(HANDS)))
+    st = node.state()
+    assert st["config"]["mirror"] == "off" and st["teleop"]["pairing"]["pairing"] == "straight"
+    with pytest.raises(ValueError):
+        node.set_mirror("sideways")
+    out = node.set_mirror("mirror")                            # not running: the configured pairing
+    assert out["mirror"] == "mirror" and out["pairing"]["hands"] == {"left": "arm_right", "right": "arm_left"}
+    assert out["pairing"]["elbow_sign"] == {"arm_left": -1.0, "arm_right": -1.0}
+    core = MultiCore(node.cfg)                                 # running: the client's core (shares node.cfg)
+    node.client = SimpleNamespace(core=core)
+    assert node.pairing_info()["pairing"] == "mirror"
+    core.cores["left"].eng = object()                          # a hand engaged: refused, nothing changed
+    with pytest.raises(RequestError) as e:
+        node.set_mirror("auto")
+    assert e.value.status == 409 and "release both" in str(e.value)
+    assert node.cfg.mirror == "mirror" and node.pairing_info()["locked"]
+    core.cores["left"].eng = None
+    assert node.set_mirror("auto")["mirror"] == "auto" and node.cfg.mirror == "auto"
+    node._on_client_event(("pairing", {"pairing": "mirror", "mode": "auto", "heading_diff_deg": -178.0, "hand": "left",
+                                       "hands": {"left": "arm_right", "right": "arm_left"}}))
+    assert node.eventlog.last["kind"] == "pairing" and node.eventlog.last["detail"]["heading_diff_deg"] == -178.0
+    assert "178 deg apart" in str(node.events.list()[-1])
+    one = QuestTeleopNode("http://127.0.0.1:9", quest_host="127.0.0.1", quest_port=9)
+    with pytest.raises(RequestError):
+        one.set_mirror("auto")
+    assert one.set_mirror("off")["pairing"] is None

@@ -133,6 +133,15 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
         except ValueError as e:
             raise HTTPException(400, str(e))
 
+    @app.post("/mirror/{mode}", tags=["control"],
+              summary="Two hands: the hand-to-arm pairing (`off` | `auto` | `straight` | `mirror`), decided when the "
+                      "first hand engages and locked until both release; 409 while a hand is engaged")
+    async def set_mirror(mode: str):
+        try:
+            return await asyncio.to_thread(node.set_mirror, mode)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
     @app.post("/sim/auto_pause/{state}", tags=["control"],
               summary="Sim only: pause sim time while neither clutched nor driving (`on` | `off`)")
     async def sim_auto_pause(state: str):

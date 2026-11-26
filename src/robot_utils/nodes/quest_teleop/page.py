@@ -63,6 +63,9 @@ canvas.ru-plot{width:100%;height:70px}
       <div class="ctl"><button class="ru" id="mode3">Third person</button><button class="ru" id="mode1">First person</button>
         <span class="ru-muted" id="modenote">applies from the next grip</span></div>
       <div class="ctl"><button class="ru" id="headless">Headless left stick: on</button></div>
+      <div class="ctl" id="mirrorrow" hidden title="Which arm each hand drives: decided when the first hand engages, locked until both release. Auto mirrors when the robot faces you (headings more than 90° apart).">pairing
+        <button class="ru" data-mirror="off">Off</button><button class="ru" data-mirror="auto">Auto</button><button class="ru" data-mirror="straight">Straight</button><button class="ru" data-mirror="mirror">Mirror</button>
+        <span class="ru-muted" id="mirrornote"></span></div>
       <div class="ctl" id="simaids" hidden><button class="ru" id="ghost">Goal ghost: on</button>
         <button class="ru" id="autopause">Auto pause: off</button>
         <button class="ru" id="hview" title="Cycle how the headset draws the sim (the sim node's /scene3d/view)">Headset view</button>
@@ -115,6 +118,7 @@ $("#mode3").onclick = () => call("mode/third");
 let headlessOn = true;
 $("#headless").onclick = () => call("headless/" + (headlessOn ? "off" : "on"));
 $("#mode1").onclick = () => call("mode/first");
+document.querySelectorAll("[data-mirror]").forEach(b => b.onclick = () => call("mirror/" + b.dataset.mirror));
 let ghostOn = true, pauseOn = false;
 $("#ghost").onclick = () => call("sim/ghost/" + (ghostOn ? "off" : "on"));
 $("#autopause").onclick = () => call("sim/auto_pause/" + (pauseOn ? "off" : "on"));
@@ -172,6 +176,16 @@ RU.sse("events", s => {
     $("#aidsnote").textContent = (pauseOn ? (A.paused ? "sim paused (idle)" : "sim time stops when neither clutched nor driving") : "")
       + (A.error ? " · " + A.error : "");
   }
+  const P = T.pairing;
+  $("#mirrorrow").hidden = !P;
+  if (P){
+    document.querySelectorAll("[data-mirror]").forEach(b => { b.classList.toggle("live", b.dataset.mirror === P.mode); b.disabled = P.locked; });
+    const D = P.decision;
+    $("#mirrornote").textContent = (P.pairing === "mirror" ? "mirrored: " : "straight: ")
+      + Object.entries(P.hands).map(([h, e]) => h + " → " + e).join(", ")
+      + (P.locked ? " · locked until both hands release" : P.mode === "auto" ? " · decided at the next grip" : "")
+      + (D && P.mode !== "off" ? " · last grip: " + D.pairing + (D.heading_diff_deg === null ? "" : ", headings " + Math.abs(D.heading_diff_deg).toFixed(0) + "° apart") : "");
+  }
   $("#mode3").classList.toggle("live", s.config.mode === "third"); $("#mode1").classList.toggle("live", s.config.mode === "first");
   $("#sending").textContent = running ? (T.sending ? `sending · ${T.sent ? T.sent.target : 0} targets` : "silent (holding)") : (T.stop_reason ? "stopped: " + T.stop_reason : "");
   $("#steps").innerHTML = STEPS.map(([k, label, tone]) => `<span class="${s.state === k ? "on " + tone : ""}">${label}</span>`).join("");
@@ -199,11 +213,11 @@ RU.sse("events", s => {
   out.textContent = C.lines.map(l => l.line).join("\n");
   if (atEnd) out.scrollTop = out.scrollHeight;
   // hands
-  const hands = H.hands || {};
+  const hands = H.hands || {}, TH = (s.teleop || {}).hands || {};
   $("#hands").innerHTML = ["left", "right"].map(k => { const h = hands[k] || {};
     const g = h.gripper === null || h.gripper === undefined ? null : Math.max(0, Math.min(1, h.gripper));
     return `<div class="hand"><div class="clutch ${h.valid ? "valid" : ""} ${h.engaged ? "engaged" : ""}" title="${h.engaged ? "clutch engaged" : "clutch released"}"></div>
-      <div style="flex:1"><div>${k}${s.config.hands ? (s.config.hands[k] ? ` <span class="ru-muted">(${s.config.hands[k]}${((s.teleop || {}).hands || {})[k] && s.teleop.hands[k].base ? ", base" : ""})</span>` : "") : k === s.config.hand ? ` <span class="ru-muted">(${s.config.ee === "arm" ? "arm" : s.config.ee})</span>` : ""}</div>
+      <div style="flex:1"><div>${k}${s.config.hands ? (s.config.hands[k] ? ` <span class="ru-muted">(${esc(TH[k] ? TH[k].ee : s.config.hands[k])}${TH[k] && TH[k].mirrored ? ", mirrored" : ""}${TH[k] && TH[k].base ? ", base" : ""})</span>` : "") : k === s.config.hand ? ` <span class="ru-muted">(${s.config.ee === "arm" ? "arm" : s.config.ee})</span>` : ""}</div>
       <div class="ru-muted" style="font-size:12px">${!h.valid ? "not tracked" : h.engaged ? "engaged" : h.needs_release ? "release first" : "released"}</div>
       <div class="grip" title="trigger ${g === null ? "–" : g.toFixed(2)}"><i style="left:calc(${g === null ? 0 : g * 100}% - 1px);${g === null ? "display:none" : ""}"></i></div></div></div>`; }).join("");
   // WBC

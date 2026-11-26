@@ -403,8 +403,45 @@ def two_hands_scenario(lead: float = 10.0) -> list:
             (t + 8.0, rl_move), (t + 8.01, l_only), (t + 9.0, l_only), (t + 9.01, none), (t + 40.0, none)]
 
 
+def turned(s: HeadsetState, yaw: float) -> HeadsetState:
+    """The whole operator turned by ``yaw`` about the LOCAL origin's vertical: the head and both hands (positions
+    and orientations) rotate together."""
+    rz = F.rot_z(yaw)
+
+    def hand(h: HandState) -> HandState:
+        return replace(h, pos=tuple(float(x) for x in rz @ np.asarray(h.pos, float)),
+                       rpy=(h.rpy[0], h.rpy[1], h.rpy[2] + yaw))
+    return replace(s, head_pos=tuple(float(x) for x in rz @ np.asarray(s.head_pos, float)),
+                   head_yaw=s.head_yaw + yaw, left=hand(s.left), right=hand(s.right))
+
+
+def mirror_scenario(lead: float = 10.0) -> list:
+    """Mirror pairing (two hands, ``--mirror auto``): idle for ``lead`` s, Y arms (registers: the operator faces
+    where the robot faces), the operator turns round to face the robot, the right grip engages (mirrored: it drives
+    the robot's left arm) and reaches 10 cm forward with the trigger squeezed, the operator turns back halfway while
+    still engaged (the pairing holds), releases, turns back fully and the right grip engages again (straight: the
+    right arm) and reaches; idle until 40 s after the lead."""
+    idle = HeadsetState()
+    y = replace(idle, left=replace(idle.left, secondary=True))
+    back = turned(idle, math.pi)
+    g = replace(back, right=replace(back.right, grip=1.0))
+    reach = replace(g, right=replace(g.right, pos=tuple(np.add(g.right.pos, (-0.1, 0.0, 0.0))), trigger=0.7))
+    half = turned(replace(reach, head_yaw=0.0, head_pos=(0.0, 0.0, 0.0), left=idle.left,
+                          right=replace(idle.right, grip=1.0, trigger=0.7, pos=(0.45, -0.2, -0.35))), math.pi / 2)
+    released = replace(half, right=replace(half.right, grip=0.0, trigger=0.0))
+    front = idle
+    g2 = replace(front, right=replace(front.right, grip=1.0))
+    reach2 = replace(g2, right=replace(g2.right, pos=(0.45, -0.2, -0.35)))
+    t = lead
+    return [(0.0, idle), (t, idle), (t + 0.01, y), (t + 0.2, y), (t + 0.21, idle), (t + 0.5, idle), (t + 1.5, back),
+            (t + 1.8, back), (t + 1.81, g), (t + 2.0, g), (t + 2.8, reach), (t + 3.0, reach), (t + 3.8, half),
+            (t + 4.0, half), (t + 4.01, released), (t + 4.3, released), (t + 5.0, front), (t + 5.2, front),
+            (t + 5.21, g2), (t + 5.4, g2), (t + 6.2, reach2), (t + 40.0, reach2)]
+
+
 SCENARIOS: dict[str, Callable[[], list]] = {"demo": demo_scenario, "record": record_scenario,
-                                            "idle": lambda: [(0.0, HeadsetState())], "two_hands": two_hands_scenario}
+                                            "idle": lambda: [(0.0, HeadsetState())], "two_hands": two_hands_scenario,
+                                            "mirror": mirror_scenario}
 
 
 # -- the server ------------------------------------------------------------------------------------

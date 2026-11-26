@@ -29,7 +29,7 @@ from ..common.lease import RequestError
 from ..common.server import EventLog
 from .client import (DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, Config, EpisodeButtons, LocalWbcClient,
                      QuestReader, TeleopClient, WbcStream, assert_caps, close_wbc, open_wbc, quest_ctl,
-                     set_top_speed, top_speed_caps, x_pressed)
+                     MIRROR_MODES, set_top_speed, top_speed_caps, x_pressed)
 from .episodes import RESET_TIMEOUT, Episodes
 from .sim_aids import AidsConfig, SimAids
 from .eventlog import CAP_BYTES, TeleopEventLog
@@ -413,6 +413,13 @@ class QuestTeleopNode:
             self.episodes.abort("x" if str(ev[1]).startswith("X:") else "disarm", ev[1])
         elif ev[0] in ("enable", "disable") and ev[1]:
             self.set_enabled(ev[0] == "enable", "Y" if ev[0] == "enable" else "X")
+        elif ev[0] == "pairing":                  # the mirror pairing locked at an engagement
+            d = ev[1]
+            self.emit("pairing", d)
+            diff = d.get("heading_diff_deg")
+            self.events.add(f"pairing: {d['pairing']} ({d['mode']}"
+                            + (f", headings {abs(diff):.0f} deg apart" if diff is not None else "") + "): "
+                            + ", ".join(f"{h} -> {e}" for h, e in d["hands"].items()))
 
     def _fault(self, reason: str) -> None:
         with self._known_lock:
@@ -489,6 +496,45 @@ class QuestTeleopNode:
             self.events.add(f"mode: {mode} person (from the next grip)")
         self.hub.state_changed()
         return {"mode": self.cfg.mode}
+
+    def set_mirror(self, mode: str) -> dict:
+        """The hand-to-arm pairing mode (two hands; ``off`` / ``auto`` / ``straight`` / ``mirror``, body_frozen.py
+        "Mirror pairing"): decided at each engagement from all released. Changed only while no hand is engaged
+        (409 otherwise); off / straight / mirror apply at once (released), auto at the next grip. ValueError for an
+        unknown mode."""
+        if mode not in MIRROR_MODES:
+            raise ValueError(f"mirror must be one of {', '.join(MIRROR_MODES)}, not {mode!r}")
+        with self.step_lock:                      # between the loop's steps: no engagement starts meanwhile
+            c = self.client
+            core = c.core if c is not None else None
+            if hasattr(core, "set_mirror"):
+                try:
+                    core.set_mirror(mode)
+                except ValueError as e:
+                    raise RequestError(409, str(e)) from None
+            elif mode != "off" and not self.cfg.hands:
+                raise RequestError(409, "mirror pairing needs two hands (a two-arm robot)")
+            old, self.cfg.mirror = self.cfg.mirror, mode
+        if mode != old:
+            self.events.add(f"mirror pairing: {mode}" + (" (from the next grip)" if mode == "auto" else ""))
+        self.hub.state_changed()
+        return {"mirror": self.cfg.mirror, "pairing": self.pairing_info()}
+
+    def pairing_info(self) -> Optional[dict]:
+        """The hand-to-arm pairing in force (two hands; MultiCore.pairing_info), else None. Not running: the
+        configured one (straight unless the mode forces mirror)."""
+        c = self.client
+        core = c.core if c is not None else None
+        if hasattr(core, "pairing_info"):
+            return core.pairing_info()
+        hands = self.cfg.hands
+        if not hands:
+            return None
+        m = self.cfg.mirror == "mirror" and set(hands) == {"left", "right"}
+        pair = {"left": hands["right"], "right": hands["left"]} if m else dict(hands)
+        return {"mode": self.cfg.mirror, "pairing": "mirror" if m else "straight", "hands": pair, "locked": False,
+                "mirror": {e: m for e in hands.values()}, "elbow_sign": {e: -1.0 if m else 1.0 for e in hands.values()},
+                "decision": None}
 
     def set_headless(self, on: bool) -> dict:
         """Third person, registered: the left stick moves the robot along the operator's facing (applies at once)."""
@@ -872,6 +918,7 @@ class QuestTeleopNode:
                 "registered": bool(core and core.status.registered),
                 "registration": core.status.registration if core else "",
                 "hands": core.hands_status() if core is not None and hasattr(core, "hands_status") else None,
+                "pairing": self.pairing_info(),
                 "sent": dict(w.sent) if w else None, "renew_errors": w.renew_errors if w else None,
                 "transport": w.transport if w else None, "session": w.session if w else None,
                 "wbc_caps": dict(w.caps) if w else None,
@@ -903,7 +950,7 @@ class QuestTeleopNode:
                        "quest_host": self.quest_host, "quest_port": self.quest_port,
                        "ssh_host": self.ssh_host, "ar": self.ar, "scheme": self.scheme, "hand": cfg.hand, "ee": cfg.ee,
                        "hands": dict(cfg.hands) if cfg.hands else None,
-                       "head_walk": cfg.head_walk, "mode": cfg.mode, "headless": cfg.headless,
+                       "head_walk": cfg.head_walk, "mode": cfg.mode, "headless": cfg.headless, "mirror": cfg.mirror,
                        "max_speed": cfg.stick_max_speed, "max_omega": cfg.stick_max_omega, "gripper": cfg.gripper, "stale_ms": round(self.stale_s * 1e3, 1),
                        "ctl_timeout": self.ctl_timeout, "data_dir": self.data_dir, "sim": self.sim,
                        "reset_timeout": self.episodes.reset_timeout},
