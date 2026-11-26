@@ -448,7 +448,7 @@ class Config:
     # base by at most this (the stick's share of the lead; zero while the base brakes from the stick), and link 2
     # takes the commanded base's yaw for the stick's yaw. Off: the offset is the raw stick integral (before 2026-11-26).
     # Read at each engagement.
-    tether: bool = True
+    tether: bool = False  # off by default (the owner, 2026-11-26: "not usable"; the stick ramp instead)
     tether_pos: float = 0.05          # m, the stick's translation lead (norm) while deflected
     tether_yaw: float = 0.1           # rad, the stick's heading lead while deflected (the base hint only)
     tether_settle_v: float = 0.02     # m/s: stick idle, the base's commanded velocity within this of the walking

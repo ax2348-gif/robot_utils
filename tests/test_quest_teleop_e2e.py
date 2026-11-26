@@ -145,19 +145,14 @@ def test_client_drives_the_wbc_from_the_headset(wbc_peer):
     np.testing.assert_allclose(F.matrix_from_quat(first["quat"]), ee_r, atol=1e-4)
     last = ph[1][1][-1][1]["ees"]["arm"]
     assert last["gripper"] == pytest.approx(1.0 - 0.8, abs=0.01)     # trigger 0.8 squeezed: the opening is 0.2
-    # the base hint: the base pose at engagement, then + the walk (0.5 m forward) + the stick offset (~0.3 s forward).
-    # The fake base never moves, so the stick tether holds the stick's share of the lead at tether_pos (the walk's
-    # lead is the operator's and stays) while the stick is held, and takes it back onto the (still) base at release
+    # the base hint: the base pose at engagement, then + the walk (0.5 m forward) + the stick offset (~0.3 s forward)
     h0 = ph[1][1][0][1]["base"]["target"]
     assert (h0["pose"]["x"], h0["pose"]["y"], h0["heading"]["yaw"]) == (1.0, 2.0, pytest.approx(base_yaw))
-    fwd = np.array([np.cos(base_yaw), np.sin(base_yaw)])
-    along = [(np.array([m["base"]["target"]["pose"]["x"], m["base"]["target"]["pose"]["y"]]) - [1.0, 2.0]) @ fwd
-             for _, m in ph[1][1]]
-    tether = Config().tether_pos
-    assert 0.5 + 0.6 * tether < max(along) <= 0.5 + tether + 1e-6
     h1 = ph[1][1][-1][1]["base"]["target"]
+    fwd = np.array([np.cos(base_yaw), np.sin(base_yaw)])
     offset = np.array([h1["pose"]["x"], h1["pose"]["y"]]) - [1.0, 2.0] - 0.5 * fwd
-    assert abs(offset @ fwd) < 1e-6                              # the stick released: onto the base again
+    V_STICK = Config().stick_max_speed
+    assert 0.08 * V_STICK / 0.45 < offset @ fwd < 0.2 * V_STICK / 0.45    # (bounds scale with the stick maximum)
     assert h1["heading"]["yaw"] == pytest.approx(base_yaw, abs=1e-6)
     # the EE target: the hand's reach and walk, moved with the same stick offset as the hint (no turn: a translation)
     np.testing.assert_allclose(last["pos"], ee_p + F.rot_z(base_yaw) @ [0.6, 0.0, 0.05] + [*offset, 0.0], atol=2e-3)

@@ -88,7 +88,7 @@ class StandInBase:
 
 class Rig:
     def __init__(self, cfg=None, base=None):
-        self.cfg = cfg or Config()
+        self.cfg = cfg or Config(tether=True)
         self.hs, self.gate = Headset(), QuestGate(rate_window=0.0, recover_s=0.0)
         self.core = make_core(self.cfg)
         self.base = base or StandInBase()
@@ -145,7 +145,7 @@ FWD = stick(GRIP, (0.0, 1.0))
 # -- 1: full stick forward: the arm rides on the commanded base ----------------------------------------------------
 
 def test_full_stick_forward_keeps_the_arm_on_the_commanded_base():
-    rig, err = Rig(Config()), []
+    rig, err = Rig(Config(tether=True)), []
     rig.engage()
     for _ in range(72):
         c = rig.frame(FWD)
@@ -195,7 +195,7 @@ def test_release_the_stick_the_base_stops_where_its_braking_puts_it(mode):
 # -- 3: modules perpendicular: the command is not clipped ----------------------------------------------------------
 
 def test_a_steering_delay_does_not_stop_the_base_and_the_arm_stays_within_the_bound():
-    rig = Rig(Config(), StandInBase(steer=0.3))
+    rig = Rig(Config(tether=True), StandInBase(steer=0.3))
     rig.engage()
     err, refs = [], []
     for _ in range(round(1.2 / DT)):
@@ -282,7 +282,7 @@ def test_head_walking_with_the_stick_idle_is_unchanged():
 
 @pytest.mark.parametrize("mode", ["third", "first"])
 def test_stale_or_missing_robot_state_freezes_the_offset(mode):
-    rig = Rig(Config(mode=mode))
+    rig = Rig(Config(mode=mode, tether=True))
     rig.engage()
     rig.run(FWD, 0.5)
     rig.rows_on = False                                        # the stream stops
@@ -304,7 +304,7 @@ def test_stale_or_missing_robot_state_freezes_the_offset(mode):
 
 def test_two_hands_the_base_handover_is_continuous_with_the_tether():
     hands = {"left": "arm_left", "right": "arm_right"}
-    rig = Rig(Config(hand="right", ee="arm_right", hands=hands))
+    rig = Rig(Config(hand="right", ee="arm_right", hands=hands, tether=True))
     rig.engage(GRIP)
     rig.run(stick(GRIP, (0.0, 1.0)), 0.3)
     rig.run(stick(BOTH, (0.0, 1.0)), 0.5)                      # the left engages while driving
@@ -341,7 +341,7 @@ def test_tether_off_is_the_raw_stick_integral():
 def test_tethered_target_and_hint_share_this_frames_offset():
     """Tethered: the EE target is the engagement's EE on the hint's position with the arm's yaw (the hint's minus
     the stick's yaw share), in every frame."""
-    rig = Rig(Config())
+    rig = Rig(Config(tether=True))
     rig.engage()
     for k in range(90):
         c = rig.frame(stick(GRIP, (0.5 * math.cos(k / 9), 1.0), right_x=-math.sin(k / 7)))
@@ -357,7 +357,7 @@ def test_tethered_target_and_hint_share_this_frames_offset():
 def test_engaging_while_the_base_still_brakes_follows_it():
     """Gripped while the base still moves from a released drive: the capture frame is the command (engaging moves
     nothing), then the offset follows the braking base (bound zero), and the base stops where its braking puts it."""
-    rig = Rig(Config())
+    rig = Rig(Config(tether=True))
     rig.run(IDLE, 0.1)
     rig.run(stick(IDLE, (0.0, 1.0)), 1.0)                      # released driving
     c = rig.frame(GRIP)                                        # grip, the stick let go
@@ -403,7 +403,7 @@ def test_walking_and_the_stick_together_keep_the_walking_lead_and_settle():
 def test_read_at_engagement_and_the_node_toggle():
     """``Config.tether`` is read at each grip (toggling mid-engagement changes nothing until the next); the node:
     config.tether, POST /tether/{on,off} (an event), /state teleop.tether."""
-    cfg = Config()
+    cfg = Config(tether=True)
     rig = Rig(cfg)
     rig.engage()
     cfg.tether = False
@@ -419,9 +419,10 @@ def test_read_at_engagement_and_the_node_toggle():
     from robot_utils.nodes.quest_teleop.server import create_app
     node = QuestTeleopNode("http://127.0.0.1:9", quest_host="127.0.0.1", quest_port=9)
     st = node.state()
-    assert st["config"]["tether"] is True and st["teleop"]["tether"] is None
+    assert st["config"]["tether"] is False and st["teleop"]["tether"] is None      # off by default (2026-11-26)
     c = TestClient(create_app(node, start=False))
     assert c.post("/tether/maybe").status_code == 400
+    assert c.post("/tether/on").json() == {"tether": True}
     assert c.post("/tether/off").json() == {"tether": False}
     assert not node.cfg.tether and "stick tether off" in str(node.events.list()[-1])
     assert node.state()["config"]["tether"] is False
