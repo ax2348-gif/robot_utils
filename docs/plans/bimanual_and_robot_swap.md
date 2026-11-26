@@ -222,48 +222,82 @@ the URDF limits, the other arm at its nominal posture, kept when nothing interse
 hulls, as MuJoCo collides them; the arm's own non-adjacent links, the other arm, the torso, the base; pairs
 intersecting at the nominal posture and in > 95 % of samples disabled as model artefacts: the two arms' overlapping
 base_links, the left link1 in the shoulder block, the wrist camera on its hand). 96 % of configurations are
-collision-free; 6800 cells of 5 cm per arm (850 l), 5.5 of 26 tool directions per cell on average.
+collision-free; 6800 cells of 5 cm per arm (850 l), 5.5 of 26 tool directions per cell on average. Anvil vs standard
+J6: positions ±3 % (sampling noise), tool directions per cell +16 % with the Anvil wrist.
 
-| WBC, the hand driven to stratified reference targets (one per 5 cm cell, 200 per arm) from the nominal posture | reached (< 5 mm, < 3 deg) |
-|---|---|
-| base locked, QP alone | 62-67 % |
-| base locked, + the limit-aware swivel and the limit repulsion (null space) | 62-68 % |
-| base locked, the reconfiguration (whole-arm move, removed) | 75-76 % |
-| base hint as teleop (operator still), QP alone | 70 % (100 per arm) |
-| the same, `base_start_charge` 0 | 74.5 % |
+**Two references.** The full-limit one above, and the **WBC-consistent** one: a target counts only if it is
+reachable within the limits the WBC uses (the URDF's narrowed by `LIMIT_MARGIN` 2°; the arm node's welcome applies
+the URDF's own for this arm type): its sampled configuration inside them, or a multi-start IK solution (40 seeds)
+inside them that intersects nothing, or the WBC reached it. Misses split into those needing a joint inside the
+margin and **true failures** (reachable within the WBC's limits, missed).
 
-Every miss stops at a joint limit; none involve the proximity term. The missed region: behind the shoulder plane and
-across the body (x < 0, the far side of the centre line). Pull-up-top probe (162 hand poses at and above shoulder height,
-68 reachable and collision-free): 51 reached with the base locked (the null-space aids: 51; 15 of the 17 misses need a
-joint inside the WBC's 2 deg margin, 2 another IK branch), 59 with the base hinted, 60 with the start charge 0.
+| Stratified targets (one per 5 cm cell, 200 per arm, from the nominal posture; < 5 mm, < 3°) | vs full limits | vs WBC-consistent | need the margin | true failures |
+|---|---|---|---|---|
+| base locked, QP alone | 64.3 % | 65.4 % (of 393) | 7 | 136 |
+| base locked, + limit-aware swivel + limit repulsion (null space, opt-in) | 64.8 % | 65.9 % | 7 | 134 |
+| base locked, the reconfiguration (whole-arm move, removed) | 75.3 % | 76.6 % | 7 | 92 |
+| base locked, QP alone, margin 1° | 65.8 % | 65.8 % (of 400) | 0 | 137 |
+| base locked, QP alone, margin 0.5° | 66.3 % | 66.3 % | 0 | 135 |
+| base hint as teleop (operator still), QP alone (100 per arm) | 70.0 % | 70.7 % | 2 | 58 |
+| the same, `base_start_charge` 0 | 74.5 % | 74.9 % | 1 | 50 |
+| hint, + the null-space aids | 71.0 % | 71.7 % | 2 | 56 |
+| hint, + the null-space aids, start charge 0 | 75.5 % | 75.9 % | 1 | 48 |
 
-Teleop-like walks (each next pose within 0.25 m / 60 deg, 0.25 m/s, 3 s still; 72 poses), base hinted: operator still
+| Pull-up-top probe (162 hand poses at and above shoulder height, 68 reachable and collision-free) | vs full limits | vs WBC-consistent | need the margin | true failures |
+|---|---|---|---|---|
+| base locked, QP alone (margin 2°) | 51 (75 %) | 51 of 59 (86 %) | 9 | 8 (6 branch, 2 local) |
+| base locked, margin 1° | 60 (88 %) | 60 of 67 (90 %) | 1 | 7 (6 branch, 1 local) |
+| base locked, margin 0.5° | 60 (88 %) | 60 of 67 (90 %) | 1 | 7 |
+| base hinted, QP alone / start charge 0 | 59 / 60 (87 / 88 %) | ~89-90 % | 2 / 1 | 7 / 7 |
+
+The whole-space numbers barely move: the margin explains 7 of 143 locked misses; **the rest are true failures**. In
+the pull-up-top region it is the other way round: 9 of 17 locked misses need a joint inside 2° (at 1° the probe reaches
+60 of 68, as many as the hinted base). The teleop walks were already scored within the WBC's limits (unchanged).
+
+**True failures, classified** (locked; each re-run from four swivelled starts and with local IK from where it
+stopped): `branch` (the target's solution is on another IK branch than the one the arm reached: the hand would have
+to leave its path) 112 of 136 (82 %); `local` (a local IK from the stop reaches it: the order the limits were met in)
+15; `start` (reached from a swivelled start: an early elbow choice, what a preview or an MPC would make) 9. The
+reconfiguration's 92: 81 branch, 9 local, 2 start (it fixes branch cases by moving the hand off its path, which the
+owner ruled out). Base hinted: every true failure stops at a joint limit; 33 of 58 with the base at its 0.15 m band
+(the base used all it may), the rest with the base inside the band and held at rest by the start charge (58 of 58
+held at the end); with the start charge 0 the base is free and 50 remain (33 at the band). Pull-up-top: 6 branch, 1-2
+local, none band-limited. None involve the proximity term. The missed region: behind the shoulder plane and across
+the body (x < 0, the far side of the centre line).
+
+**The margin** (2° on every joint; never changed here). In the dynamic sim (MIT law, the arm type's gains, gravity
+feedforward), a joint commanded at the WBC's speed cap and braked at its acceleration cap to a stop at the narrowed
+limit overshoots that stop by 0.7-1.9° (j1 2.0°: it reaches the hard stop; j2 1.9, j3 1.0, j4 1.3, j5 1.3, j6 0.7,
+j7 1.4); the braking distances are 11.5° (j1-4) and 34° (j5-7). So 2° is what keeps a full-speed approach inside the
+URDF limits; 1° would let every joint but j6 pass the URDF limit, by up to 1°, at full speed. What it costs: 1.5 points of
+whole-space coverage, 13 points (9 poses) at the pull-up top. Option (not done): a speed-dependent margin, 0.5° at
+rest growing to 2° at the cap (the overshoot scales with the approach speed), which keeps the braking guarantee and
+gives the slow final approach of a grasp the extra 1.5°.
+
+Teleop-like walks (each next pose within 0.25 m / 60°, 0.25 m/s, 3 s still; 72 poses), base hinted: operator still
 5.7 mm mean EE error, 6 poses not settled, 14.6 s at a limit with the hand > 2 cm off (5.3 s of it with the base held
 by the start charge); start charge 0: 4.2 mm, 2, 12.7 s, but twist sign flips 24 -> 73 per minute (chatter). Operator
 walking (0.4 m/s, turning 0.3 rad/s, hand targets carried along with their feedforward): 7.9 mm mean EE error, the base
 54 mm mean / 142 mm max from the hint (inside its 0.15 m band; slack <= 0.22), no start-charge holds. Solve time 1.4-2.8
 ms mean (the limit-aware swivel: 2.2-4.1 ms, p99 8-17 ms).
 
-Anvil vs standard J6 (the reference, both with the Anvil gripper): positions ±3 % (sampling noise), tool directions per
-cell +16 % with the Anvil wrist.
+**What remains and why**: 82 % of the true failures are IK-branch failures: from the nominal posture the velocity-level
+QP follows the branch it starts on, and the target's solutions within the limits are on another; leaving the branch
+needs the hand to leave its path, which the WBC must not do on its own. The null-space aids cannot change that (they
+act within the branch). A preview of the swivel choice fixes the `start` class only (7 %).
 
-**What remains and why**: joint-limit local minima of the velocity-level QP. The null-space aids cannot change them:
-the stuck configurations are not on a dead end of the elbow's own room but on the wrong IK branch for the target, or
-need a joint inside the margin; leaving them needs the hand to leave its path for a moment, which the WBC must not do on
-its own.
-
-**Recommendation: a short-horizon MPC** over the same model, for these residual cases. A predictive controller sees
-the joint limit coming along the hand's path and starts the elbow / wrist re-orientation (and the base's help) early,
-trading a few mm of transient EE error inside its horizon instead of stopping at the limit; it cannot fix a branch the
-hand's path never passes through (those would still be reported). Sizing: a 0.5-1.0 s horizon (the arm's 2 rad/s caps
-need ~1 s to swing a joint across), 20-25 steps of 40 ms, the decision [base (3), 2 x 7 joints] velocities: ~430
-variables, the same costs (EE task, posture, proximity) and hard rows (joint box, lead bound, reach, base caps) per step,
-linearised about the previous solution (real-time iteration, one SQP step per tick). Solve time at 100 Hz: OSQP on the
-condensed QP ~2-5 ms on this Mac; acados (HPIPM, a casadi model from pinocchio's casadi bindings) ~1 ms. Path: (1) a
-sampled preview first (evaluate the current QP's command rolled out 1 s along the target's motion and the swivel
-alternatives; pick the one that does not hit a limit; a week), (2) the linear MPC (acados or OSQP) behind the existing
-`Controller` interface (the node, hints, safety unchanged; 2-3 weeks), (3) the whole-body numbers above as its
-acceptance tests.
+**Recommendation.** (1) The operator's elbow (the swivel hint, docs/wbc.md "The operator's elbow"): the branch is the
+elbow's choice, and the operator sees which one the task needs; a relative swivel hint lets them steer it, within the
+null space (the hand stays). (2) For the pull-up top, the margin, not the controller: a speed-dependent margin
+(above) is worth more there (9 poses) than any controller change. (3) A short-horizon MPC only for what remains: it
+helps the `start` and `local` classes and the teleop stalls (it sees a limit coming along a moving target), not the
+branch class of jump targets. Sizing: a 0.5-1.0 s horizon (the arm's 2 rad/s caps need ~1 s to swing a joint across),
+20-25 steps of 40 ms, the decision [base (3), 2 x 7 joints] velocities: ~430 variables, the same costs (EE task,
+posture, proximity) and hard rows (joint box, lead bound, reach, base caps) per step, linearised about the previous
+solution (real-time iteration, one SQP step per tick). Solve time at 100 Hz: OSQP on the condensed QP ~2-5 ms on this
+Mac; acados (HPIPM, a casadi model from pinocchio's casadi bindings) ~1 ms. Path: a sampled preview first (the current
+QP's command rolled out 1 s along the target's motion with the swivel alternatives; a week), then the linear MPC behind
+the existing `Controller` interface (2-3 weeks), the whole-body numbers above as its acceptance tests.
 
 ## Other simulators and benchmarks
 
