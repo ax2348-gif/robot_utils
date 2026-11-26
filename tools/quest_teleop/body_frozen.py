@@ -82,6 +82,33 @@ other's engagement takes over. Its base reference tracked the same head and stic
 so it continues from where the base is, up to the base's tracking error at that engagement. A hand that is not valid
 (controller lost) only rides; the other keeps working.
 
+Mirror pairing (two hands, ``Config.mirror``; ``MultiCore``): which arm each hand drives. **Straight** = ``Config.hands``
+(left → the left arm); **mirror** = swapped (the operator's left → the robot's right arm, and back), as in a mirror
+when the robot faces the operator. Decided once, when the first hand engages from all released (no core engaged),
+before that frame's capture, and **locked until both hands are released**: a second hand engaging, or one hand
+releasing while the other stays engaged, never re-decides; releasing both and engaging again does. ``Config.mirror``:
+
+- ``off`` (default): always straight, no decision and no event (exactly the behaviour before mirror existed);
+- ``straight`` / ``mirror``: forced, but each decision is still reported (with the heading difference);
+- ``auto``: mirror iff the operator's heading and the robot base's heading are more than 90° apart (the robot faces
+  the operator). The operator's heading is the gravity-aligned yaw of the head (the scheme's torso proxy,
+  ``MultiCore.operator_yaw``) mapped into the robot's world by the third-person registration (``A``; the yaw of
+  ``A ∘ O``); not registered (it registers at this clutch: the operator faces where the robot faces) or first person
+  (the operator's forward is the robot's by construction): the difference is 0, straight.
+
+Only the pairing changes: each hand's EE target is the body-frozen mapping above, unchanged, applied to its paired
+arm, anchored on that arm's own commanded state at engagement (the capture runs after the swap), so a swap never
+jumps an arm; the hand's trigger is its paired arm's gripper; a paired arm with no stream row refuses the
+engagement as before. A swap while released carries each arm's riding pose with the arm (``hold_base`` and the
+newest row are per arm), so the released arms do not move either.
+
+The interface for consumers (the elbow-swivel hint): ``MultiCore.pairing`` ({hand: ee} in force),
+``MultiCore.mirrored``, ``MultiCore.pairing_info()`` (also in the node's ``/state`` ``teleop.pairing``), and per core
+``TeleopCore.mirrored`` / ``TeleopCore.elbow_sign`` (+1 straight, -1 mirrored; constant for the whole engagement).
+Mirroring reverses handedness, so a swivel angle measured with one convention for both arms (a right-handed angle
+about the shoulder → wrist axis) changes sign: robot swivel delta = ``elbow_sign`` × operator swivel delta, so the
+operator's "elbow outward" gives the robot arm's outward. (A per-side "outward positive" convention needs no sign.)
+
 Armed latch (``arming.py``; the client sends targets only while armed): ``on_arm`` / ``on_disarm`` drop the
 engagement (the grip needs its release first, as always) and the riding pose (``hold_base``: captured again from the
 current command, never a stale one); after arming the sticks give no base velocity until both are seen neutral. The
@@ -109,6 +136,9 @@ NATIVE_STICK_OMEGA = 0.8     # rad/s, the native base_velocity yaw at full defle
 # Bounds on the configurable top speed: the swerve's hard limits (docs/swerve_node.md; the WBC caps lie within them)
 TOP_SPEED_LIMIT = 2.0        # m/s
 TOP_OMEGA_LIMIT = 4.0        # rad/s
+# Mirror pairing (the module docstring): Config.mirror's values, and auto's threshold on the heading difference
+MIRROR_MODES = ("off", "auto", "straight", "mirror")
+MIRROR_FACING = math.pi / 2
 
 
 def _pl_compose(a, b) -> np.ndarray:
@@ -311,6 +341,7 @@ class Config:
     stick_max_omega: float = 0.9      # rad/s, the right stick at full deflection
     hint_max_speed: float = 0.8       # m/s, the hint velocity clamp (head walking + sticks)
     hint_max_omega: float = 0.9       # rad/s
+    mirror: str = "off"               # two hands: the hand-to-arm pairing, MIRROR_MODES (``MultiCore.set_mirror``)
 
 
 def set_top_speed(cfg: Config, max_speed: Optional[float] = None, max_omega: Optional[float] = None) -> Config:
@@ -381,6 +412,19 @@ class TeleopCore:
         # commanded only while armed. A core that is never armed (tests, tools) starts live.
         self.sticks_live = True
         self.gripper_live = True
+
+    # -- the mirror pairing (set by MultiCore; the module docstring "Mirror pairing") --------------
+
+    @property
+    def mirrored(self) -> bool:
+        """This hand drives the opposite-side arm (mirror pairing); constant while engaged."""
+        return bool(getattr(self.cfg, "mirrored", False))
+
+    @property
+    def elbow_sign(self) -> float:
+        """+1 straight, -1 mirrored: robot elbow-swivel delta = elbow_sign × the operator's (one convention for both
+        arms; mirroring reverses handedness)."""
+        return -1.0 if self.mirrored else 1.0
 
     # -- the armed latch -------------------------------------------------------------------------
 
@@ -867,19 +911,23 @@ class TeleopCore:
 
 
 class HandConfig:
-    """One hand's view of the shared ``Config``: its own ``hand`` and ``ee``; every other key read (and written)
-    live on the shared one, so the page's mode / headless / top speed apply to both hands."""
+    """One hand's view of the shared ``Config``: its own ``hand``, ``ee`` (the paired arm) and ``mirrored``; every
+    other key read (and written) live on the shared one, so the page's mode / headless / top speed apply to both
+    hands."""
+
+    OWN = ("hand", "ee", "mirrored")
 
     def __init__(self, base: Config, hand: str, ee: str):
         object.__setattr__(self, "_base", base)
         object.__setattr__(self, "hand", hand)
         object.__setattr__(self, "ee", ee)
+        object.__setattr__(self, "mirrored", False)
 
     def __getattr__(self, k):
         return getattr(self._base, k)
 
     def __setattr__(self, k, v):
-        if k in ("hand", "ee"):
+        if k in self.OWN:
             object.__setattr__(self, k, v)
         else:
             setattr(self._base, k, v)
@@ -898,6 +946,13 @@ class MultiCore:
         self.owner: Optional[str] = None          # the hand whose engagement drives the base
         self._order: dict = {}                    # hand -> when its engagement started (engagement order)
         self._n = 0
+        if getattr(cfg, "mirror", "off") not in MIRROR_MODES:
+            raise ValueError(f"mirror must be one of {MIRROR_MODES}, not {cfg.mirror!r}")
+        self.straight = {h: c.cfg.ee for h, c in self.cores.items()}   # Config.hands: the straight pairing
+        self.mirrored = False                     # the pairing in force (locked while any hand is engaged)
+        self.decision: Optional[dict] = None      # the newest locked decision (the ``pairing`` event's detail)
+        self.events: list = []                    # ("pairing", detail) for the client's on_event; drained by it
+        self._apply_forced()
 
     @property
     def ees(self) -> list:
@@ -951,7 +1006,107 @@ class MultiCore:
     def hands_status(self) -> dict:
         """Per hand: its EE, state, engagements, whether it drives the base."""
         return {h: {"ee": c.cfg.ee, "state": c.status.state, "engagements": c.status.engagements,
-                    "base": h == self.owner} for h, c in self.cores.items()}
+                    "base": h == self.owner, "mirrored": c.mirrored} for h, c in self.cores.items()}
+
+    # -- the mirror pairing (the module docstring) -------------------------------------------------------
+
+    @property
+    def pairing(self) -> dict:
+        """{hand: ee} in force."""
+        return {h: c.cfg.ee for h, c in self.cores.items()}
+
+    def can_mirror(self) -> bool:
+        return set(self.straight) == {"left", "right"}
+
+    def _mirror_map(self) -> dict:
+        s = self.straight
+        return {"left": s["right"], "right": s["left"]} if self.can_mirror() else dict(s)
+
+    def pairing_info(self) -> dict:
+        """The pairing in force, for ``/state`` and consumers: the mode, straight / mirror, {hand: ee}, locked (a
+        hand engaged: it holds until both are released), per arm the mirror flag and the elbow-swivel sign, and the
+        newest decision."""
+        by_ee = {c.cfg.ee: c for c in self.cores.values()}
+        return {"mode": self.cfg.mirror, "pairing": "mirror" if self.mirrored else "straight",
+                "hands": self.pairing, "locked": bool(self.engaged),
+                "mirror": {e: c.mirrored for e, c in by_ee.items()},
+                "elbow_sign": {e: c.elbow_sign for e, c in by_ee.items()},
+                "decision": self.decision}
+
+    def _set_pairing(self, mirrored: bool) -> None:
+        """Swap which arm each hand drives (released only). The per-arm state (the riding pose ``hold_base``, the
+        newest row, the last target) moves with its arm, so a released arm keeps riding exactly where it was."""
+        mirrored = bool(mirrored) and self.can_mirror()
+        if mirrored == self.mirrored:
+            return
+        target = self._mirror_map() if mirrored else self.straight
+        per_arm = {c.cfg.ee: (c.hold_base, c.last_robot, c.last_target) for c in self.cores.values()}
+        for h, c in self.cores.items():
+            c.cfg.ee = target[h]
+            c.cfg.mirrored = mirrored
+            c.hold_base, c.last_robot, c.last_target = per_arm[target[h]]
+        self.mirrored = mirrored
+
+    def _apply_forced(self) -> None:
+        """off / straight / mirror take effect at once (released); auto waits for the next engagement."""
+        if self.cfg.mirror != "auto":
+            self._set_pairing(self.cfg.mirror == "mirror")
+
+    def set_mirror(self, mode: str) -> dict:
+        """The pairing mode (``MIRROR_MODES``). Only while no hand is engaged (ValueError otherwise, nothing
+        changed): a pairing never changes under an engaged hand."""
+        if mode not in MIRROR_MODES:
+            raise ValueError(f"mirror must be one of {', '.join(MIRROR_MODES)}, not {mode!r}")
+        if mode != "off" and not self.can_mirror():
+            raise ValueError("mirror pairing needs a left and a right hand")
+        if self.engaged:
+            raise ValueError(f"a hand is engaged ({', '.join(self.engaged)}): release both to change the pairing")
+        self.cfg.mirror = mode
+        self._apply_forced()
+        return self.pairing_info()
+
+    def operator_yaw(self, frame: dict) -> Optional[float]:
+        """The operator's gravity-aligned heading in the headset's room (LOCAL): the head's (the scheme's torso
+        proxy); None when not tracked or undefined."""
+        head = head_pose(frame)
+        return F.head_yaw(head[1]) if head is not None else None
+
+    def heading_diff(self, frame: dict, robot, hand: str) -> Optional[float]:
+        """The operator's heading minus the robot base's (rad, wrapped), both in the robot's world: the head's yaw
+        through ``hand``'s registration. 0 when there is none (it is made at this clutch, facing where the robot
+        faces) or in first person; None without a head heading or a stream row."""
+        rows = [r for r in (_robot_for(robot, e) for e in self.straight.values()) if r is not None]
+        yaw = self.operator_yaw(frame)
+        if not rows or yaw is None:
+            return None
+        c = self.cores[hand]
+        if self.cfg.mode == "first" or c.reg is None or c.reg_reset != rows[0].est_reset:
+            return 0.0
+        return F.wrap(float(c.reg[2]) + yaw - rows[0].base_yaw)
+
+    def _engaging(self, frame: dict, verdict) -> list:
+        """The hands whose engagement starts on this frame (as ``TeleopCore._engagement`` will see it), when no hand
+        is engaged: the moment the pairing is decided."""
+        if self.engaged or not (verdict.accept and verdict.valid) or verdict.discontinuity:
+            return []
+        hands = ((frame.get("control_intent") or {}).get("hands")) or {}
+        return [h for h, c in self.cores.items()
+                if not c.needs_release and (hands.get(h) or {}).get("valid") and (hands.get(h) or {}).get("engaged")]
+
+    def _decide(self, frame: dict, robot, hands: list) -> Optional[dict]:
+        """Before the cores capture: pair by the mode (and, auto, the heading difference). Returns the decision."""
+        mode = self.cfg.mirror
+        if mode == "off" or not self.can_mirror():
+            return None
+        diff = self.heading_diff(frame, robot, hands[0])
+        if mode == "auto":
+            m = diff is not None and abs(diff) > MIRROR_FACING
+        else:
+            m = mode == "mirror"
+        self._set_pairing(m)
+        return {"pairing": "mirror" if m else "straight", "mode": mode,
+                "heading_diff_deg": None if diff is None else round(math.degrees(diff), 1),
+                "hand": hands[0], "hands": self.pairing}
 
     def on_arm(self, frame: Optional[dict] = None) -> None:
         for c in self.cores.values():
@@ -974,9 +1129,18 @@ class MultiCore:
         self.owner, self._order = None, {}
 
     def on_frame(self, frame: dict, verdict, robot, now: float) -> None:
+        engaging = self._engaging(frame, verdict)
+        before = self.mirrored
+        decision = self._decide(frame, robot, engaging) if engaging else None
         for h, c in self.cores.items():
             c.on_frame(frame, verdict, _robot_for(robot, c.cfg.ee), now)
         self._owner()
+        if decision is not None:
+            if self.engaged:                       # locked until both hands are released
+                self.decision = decision
+                self.events.append(("pairing", decision))
+            else:                                  # refused: nothing started, the previous pairing stays
+                self._set_pairing(before)
 
     def _owner(self) -> None:
         engaged = self.engaged

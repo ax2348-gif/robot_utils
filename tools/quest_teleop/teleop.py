@@ -28,13 +28,13 @@ if __package__ in (None, ""):
     except ImportError:
         sys.path.insert(0, str(_here.parents[2] / "src"))
     from quest_teleop.arming import ArmLatch, LatchConfig   # noqa: E402
-    from quest_teleop.body_frozen import Config, RobotState, make_core, set_top_speed   # noqa: E402
+    from quest_teleop.body_frozen import MIRROR_MODES, Config, RobotState, make_core, set_top_speed   # noqa: E402
     from quest_teleop.quest_stream import (DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, QuestGate,   # noqa: E402
                                            QuestReader)
     from quest_teleop.wbc_client import WbcClient, WbcStream   # noqa: E402
 else:
     from .arming import ArmLatch, LatchConfig
-    from .body_frozen import Config, RobotState, make_core, set_top_speed
+    from .body_frozen import MIRROR_MODES, Config, RobotState, make_core, set_top_speed
     from .quest_stream import DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, QuestGate, QuestReader
     from .wbc_client import WbcClient, WbcStream
 
@@ -118,7 +118,8 @@ class TeleopClient:
         # on_frame(frame, verdict, now, fresh) after the latch and the core saw a frame, before its latch events;
         # on_step(now, fresh, why_stale) once per step before the latch's tick;
         # on_event(event) for each latch event (("armed", arm_seq) / ("disarmed", reason)) and HTTP result
-        # (("enable" | "disable", ok, detail))
+        # (("enable" | "disable", ok, detail)), and the core's (("pairing", detail): the mirror pairing locked at an
+        # engagement)
         self.on_frame: Optional[Callable] = None
         self.on_step: Optional[Callable] = None
         self.on_event: Optional[Callable] = None
@@ -172,6 +173,14 @@ class TeleopClient:
             if self.on_event is not None:
                 self.on_event((what, ok, detail))
 
+    def _core_events(self) -> None:
+        """The core's own events (two hands: ``("pairing", detail)``, each locked mirror-pairing decision)."""
+        evs = getattr(self.core, "events", None)
+        while evs:
+            ev = evs.pop(0)
+            if self.on_event is not None:
+                self.on_event(ev)
+
     def step(self, wait: float = 0.05) -> Optional[dict]:
         self._latch_events(None)                 # HTTP results that arrived meanwhile
         first = self.reader.get(timeout=wait)
@@ -186,6 +195,7 @@ class TeleopClient:
             if self.on_frame is not None:
                 self.on_frame(f.data, v, now, self.gate.fresh(now))
             self._latch_events(f.data)
+            self._core_events()
         now = self.clock()
         fresh = self.gate.fresh(now)
         if self.on_step is not None:
@@ -288,7 +298,8 @@ def status_line(c: TeleopClient) -> str:
     lt = c.latch
     arm = f"ARMED#{lt.arm_seq}" if lt.armed else "disarmed"
     why = (s.reason if lt.armed else lt.reason) or ""
-    return (f"[{arm:9}|{s.state:13}] {'SENDING' if c.sending else 'silent '} quest={quest} lat={lat}"
+    pair = "MIRROR " if getattr(c.core, "mirrored", False) else ""
+    return (pair + f"[{arm:9}|{s.state:13}] {'SENDING' if c.sending else 'silent '} quest={quest} lat={lat}"
             f" rate={c.gate.rate(now):3.0f}Hz wbc_row={age} eng={s.engagements} sent={c.wbc.sent.get('target', 0)}"
             f" offset=({o[0]:+.2f},{o[1]:+.2f},{o[2]:+.2f}) hint={hint} {why[:40]:40}")
 
@@ -308,6 +319,10 @@ def main(argv=None) -> int:
     ap.add_argument("--ee", default="arm", help="end-effector name in the WBC (default %(default)s)")
     ap.add_argument("--hands", default=None, metavar="left=EE,right=EE",
                     help="two hands, two arms: each hand's grip clutches its EE (e.g. left=arm_left,right=arm_right)")
+    ap.add_argument("--mirror", choices=MIRROR_MODES, default="off",
+                    help="two hands: which arm each hand drives, decided when the first hand engages and locked until "
+                         "both release: off / straight (left hand -> left arm), mirror (swapped), auto (mirror when "
+                         "the robot faces the operator: headings > 90 deg apart); default %(default)s")
     ap.add_argument("--no-head-walk", action="store_true",
                     help="engaged: the base hint follows only the stick offset, not the head's travel and yaw")
     ap.add_argument("--stale-ms", type=float, default=STALE_S * 1e3, help="headset freshness timeout")
@@ -330,7 +345,8 @@ def main(argv=None) -> int:
 
     hands = dict(kv.split("=", 1) for kv in args.hands.split(",")) if args.hands else None
     cfg = Config(hand=args.hand, ee=(hands or {}).get(args.hand, args.ee), hands=hands, head_walk=not args.no_head_walk,
-                 mode=args.mode, headless=not args.no_headless, gripper=not args.no_gripper)
+                 mode=args.mode, headless=not args.no_headless, gripper=not args.no_gripper,
+                 mirror=args.mirror if hands else "off")
     try:
         set_top_speed(cfg, args.max_speed, args.max_omega)
     except ValueError as e:
@@ -347,6 +363,7 @@ def main(argv=None) -> int:
         print(f"WBC session {info['session']} -> udp {wbc.udp_host}:{wbc.udp_port}; headset {args.quest}:"
               f"{args.quest_port}, " + (", ".join(f"{h} grip clutches {e}" for h, e in hands.items()) if hands else
                                         f"{args.hand} grip clutches the arm") +
+              (f" (mirror pairing: {cfg.mirror})" if cfg.mirror != "off" else "") +
               ". Nothing moves until Y (left) arms; X disables."
               " Ctrl-C to stop.", flush=True)
         client.run(stop, print_status)
