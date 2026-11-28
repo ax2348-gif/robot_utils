@@ -254,7 +254,7 @@ print(json.dumps({"N": C.N, "profiles": list(C.PROFILES), "default": C.DEFAULT_P
     assert out["names"] == [f"joint{i}" for i in range(1, 8)] + ["gripper"]
     assert out["q"] == pytest.approx([0.01 * i for i in range(1, 8)]) and out["q"] == out["q_mot"]
     assert out["g_q"] == pytest.approx(0.08) and out["q2"] == pytest.approx(out["q"])
-    assert out["gap_max"] == pytest.approx(0.090)
+    assert out["gap_max"] == pytest.approx(0.095)
     assert out["limits_j1"] == [-3.4907, 1.3963]
 
 

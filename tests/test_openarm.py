@@ -139,15 +139,15 @@ def test_j6_wider_side_tilts_the_fingertips_toward_the_wrist_camera():
 
 def test_gripper_is_anvils_urdf_stroke_and_end_link_at_the_fingertips():
     """The gripper from Anvil's URDF: each finger 0..0.05 m (100 mm of gap; Anvil's docs say 110), the motor law's
-    gap_max 90 mm (a start-up margin, short of the stroke); end_link at the fine tips' far end (joint-7 axis to fingertips 0.2026 m), the TCP Anvil's
+    gap_max 95 mm (a margin, short of the stroke); end_link at the fine tips' far end (joint-7 axis to fingertips 0.2026 m), the TCP Anvil's
     hand_tcp; the hand's 0.7 kg and the fingers' 0.036 kg; the finger links' frames are end_link's at q = 0."""
     import xml.etree.ElementTree as ET
 
     from robot_utils.robots.arm_types import joint_limits
     from robot_utils.robots.grippers import get
     g = get("anvil")
-    assert g.travel == 0.05 and g.gap_max == pytest.approx(0.090) and g.gap_per_rad == pytest.approx(0.100 / 2.858)
-    assert g.open_rad == pytest.approx(-2.5722, abs=1e-4)     # 90 mm: the start-up margin (the real jaws open to -2.783)
+    assert g.travel == 0.05 and g.gap_max == pytest.approx(0.095) and g.gap_per_rad == pytest.approx(0.100 / 2.858)
+    assert g.open_rad == pytest.approx(-2.7151, abs=1e-4)     # 95 mm: a margin short of the stroke (the real jaws open to -2.783)
     assert g.tcp == (-0.0225, 0.0, 0.0) and g.end_mass == 0.7
     src = ET.parse(robots.load("openarm_bimanual").arm("arm_left").urdf_path().replace(
         "urdf/openarm_v2_left_arm.urdf", "anvil/openarm_v2_bimanual.urdf")).getroot()
@@ -924,7 +924,7 @@ def test_arm_unchanged_away_from_the_limits(wmodel):
 
 def test_anvil_gripper_lifts_and_holds_30_to_85_mm_without_slip():
     """Anvil's gripper in the dynamic sim, as the arm node commands it (its gripper law at the default 75 N squeeze,
-    the arm type's constants): boxes 30, 60, 80, 85 mm across the jaws (90 mm commanded open), grasped, lifted 10 cm, held, shaken +-2 cm at
+    the arm type's constants): boxes 30, 60, 80, 85 mm across the jaws (95 mm commanded open), grasped, lifted 10 cm, held, shaken +-2 cm at
     2 Hz: the jaws close on each width, the box rises with the hand and slips under 2 mm; no motor faults."""
     import json
     import os
