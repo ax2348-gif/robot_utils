@@ -460,3 +460,22 @@ def test_watch_joints_sends_refreshes_only():
             bad()
     assert set(sent) == {("refresh", i) for i in range(1, 9)}
     assert math.isclose(states["joint3"].pos, 0.03)
+
+
+def test_admin_config_file_is_per_arm_type(tmp_path):
+    """The reBot reads ~/.config/robot_utils/arm.yaml (6-joint poses); another arm type its own arm_<type>.yaml, so a
+    reBot file never reaches (or fails) an OpenArm node."""
+    import json
+    import os
+    import subprocess
+    import sys
+    code = "from robot_utils.nodes.arm import config as C; print(C.config_path().name)"
+    env = dict(os.environ, XDG_CONFIG_HOME=str(tmp_path))
+    env.pop("ROBOT_UTILS_ARM_TYPE", None)
+    from robot_utils.robots.arm_types import ENV, load
+    env.pop(ENV, None)
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "arm.yaml"
+    env[ENV] = json.dumps(load("openarm_v2").public())
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "arm_openarm_v2.yaml"

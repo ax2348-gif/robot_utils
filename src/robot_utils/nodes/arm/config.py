@@ -6,7 +6,8 @@ Gain profiles are rebot_ctl hardware files: ``soft`` (production) = rebotarm_dm_
 gravity ``tau_scale``; the bus, joints and limits are the same in both.
 
 Named poses and limits: packaged defaults below, overridden by ``~/.config/robot_utils/arm.yaml``
-(``$XDG_CONFIG_HOME``) if present, an admin file::
+(``$XDG_CONFIG_HOME``; another arm type: ``arm_<type>.yaml``, e.g. ``arm_openarm_v2.yaml``) if present, an admin
+file::
 
     named_poses:          # joint degrees, joint1..joint6
       home: [0, 0, 0, 0, 0, 0]
@@ -254,8 +255,11 @@ def apply_timing(settings: "NodeSettings", mode: str, sim: bool, platform: str) 
 
 
 def config_path() -> Path:
+    """The admin file of this arm type: ``arm.yaml`` for the reBot, ``arm_<type>.yaml`` for another type (e.g.
+    ``arm_openarm_v2.yaml``): its named poses and limits are per type (a reBot file has 6-joint poses)."""
     base = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
-    return Path(base) / "robot_utils" / "arm.yaml"
+    name = "arm.yaml" if ARM_TYPE is None else f"arm_{ARM_TYPE['name']}.yaml"
+    return Path(base) / "robot_utils" / name
 
 
 def load_settings(path: Optional[Path] = None) -> NodeSettings:
