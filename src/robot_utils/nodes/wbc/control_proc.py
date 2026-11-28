@@ -34,6 +34,7 @@ from ..common.lease import RequestError
 from . import ipc
 from .arm_channel import ArmChannel, ChannelError
 from .node import WbcNode
+from .slots import check_dof
 from .spec import make_config
 
 log = logging.getLogger("wbc")
@@ -151,10 +152,11 @@ class ControlCore(WbcNode):
     """``WbcNode``'s tick in the control process (module docstring)."""
 
     def __init__(self, model, shm: ipc.Shared, port: ipc.Port, *, arm, swerve, estimator, config, udp_host,
-                 udp_port, unix_socket, arm_socket, name, arms=None, arm_sockets=None):
+                 udp_port, unix_socket, arm_socket, name, arms=None, arm_sockets=None, slots=None,
+                 profile_specs=None):
         super().__init__(model, arm=arm, swerve=swerve, estimator=estimator, config=config, udp_host=udp_host,
                          udp_port=udp_port, unix_socket=unix_socket, arm_socket=arm_socket, name=name, arms=arms,
-                         arm_sockets=arm_sockets)
+                         arm_sockets=arm_sockets, slots=slots, profile_specs=profile_specs)
         self.shm, self.port = shm, port
         self.events = _Events(port)
         self.hub = _Hub(shm.rows)
@@ -328,6 +330,22 @@ class ControlCore(WbcNode):
             self._apply_config_locked(changes, new)
         return {"cfg": new}
 
+    def cmd_slots(self, new):
+        """A slot change (slots.py), checked by the server: the model of the active EEs, the controller, the buffers,
+        the arm and base targets. Only while disabled (409)."""
+        from .node import fit_model, refuse_while_enabled
+        with self.lock:
+            if self._pending is not None:
+                raise RequestError(409, "the WBC is enabling: slots change only while disabled")
+            refuse_while_enabled(self.enabled, self.state, False)
+        model = fit_model(self.model, self.profile_specs, new)
+        with self.lock:
+            self._apply_slots_locked(new, model)
+        self.shm.est.read()                # rows of the old base slot's readers (stopped by the server first)
+        self.shm.sw.read()
+        self._tick_prev = None             # the rebuild's ticks were not late
+        return {"active": list(self.ees)}
+
     def cmd_disable(self, reason: str):
         if self._pending is not None:
             self._abort_enable(RequestError(409, f"disabled while enabling: {reason}"))
@@ -417,6 +435,8 @@ class ControlCore(WbcNode):
             if waiting:
                 return
             for e, ch in p["channels"].items():
+                lab = self._label(e)
+                check_dof(ch.limits, len(self.model.arm_q[e]), lab)
                 self._apply_arm_limits(ch.limits, e)
         except ChannelError as ex:
             p["channels"].pop(e, None)
@@ -447,12 +467,14 @@ def control_main(params: dict) -> None:
     port = ipc.Port(params["ctl_sock"], params["srv_sock"])
     try:
         from .model import WbcModel
-        model = WbcModel(params["urdf"], params["ees"], params["margin"])
+        slots = params.get("slots")
+        specs = params["ees"] if slots is None else slots.active_specs(params["ees"])
+        model = WbcModel(params["urdf"], specs, params["margin"])
         core = ControlCore(model, shm, port, arm=params["arm"], swerve=params["swerve"],
                            estimator=params["estimator"], config=params["config"], udp_host=params["udp_host"],
                            udp_port=params["udp_port"], unix_socket=params["unix_socket"],
                            arm_socket=params["arm_socket"], name=params["name"], arms=params.get("arms"),
-                           arm_sockets=params.get("arm_sockets"))
+                           arm_sockets=params.get("arm_sockets"), slots=slots, profile_specs=params["ees"])
         if core.fields != params["fields"]:
             raise RuntimeError("the control process's stream fields differ from the server's")
     except Exception as e:  # noqa: BLE001

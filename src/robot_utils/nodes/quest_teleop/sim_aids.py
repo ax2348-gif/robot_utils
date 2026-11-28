@@ -99,9 +99,11 @@ class SimAids:
             self._sim.close()
 
     def ees(self) -> list:
-        """The end effectors the teleop drives: both hands' (``cfg.hands``) or the one."""
+        """The end effectors the teleop drives: both hands' (``cfg.hands``) or the one; never an empty WBC slot's."""
         cfg = self.node.cfg
-        return list((getattr(cfg, "hands", None) or {}).values()) or [cfg.ee]
+        ees = list((getattr(cfg, "hands", None) or {}).values()) or [cfg.ee]
+        act = getattr(cfg, "active", None)
+        return ees if act is None else [e for e in ees if e in act]
 
     def ghost_name(self, ee: str) -> str:
         return GHOST if len(self.ees()) <= 1 else f"{GHOST}_{ee}"

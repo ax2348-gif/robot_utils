@@ -250,10 +250,11 @@ class NodeSources(Sources):
         return bool(c is not None and c.latch.armed)
 
     def pairing(self) -> dict:
+        """{hand: ee} in force, the EEs of empty WBC slots left out (their hands get no arm cues)."""
         p = self.node.pairing_info()
-        if p is not None:
-            return dict(p["hands"])
-        return {self.node.cfg.hand: self.node.cfg.ee}
+        pair = dict(p["hands"]) if p is not None else {self.node.cfg.hand: self.node.cfg.ee}
+        act = getattr(self.node.cfg, "active", None)
+        return pair if act is None else {h: e for h, e in pair.items() if e in act}
 
     def engaged(self) -> dict:
         c = self.node.client

@@ -43,8 +43,9 @@ class Actions:
     """The latch's HTTP requests (``enable`` / ``disable`` on the WBC client), one at a time off the loop (a slow
     enable never delays X); ``drain()`` returns the results ``(what, ok, detail)``. ``sync``: run inline (tests)."""
 
-    def __init__(self, wbc, sync: bool = False):
+    def __init__(self, wbc, sync: bool = False, checks: Optional[dict] = None):
         self.wbc, self.sync = wbc, sync
+        self.checks = checks or {}                 # what -> a callable run first (raises: the request fails)
         self._q: queue.Queue = queue.Queue()
         self._results: queue.Queue = queue.Queue()
         self.busy: Optional[str] = None
@@ -62,6 +63,8 @@ class Actions:
     def _run(self, what: str) -> None:
         self.busy = what
         try:
+            if what in self.checks:
+                self.checks[what]()
             out = getattr(self.wbc, "disarm_reason" if what == "why" else what)()
             self._results.put((what, True, out if what == "why" else ""))
         except Exception as e:  # noqa: BLE001 (reported to the latch)
@@ -90,10 +93,39 @@ class Actions:
 
 
 def default_hints(cfg: Config) -> dict:
-    """Session defaults set over HTTP at start; each datagram overrides ``base`` with the live state."""
-    ees = list((cfg.hands or {}).values()) or [cfg.ee]
+    """Session defaults set over HTTP at start; each datagram overrides ``base`` with the live state. Only the WBC's
+    active EEs (``cfg.active``): it refuses hints for an empty slot's EE."""
+    ees = [e for e in (list((cfg.hands or {}).values()) or [cfg.ee]) if cfg.active is None or e in cfg.active]
     return {"base": {"mode": "locked"},
             "ees": {e: {"weights": {"position": 1.0, "orientation": 0.3}} for e in ees}}
+
+
+def fit_hands(cfg: Config) -> Optional[str]:
+    """Fit the hand mapping in ``cfg`` (the configured one on entry) to the WBC's active EEs ``cfg.active``, in
+    place; returns what changed (an event's text) or None. Two hands with one arm slot empty: one-hand teleop, the
+    hand whose EE is active driving it (mirror pairing off); a hand whose EE's slot is empty does nothing (its targets
+    are never sent: ``TeleopClient._send``)."""
+    act = cfg.active
+    if act is None:
+        return None
+    if cfg.hands:
+        kept = {h: e for h, e in cfg.hands.items() if e in act}
+        if len(kept) == len(cfg.hands):
+            return None
+        gone = ", ".join(f"{e} ({h} hand)" for h, e in cfg.hands.items() if e not in act)
+        if len(kept) == 1:
+            (cfg.hand, cfg.ee), = kept.items()
+            cfg.hands, cfg.mirror = None, "off"
+            return f"one-hand teleop: the WBC's slot for {gone} is empty; the {cfg.hand} grip clutches {cfg.ee}"
+        if kept:
+            cfg.hands = kept
+            cfg.hand, cfg.ee = next(iter(kept.items()))
+            return f"the WBC's slots for {gone} are empty: those hands do nothing"
+        cfg.hands, cfg.mirror = None, "off"
+        return f"the WBC's slots for {gone} are empty: no hand drives an arm (the sticks still drive the base)"
+    if cfg.ee not in act:
+        return f"the WBC's slot for {cfg.ee} is empty: the {cfg.hand} hand does nothing"
+    return None
 
 
 class TeleopClient:
@@ -112,7 +144,7 @@ class TeleopClient:
         self.core.on_disarm("not armed yet")       # nothing live until a Y press arms
         clutch = tuple(cfg.hands) if cfg.hands else (cfg.hand,)
         self.latch = ArmLatch(latch, getattr(wbc, "arm_seq_floor", 0) or 0, resume, clutch)
-        self.actions = Actions(wbc, sync_http)
+        self.actions = Actions(wbc, sync_http, checks={"enable": self._check_slots})
         self.clock = clock
         self.sending = False
         self.sent_log: Optional[list] = None   # tests: every datagram sent
@@ -125,6 +157,17 @@ class TeleopClient:
         self.on_frame: Optional[Callable] = None
         self.on_step: Optional[Callable] = None
         self.on_event: Optional[Callable] = None
+
+    def _check_slots(self) -> None:
+        """Before an enable (Y after X): the WBC's active EEs must still be this client's (slots change while it is
+        disabled); otherwise the enable fails with the reason (Stop and Start teleop re-reads them)."""
+        active = self.cfg.active
+        if active is None or not hasattr(self.wbc, "active_ees"):
+            return
+        now = self.wbc.active_ees()
+        if now is not None and list(now) != list(active):
+            raise RuntimeError(f"the WBC's arm slots changed ({', '.join(active)} -> {', '.join(now)}): stop and "
+                               "start teleop")
 
     def session_opened(self, info: dict) -> None:
         """After ``POST /session``: number presses above the WBC's arm_seq floor."""
@@ -142,6 +185,9 @@ class TeleopClient:
 
     def _send(self, kind: str, body: Optional[dict] = None) -> Optional[dict]:
         armed, seq = self.latch.armed, self.latch.arm_seq
+        act = self.cfg.active
+        if body is not None and act is not None and any(e not in act for e in body.get("ees") or {}):
+            body = {**body, "ees": {e: v for e, v in body["ees"].items() if e in act}}   # an empty slot's: never sent
         try:
             msg = self.wbc.send_alive(armed, seq) if kind == "alive" else self.wbc.send_target(body, armed, seq)
         except (RuntimeError, OSError):          # no session (yet), or the socket is gone
@@ -283,9 +329,16 @@ def restore_caps(wbc: WbcClient) -> dict:
 
 def open_wbc(wbc: WbcClient, cfg: Config) -> dict:
     """Lease (renewed in the background), the teleop's top speed as the WBC caps (while still disabled; restored
-    by ``close_wbc``), session-default hints, enable, a datagram session."""
+    by ``close_wbc``), the WBC's active EEs (``cfg.active``; the hands fitted to them: ``fit_hands``, its note in the
+    result's ``hands_note``), session-default hints, enable, a datagram session."""
     wbc.acquire()
     assert_caps(wbc, top_speed_caps(cfg))
+    try:                                  # the WBC's active EEs (its arm slots not empty): hands mapped to those
+        act = wbc.active_ees() if hasattr(wbc, "active_ees") else None
+    except Exception:  # noqa: BLE001 (a WBC without them: every EE)
+        act = None
+    cfg.active = None if act is None else tuple(act)
+    note = fit_hands(cfg)
     try:                                  # the engaged stick ramps at the base's own limits (body_frozen ``_shape``)
         cur = wbc.get_config()
         if cfg.stick_shape:
@@ -298,7 +351,8 @@ def open_wbc(wbc: WbcClient, cfg: Config) -> dict:
         pass
     wbc.set_hints(default_hints(cfg))
     wbc.enable()
-    return wbc.open_session()
+    out = wbc.open_session()
+    return {**out, "hands_note": note} if note and isinstance(out, dict) else out
 
 
 def close_wbc(wbc: WbcClient, log: Callable[[str], None] = print) -> None:
