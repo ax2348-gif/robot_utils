@@ -71,8 +71,10 @@ def test_slots_build_change_and_refuse(bimanual):
     assert d["active"] == ["arm_left"] and d["slots"]["arm_right"]["empty"] and d["slots"]["arm_right"]["node"] is None
     assert d["slots"]["arm_right"]["candidates"] == [{"name": "arm_right", "present": False}]
     assert d["slots"]["base"]["default"] == {"swerve": "swerve", "estimator": "estimator"}
+    assert d["slots"]["arm_left"]["side"] == "left" and d["slots"]["arm_right"]["side"] == "right"   # the profile's
     one = Slots.build(ee_specs("rebot"), arm="arm")              # the one-arm robot: one arm slot + the base
     assert one.ees == ("arm",) and one.arm_targets() == {"arm": "arm"}
+    assert one.doc(present=lambda n: None)["slots"]["arm"]["side"] is None      # a lone arm: no side
 
 
 @pytest.fixture
@@ -187,6 +189,9 @@ def test_process_mode_reconfigure_over_http(bimanual, two_arms):
         assert r.json()["active"] == ["arm_left"] and node.ees == ["arm_left"] and node.model.nv == 3 + 6
         st = http.get("/state").json()
         assert st["ees"] == ["arm_left"] and set(st["model"]["ees"]) == {"arm_left"}
+        from robot_utils.nodes.wbc.node import robot_name
+        assert st["robot"] == robot_name(None) == g["robot"]      # the profile's name (here the default)
+        assert st["slots"]["slots"]["arm_right"]["side"] == "right" and st["slots"]["slots"]["arm_right"]["empty"]
         assert http.post("/slots", json={"arm_left": None}).status_code == 422          # no arm left
         assert http.post("/slots", json={"wheel": None}).status_code == 422
         assert st["process"]["alive"] and st["state"] == "disabled"

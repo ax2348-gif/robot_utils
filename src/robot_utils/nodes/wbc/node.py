@@ -441,6 +441,7 @@ class WbcNode:
         if self.slots is None:
             raise RequestError(503, f"no model ({self.model_error or 'not loaded'})")
         d = self.slots.doc(extra_arms=arm_instances_here())
+        d["robot"] = robot_name(self.robot)
         d["changeable"] = not (self.enabled or self.state in ("enabling", "fault") or self._reconfiguring)
         return d
 
@@ -1669,6 +1670,12 @@ def refuse_while_enabled(enabled: bool, state: str, reconfiguring: bool) -> None
         raise RequestError(409, "the slots are changing already")
 
 
+def robot_name(robot: Optional[str]) -> str:
+    """The robot profile's name in force (``robot`` None: $ROBOT_UTILS_ROBOT, else rebot)."""
+    from ...robots import default_name
+    return robot or default_name()
+
+
 def fit_model(model: WbcModel, specs, slots: Slots) -> WbcModel:
     """The model of the active EEs: ``model`` itself when its EEs are those, else rebuilt from its URDF (an empty arm
     slot's joints locked at their neutral posture, q = 0)."""
@@ -1755,6 +1762,8 @@ def state_document(sn: dict, now: float, srv: dict) -> dict:
                   "expires_in": None if info is None else round(info.expires - now, 3)},
         "session": sn["session"],
         "model": srv["model"],
+        # the robot profile (its name; clients take the robot from the WBC: the Quest teleop's recordings)
+        "robot": (srv.get("slots") or {}).get("robot"),
         "slots": srv.get("slots"),
         # the EEs in the model (the active arm slots): a client maps its hands / datagrams to these
         "ees": None if not srv.get("slots") else srv["slots"]["active"],

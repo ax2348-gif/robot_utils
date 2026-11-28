@@ -416,7 +416,9 @@ class Config:
     ee: str = "arm"
     hands: Optional[dict] = None      # two hands: {hand: ee} (MultiCore; ``hand`` / ``ee`` then name the primary one)
     active: Optional[tuple] = None    # the WBC's active EEs (its /state ``ees``: the arm slots not empty; teleop.py
-                                      # ``fit_hands``); None: unknown (an older WBC), every EE taken as active
+                                      # ``open_wbc``); None: unknown (an older WBC), every EE taken as active
+    base: bool = True                 # the WBC has a base (its base slot filled; teleop.py ``open_wbc``); False: the
+                                      # sticks do nothing (the stick velocity is zero; the WBC holds the base anyway)
     robot_stale_s: float = 0.3        # WBC stream row older than this: no new engagement
     head_walk: bool = True            # head displacement and yaw drive the base hint while engaged
     heading_weight: float = 0.5
@@ -711,9 +713,9 @@ class TeleopCore:
         return [float(x) for x in s]
 
     def stick_v(self, intent: dict) -> list:
-        """The sticks' base velocity, zero until they were seen neutral after arming."""
-        return (stick_velocity(intent, self.cfg.stick_max_speed, self.cfg.stick_max_omega) if self.sticks_live
-                else [0.0, 0.0, 0.0])
+        """The sticks' base velocity, zero until they were seen neutral after arming, and without a base."""
+        return (stick_velocity(intent, self.cfg.stick_max_speed, self.cfg.stick_max_omega)
+                if self.sticks_live and self.cfg.base else [0.0, 0.0, 0.0])
 
     # -- engagement ------------------------------------------------------------------------------
 

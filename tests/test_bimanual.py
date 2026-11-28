@@ -326,6 +326,7 @@ def test_stack_registry_for_the_bimanual_robot(tmp_path):
     q = list(nodes["quest_teleop"].start.args)
     assert q[q.index("--ar") + 1] == ":8095" and q[q.index("--quest") + 1] == "127.0.0.1"
     assert q[q.index("--quest-port") + 1] == "9396"
+    assert "--robot" not in q                     # quest_teleop takes the robot from the WBC (its slots)
     assert yaml.safe_load(open(registry_path()))["nodes"][2]["name"] == "arm"     # the packaged one untouched
     assert start_list(DEFAULT_NODES, arms, set()).split(",") == \
         ["description", "sim", "arm_left", "arm_right", "swerve", "camera", "wrist_camera", "power", "estimator",

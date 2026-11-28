@@ -137,6 +137,15 @@ class WbcClient:
         ees = (self.http.get("/state") or {}).get("ees")
         return None if ees is None else [str(e) for e in ees]
 
+    def layout(self):
+        """The WBC's arm slots with their sides, its base slot and robot profile (``/state`` ``slots`` / ``robot``:
+        ``hands.Layout``); None from a WBC without slots."""
+        try:
+            from .hands import Layout
+        except ImportError:                   # run as a script (teleop.py): the package is on sys.path
+            from quest_teleop.hands import Layout
+        return Layout.from_state(self.http.get("/state") or {})
+
     def disable(self) -> Optional[dict]:
         return self.http.post("/disable")
 

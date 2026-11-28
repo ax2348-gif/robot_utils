@@ -15,7 +15,9 @@ python tools/quest_teleop/teleop.py --quest 127.0.0.1 --wbc http://localhost/nod
 tools/quest_teleop/quest_down          # stop the headset's telemetry
 ```
 
-`teleop.py` options: `--hand left|right` (the hand that drives the arm, default right), `--ee` (default `arm`),
+`teleop.py` options: the hands map to the WBC's active arms by their sides (`hands.py`, docs/quest_teleop_node.md
+"Hands and arms"); `--hand left|right`, `--ee`, `--hands left=EE,right=EE` override it (refused unless active),
+`--mirror` (forced off with one active arm),
 `--no-head-walk` (engaged: the base hint follows only the stick offset), `--stale-ms` (default 200),
 `--max-latency-ms` (default 150), `--min-rate` (default 30 Hz), `--no-gripper`, `--tether` (off by default: the ramp instead; the raw stick
 offset, below), `--udp-host`, `--max-speed` /

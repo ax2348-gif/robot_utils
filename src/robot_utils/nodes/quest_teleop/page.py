@@ -71,6 +71,7 @@ canvas.ru-plot{width:100%;height:70px}
       <div class="ctl" id="mirrorrow" hidden title="Which arm each hand drives: decided when the first hand engages, locked until both release. Auto mirrors when the robot faces you (headings more than 90° apart).">pairing
         <button class="ru" data-mirror="off">Off</button><button class="ru" data-mirror="auto">Auto</button><button class="ru" data-mirror="straight">Straight</button><button class="ru" data-mirror="mirror">Mirror</button>
         <span class="ru-muted" id="mirrornote"></span></div>
+      <div class="ru-muted" id="mapping" style="font-size:13px" title="Which hand drives which arm: derived from the WBC's arm slots (their sides) at each Start; a lone arm is driven by the hand on its side, two arms by both hands. --hand / --ee / --hands override it."></div>
       <div class="ctl">base follows <button class="ru" id="hs-head">Head</button><button class="ru" id="hs-chest">Chest</button><button class="ru" id="hs-hips">Hips</button>
         <span class="ru-muted" id="hsnote"></span></div>
       <div class="ctl" title="Each engaged arm's elbow swivel: the operator's change since the grip (body tracking), sent to the WBC. On applies from the next grip, off at once.">elbow hint <button class="ru" id="eh-on">On</button><button class="ru" id="eh-off">Off</button>
@@ -281,6 +282,13 @@ RU.sse("events", s => {
       + (P.locked ? " · locked until both hands release" : P.mode === "auto" ? " · decided at the next grip" : "")
       + (D && P.mode !== "off" ? " · last grip: " + D.pairing + (D.heading_diff_deg === null ? "" : ", headings " + Math.abs(D.heading_diff_deg).toFixed(0) + "° apart") : "");
   }
+  { const M = s.config.mapping || {}, src = {wbc: "from the WBC", override: "override"}[M.source] || M.source;
+    const hs = M.hands ? Object.entries(M.hands).map(([h, e]) => h + " → " + e).join(", ") : "";
+    $("#mapping").textContent = M.error ? "hands: " + M.error
+      : !M.source ? "hands: from the WBC at Start"
+      : (M.running ? "hands: " : "next Start: ") + hs + " (" + src + (M.robot ? ", " + M.robot : "") + ")"
+        + (M.base === false ? " · no base: sticks and head walking off" : "")
+        + (M.mirror_forced_off ? " · mirror " + M.mirror_configured + " forced off: " + M.mirror_forced_off : ""); }
   for (const k of ["head", "chest", "hips"]) $("#hs-" + k).classList.toggle("live", s.config.hint_source === k);
   { const hs = T.hint || {};
     $("#hsnote").textContent = !T.hint ? "from the next grip" : (hs.in_force ? "in force: " + hs.in_force : (hs.engaged_source ? "lost" : "from the next grip"))

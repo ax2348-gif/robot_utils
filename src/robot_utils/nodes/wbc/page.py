@@ -137,7 +137,7 @@ function slotsRender(d){
       opts = sl.candidates.map(c => [c.name, candText(c)]).concat([["", "empty"]]);
       cur = sl.empty ? "" : (sl.node || "");
     }
-    const lab = sl.kind === "base" ? "base" : `${name} <span>(${sl.arm_type}, ${sl.dof} joints)</span>`;
+    const lab = sl.kind === "base" ? "base" : `${name} <span>(${sl.side ? sl.side + ", " : ""}${sl.arm_type}, ${sl.dof} joints)</span>`;
     rows.push(`<span>${lab}</span><select data-slot="${esc(name)}" data-cur="${esc(cur)}">` +
       opts.map(([v, t]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(t)}</option>`).join("") + "</select>");
   }

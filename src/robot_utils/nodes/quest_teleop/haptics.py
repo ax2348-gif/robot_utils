@@ -269,6 +269,9 @@ class NodeSources(Sources):
         return self.node.stream.latest()
 
     def arm_target(self, ee: str) -> Optional[str]:
+        lay = getattr(self.node, "layout", None)
+        if lay is not None and ee in lay.ee_nodes:        # the WBC's slot for this EE: its arm node
+            return lay.ee_nodes[ee]
         arms = self.node.arm_targets
         if ee in arms:
             return ee
