@@ -21,6 +21,9 @@ TAGS = [
     {"name": "episodes", "description": "The task, the event log (docs/plans/data_collection_v1.md, the contract)."},
     {"name": "haptics", "description": "Controller vibration cues sent to the headset (docs/quest_teleop_node.md "
                                        "\"Haptics\")."},
+    {"name": "operators", "description": "Operator profiles (the wrist offsets the teleop applies, chosen per operator, "
+                                         "applied at Start) and the wrist calibration (docs/quest_teleop_node.md "
+                                         "\"Operator profiles\")."},
 ]
 
 
@@ -61,6 +64,18 @@ class HapticsIn(BaseModel):
 class HapticsTestIn(BaseModel):
     cue: str = Field("armed", description="Any cue, played even when off (a level cue: a 1 s pulse at its amplitude)")
     hand: str = Field("both", pattern="^(left|right|both)$")
+
+
+class CalibrateIn(BaseModel):
+    method: str = Field("pivot", pattern="^(pivot|body)$",
+                        description="pivot: keep the forearm still and turn the wrist (pitch, yaw, roll); body: the body "
+                                    "tracker's wrist joint (needs --body and the joint tracked)")
+    hand: str = Field("both", pattern="^(left|right|both)$")
+    seconds: float = Field(10.0, ge=2.0, le=60.0, description="how long to collect headset frames")
+
+
+class CalibrateSaveIn(BaseModel):
+    name: str = Field(..., description="the operator profile's name (1-40 of A-Z a-z 0-9 _ . -; not default / none)")
 
 
 class EStopIn(BaseModel):
@@ -183,6 +198,47 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
             raise HTTPException(422, f"unknown cue {body.cue!r} (cues: {', '.join(CUES)})")
         made = node.haptics.cue(body.cue, HANDS if body.hand == "both" else (body.hand,), test=True, source="test")
         return {"pulses": [p["id"] for p in made], "headset": node.haptics.headset}
+
+    @app.get("/operators", tags=["operators"],
+             summary="The operator profiles (built in: default, none; the admin file's), its errors, the selected "
+                     "one and the one in force (the running teleop's)")
+    async def operators():
+        return await asyncio.to_thread(node.operators_info)
+
+    @app.post("/operator/{name}", tags=["operators"],
+              summary="Select the operator profile: its wrist offsets apply at the next teleop Start (404 unknown)")
+    async def set_operator(name: str):
+        try:
+            return await asyncio.to_thread(node.set_operator, name)
+        except KeyError as e:
+            raise HTTPException(404, e.args[0] if e.args else str(e))
+
+    @app.get("/calibrate", tags=["operators"], summary="The live wrist calibration: state, countdown, per hand the "
+                                                        "result (offset, metrics) or why it was refused")
+    async def calibrate_info():
+        return node.calib.info()
+
+    @app.post("/calibrate", tags=["operators"],
+              summary="Start a live wrist calibration: collect the next `seconds` of headset frames per hand, then "
+                      "solve (replaces one in progress)")
+    async def calibrate(body: CalibrateIn):
+        try:
+            return node.calibrate(body.method, body.hand, body.seconds)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/calibrate/cancel", tags=["operators"], summary="Stop collecting (nothing solved)")
+    async def calibrate_cancel():
+        return node.calib.cancel()
+
+    @app.post("/calibrate/save", tags=["operators"],
+              summary="Save the last calibration as an operator profile in the admin file (a hand not calibrated "
+                      "keeps the profile's offset, else the default's); 400 without a result or with a bad name")
+    async def calibrate_save(body: CalibrateSaveIn):
+        try:
+            return await asyncio.to_thread(node.calibrate_save, body.name)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     @app.post("/start", tags=["control"], summary="Start teleop: WBC lease, hints, enable, a datagram session "
                                                    "(409 with the WBC's reason if it refuses)")

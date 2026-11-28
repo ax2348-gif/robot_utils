@@ -152,6 +152,11 @@ On each engagement of the arm's hand, seen from its start:
   (the head's LOCAL −Z mapped to operator FLU by `C = [[0,0,-1],[-1,0,0],[0,1,0]]`, projected on the floor), Z up.
   Refused when looking almost straight up or down (horizontal part < 0.15, as native). The controller's anchor
   `(p0, R0)` and every later pose are expressed in it; `dp = p − p0`, `dR = R R0ᵀ` (no 0.45 m cap).
+- **The wrist point.** "The controller's pose" is the operator's wrist, not the grip origin (inside the fist):
+  `p = p_grip + R_grip r_hand`, a fixed offset per physical hand in the grip frame (`Config.wrist`, `wrist.py`;
+  default `wrist.DEFAULT`, from body tracking: left (−43, 44, 21) mm, right (43, 44, 21) mm), so turning the wrist
+  turns the target about the TCP without translating it. Fixed per engagement; `--operator NAME` picks a profile
+  (the node's operator profiles, docs/quest_teleop_node.md "Operator profiles"), `none` = the grip origin.
 - **Robot frame** from the newest WBC stream row (younger than 0.3 s, else the engagement is refused): the upright
   platform frame `F` (`base_x`, `base_y`, `base_yaw`, world) and the **commanded** EE (`arm_cmd_*`, world) in it.
   DEMO.md says measured because a remote consumer normally lacks the command; we have it, and the measured pose

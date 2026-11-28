@@ -389,6 +389,23 @@ def print_status(c: TeleopClient) -> None:
     print("\r" + status_line(c), end="", flush=True)
 
 
+def operator_offsets(name: str) -> dict:
+    """``Config.wrist`` for an operator profile: the node's profiles (robot_utils, its admin file) when importable,
+    else the built-ins (``default``, ``none``). KeyError when unknown."""
+    try:
+        from robot_utils.nodes.quest_teleop import operators
+    except ImportError:
+        try:
+            from quest_teleop import wrist as WR
+        except ImportError:
+            from . import wrist as WR
+        builtin = {"default": WR.DEFAULT, "none": WR.NONE}
+        if name not in builtin:
+            raise KeyError(f"no operator profile {name!r} (robot_utils is not importable: built-ins only)") from None
+        return {h: tuple(v) for h, v in builtin[name].items()}
+    return operators.offsets_of(operators.get(name))
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--quest", default="100.72.77.83", help="headset address (default %(default)s)")
@@ -419,6 +436,10 @@ def main(argv=None) -> int:
     ap.add_argument("--tether", action="store_true",
                     help="engaged: hold the stick offset near the WBC's commanded base (the stick tether; off by "
                          "default: the stick ramp instead; body_frozen.py)")
+    ap.add_argument("--operator", default="default", metavar="NAME",
+                    help="the operator profile's wrist offsets (wrist.py): default (from body tracking), none (the grip "
+                         "origin), or a profile of the node's admin file (docs/quest_teleop_node.md \"Operator "
+                         "profiles\"); default %(default)s")
     ap.add_argument("--max-speed", type=float, default=Config.stick_max_speed,
                     help="m/s: the left stick's full deflection and the base hint's clamp (default %(default)s)")
     ap.add_argument("--max-omega", type=float, default=Config.stick_max_omega,
@@ -434,6 +455,10 @@ def main(argv=None) -> int:
                  mode=args.mode, headless=not args.no_headless, gripper=not args.no_gripper,
                  mirror=args.mirror if hands else "off", elbow_hint=args.elbow_hint,
                  tether=args.tether)
+    try:
+        cfg.wrist = operator_offsets(args.operator)
+    except KeyError as e:
+        ap.error(f"--operator: {e.args[0]}")
     try:
         set_top_speed(cfg, args.max_speed, args.max_omega)
     except ValueError as e:

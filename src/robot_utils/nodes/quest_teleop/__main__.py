@@ -72,6 +72,11 @@ def main() -> None:
                    help="send each engaged arm's elbow-swivel input to the WBC (the operator's swivel change since "
                         "the grip, from body tracking: needs --body; switchable on the page; on applies from the "
                         "next grip; tools/quest_teleop/swivel.py)")
+    p.add_argument("--operator", default="default", metavar="NAME",
+                   help="the operator profile: its wrist offsets (where each controller is read, in its grip frame) "
+                        "apply at each teleop Start; built in: default (from body tracking), none (the grip origin); "
+                        "others in ~/.config/robot_utils/quest_operators.yaml; selectable and calibrated on the page "
+                        "(default %(default)s)")
     p.add_argument("--hint-tau", type=float, default=0.15, help="s: body sources' low-pass time constant")
     p.add_argument("--hint-deadband", type=float, nargs=2, default=(0.02, 0.03), metavar=("M", "RAD"),
                    help="body sources' deadband: metres in the plane, radians of yaw")
@@ -135,6 +140,11 @@ def main() -> None:
     from .server import create_app
     if a.autostart and a.sim in ("none", ""):
         p.error("--autostart is for a sim stack only (--sim)")
+    from . import operators
+    try:
+        operators.get(a.operator)
+    except KeyError as e:
+        p.error(f"--operator: {e.args[0]}")
     from ...robots import load as load_robot
     robot = load_robot(a.robot)
     arms = [x.name for x in robot.arms]
@@ -171,7 +181,7 @@ def main() -> None:
                            record=None if a.no_record else RecordConfig(out=a.record, robot=a.record_robot,
                                                                         streams=a.record_streams,
                                                                         robot_profile=robot.name),
-                           resume=resume)
+                           resume=resume, operator=a.operator)
     serve(create_app(node), a, banner=f"quest teleop node {a.name!r} (WBC {a.wbc}, headset {node.quest_host}, "
                                       f"ssh {a.ssh_host}, AR {a.ar})")
 
