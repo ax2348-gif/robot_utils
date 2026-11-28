@@ -50,7 +50,7 @@ where = ["src"]
 "robot_utils.nodes.description" = ["default_description.yaml"]
 "robot_utils.nodes.sim" = ["default_sim.yaml", "stack_nodes.yaml"]
 "robot_utils.robots" = ["*.yaml"]
-"robot_utils.robots.openarm" = ["*.yaml", "README.md", "LICENSE", "urdf/*.urdf", "meshes/collision/*.stl", "anvil/*.urdf",
+"robot_utils.robots.openarm" = ["*.yaml", "hw/*.yaml", "README.md", "LICENSE", "urdf/*.urdf", "meshes/collision/*.stl", "anvil/*.urdf",
                                "anvil/arms/openarm/v2/meshes/*", "anvil/grippers/anvil-gripper/v1/meshes/*",
                                "anvil/grippers/anvil-gripper/v1/fingers/fine_tip/*"]
 "robot_utils.nodes.agent_interface" = ["guide.md"]

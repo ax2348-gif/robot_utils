@@ -2,7 +2,53 @@
 
 The arms of the `openarm_bimanual` robot profile (`../openarm_bimanual.yaml`): the OpenArm v2 7-DOF arm, left and
 right, with Anvil's gripper, taken from **Anvil's own OpenArm v2 bimanual URDF**, in our conventions; J1 keeps
-Enactic's window (the one deliberate change). Sim only (the arm node has no OpenArm hardware driver).
+Enactic's window (the one deliberate change). The arm node also drives the real arms ("Running the real arm").
+
+## Running the real arm
+
+The arm node drives a real OpenArm through rebot_ctl's RebotArm from the arm's hardware file (`hw/`, named by the
+profile's arm entry, `hw:`):
+
+```
+python -m robot_utils.nodes.arm --name arm_left --robot openarm_bimanual      # or ROBOT_UTILS_ROBOT=openarm_bimanual
+```
+
+- **Bus:** SocketCAN, classic CAN 1 Mbit/s: the left arm `can0` (the CANable2, gs_usb, on the Pi), the right arm
+  `can1` (assumed: not connected yet; stable names via udev to come). `--channel` overrides. Bring it up first:
+  `sudo ip link set can0 up type can bitrate 1000000`.
+- **Motors** (Damiao, standard OpenArm numbering): ESC_ID 0x01-0x08, feedback 0x11-0x18; J1-J2 `8009`, J3-J4 `4340`,
+  J5-J7 `4310`, motor 8 the gripper `4310` (motorbridge's model strings; `4340P` maps the same, `4310P` has VMAX 50).
+- **On connect** (no enable): every CAN watchdog at 100 ms (register 9 = 2000), every motor's PMAX / VMAX / TMAX
+  equal to its model's (`verify_mapping`: a wrong model string scales every frame), every joint within its URDF
+  limits. The first enable closes the gripper to check its zero (rebot_ctl: 0.5 s of a velocity drive, ~0.6 N m stall).
+- **Positions:** the feedback frames (`position_source: feedback`, the default here: OpenArm's own driver uses
+  them); `output` (xout, register 81, as on the reBot) is selectable in the file once the motors are known to answer
+  it. Reads are synchronous on SocketCAN (docs/arm.md "Transport and position source").
+- **Limits:** the per-arm URDF's (J1 Enactic's window, J6 Anvil's per side); torques `arm_type.yaml` `torque_max`,
+  never above the models' (DM8009 40 N m, DM4340 27, DM4310 7).
+- **Gravity:** the per-arm URDF, gravity -z in base_link (the torso mount); `tau_scale` 1.0, uncalibrated.
+
+Gains (the hardware file; the sim keeps `arm_type.yaml`'s): the one profile, `safe`, mapped by role from the reBot's
+safe profile (`rebot_ctl/config/rebotarm_dm_safe.yaml`).
+
+| joints | motor | kp | kd | from the reBot's safe |
+|---|---|---|---|---|
+| J1-J4 | DM8009, DM4340 | 12 | 8 | joints 1-3 (4340P) |
+| J5-J7 | DM4310 | 18 | 2 | joints 4-6 (4310) |
+| gripper | DM4310 | 2.39 | 4.78 | its gripper 0.5 / 1.0 x (17.50 / 8)^2 (`../grippers.py` anvil) |
+
+The gripper's kd / kp is 2 s, as the reBot's safe: it closes slowly under these gains.
+
+**Before the first enable:**
+
+1. **Joint directions**, motors disabled (power on, nothing enabled): `python -m robot_utils.robots.openarm.watch_joints
+   --arm left` prints each joint live (read only: status refreshes only, never enable / mode / write / store / zero).
+   Move each joint by hand and check its sign against the printed `+ =` direction (the URDF's); every joint reads
+   within ±3° of 0 hanging straight down. A wrong sign means the motor turns against the URDF (a per-joint sign map in the driver: not built): stop.
+2. **Gripper**, the same readout: closed reads 0, open by hand negative (fully open -2.783 rad measured). Calipers:
+   the gap against the printed mm (35.0 mm per rad, the Anvil law; not yet caliper-checked).
+3. **Safe gains** (the default; `--profile soft` is refused), the arm hanging, clear of people, one hand on the
+   power. Enable, check it holds against gravity (`tau_scale` uncalibrated), then small moves.
 
 ## Source and licence
 
@@ -24,6 +70,8 @@ Enactic's window (the one deliberate change). Sim only (the arm node has no Open
 | `build_urdf.py` | the generator: `python -m robot_utils.robots.openarm.build_urdf` (no arguments) |
 | `arm_type.yaml` | what the arm node, the sim and the WBC need of this arm type (`../arm_types.py`) |
 | `meshes/collision/*.stl`, `LICENSE` | Enactic's earlier meshes and licence (unused) |
+| `hw/openarm_v2_left.yaml`, `hw/openarm_v2_right.yaml` | the real arms' hardware files (rebot_ctl's format) |
+| `watch_joints.py` | read-only live joint readout (motors untouched) |
 
 ## What was changed (relative to Anvil's URDF)
 

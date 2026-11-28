@@ -710,6 +710,8 @@ class ModelArm(BaseModel):
                                                   "two-hand teleop); null with one arm.")
     type: str = Field("rebot", description="The arm type (robots/arm_types.py): rebot, openarm_v2, ...")
     posture: Optional[list[float]] = Field(None, description="The nominal posture (rad; the WBC's null-space posture).")
+    hw: Optional[str] = Field(None, description="Its hardware file for the arm node on the real arm (<package>:<path>, "
+                                                "rebot_ctl's format); null: the reBot's own, or none.")
 
 
 class ModelOut(BaseModel):

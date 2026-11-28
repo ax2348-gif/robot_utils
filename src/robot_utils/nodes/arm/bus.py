@@ -4,7 +4,15 @@ and a simulation (``SimBus``). Only the node's control thread calls these.
 A ``Reading`` is complete or the read raises ``BusError``: a missing or stale value is never
 replaced by 0 (``RebotArm.get_state`` would). Positions come from the output encoders (xout,
 register 81) for proprioception; the motor-side feedback position, velocity and torque come from
-the feedback frames (the motor's own MIT loop runs on those).
+the feedback frames (the motor's own MIT loop runs on those). The hardware file may say
+``position_source: feedback`` (the OpenArm's): then the positions are the feedback frames' too, no
+register is read, and a feedback frame older than the previous read counts as a missing reply.
+
+The transport: a Damiao serial bridge (a /dev/ channel; replies take 5-15 ms) is read pipelined,
+each read collecting the replies to the requests the read before sent; SocketCAN (can0; a reply
+takes well under 1 ms) is read synchronously, each read sending its requests and waiting for their
+replies (``SYNC_WAIT_S`` at most). A motor sent an MIT frame needs no request at all with the
+feedback source: its answer is already there.
 
 Feedback frames come from two requests: a refresh (``request_feedback``, CAN id 0x7FF) and every MIT
 frame, which a Damiao motor also answers with a feedback frame (motorbridge caches both in the same
@@ -59,6 +67,13 @@ FIRST_READ_WAIT_S = 0.05   # s the first read after connecting waits for its rep
 # before (~10 ms to arrive, no waiting) and then sends the next requests. A reply that misses that
 # tick is waited for one more tick before it counts as missed (REPLY_WAIT_TICKS).
 REPLY_WAIT_TICKS = 1       # extra ticks a read's requests may stay in flight before missing replies count
+# SocketCAN (classic, 1 Mbit/s): a frame is ~0.13 ms on the wire, a motor answers in well under a millisecond, so a
+# read's requests (at most a register read and a refresh per motor: 32 frames with their replies, ~4 ms, for 8
+# motors) are answered within the tick: the read waits for them (polling every SYNC_POLL_S) instead of leaving them
+# in flight for the next tick, so the data is ~1 ms old instead of ~10. Replies not in by SYNC_WAIT_S stay in flight
+# (ReadLate, then ReadMiss: as when pipelined).
+SYNC_WAIT_S = 0.005
+SYNC_POLL_S = 0.0002
 
 
 class FeedbackRefresh:
@@ -191,19 +206,43 @@ class HardwareBus(ArmBus):
 
     _warned_no_state_age = False   # logged once per process
 
-    def __init__(self, hw_yaml: str, channel: Optional[str] = None, arm=None):
-        """``arm``: a ready RebotArm (tests); else one is built from ``hw_yaml``."""
+    def __init__(self, hw_yaml: str, channel: Optional[str] = None, arm=None, position_source: Optional[str] = None,
+                 verify_mapping: Optional[bool] = None, pipelined: Optional[bool] = None):
+        """``arm``: a ready RebotArm (tests); else one is built from ``hw_yaml``. ``position_source`` (output: the
+        output encoders, xout; feedback: the feedback frames) and ``verify_mapping`` (check every motor's PMAX / VMAX
+        / TMAX against its model on connect) default to the hardware file's keys of those names, else output / no
+        (the reBot's files have neither). ``pipelined``: None = by the transport, found on connect (a /dev/ channel,
+        the serial bridge: pipelined; SocketCAN: synchronous reads); before connect, pipelined."""
+        raw = self._raw_cfg(hw_yaml) if arm is None or position_source is None or verify_mapping is None else {}
         if arm is None:
             from reBotArm_control_py.actuator import RebotArm
             arm = RebotArm(hw_yaml, channel=channel)
         self.arm = arm
+        self.position_source = str(position_source or raw.get("position_source") or "output")
+        if self.position_source not in ("output", "feedback"):
+            raise ValueError(f"position_source must be output or feedback, not {self.position_source!r}")
+        self.verify_mapping = bool(raw.get("verify_mapping", False) if verify_mapping is None else verify_mapping)
+        self._pipelined_cfg = pipelined
+        self.pipelined = True if pipelined is None else bool(pipelined)
         self.setpoint_limits = dict(self.arm.setpoint_limits)
         self.names = [j.name for j in self.arm._all_joints]
         self.on: set = set()          # groups whose motors are on
         self._requested = False       # requests in flight for the next read
         self._t_req: Optional[float] = None   # when they were sent
+        self._t_end: Optional[float] = None   # when the latest read that did not leave requests in flight ended
+        self._refreshed: list = []    # the motors refreshed with the requests in flight
         self._waited = 0              # ticks the requests in flight have already been waited for
         assert self.names == [f"joint{i}" for i in range(1, N + 1)] + ["gripper"], self.names
+
+    @staticmethod
+    def _raw_cfg(hw_yaml: str) -> dict:
+        """The hardware file's own keys (RebotArm ignores position_source / verify_mapping); {} if it is not found."""
+        import yaml
+        try:
+            from reBotArm_control_py.actuator.rebotarm import _resolve_hw_cfg_path
+            return yaml.safe_load(_resolve_hw_cfg_path(hw_yaml).read_text()) or {}
+        except (FileNotFoundError, ValueError, OSError):
+            return {}
 
     def connect(self) -> None:
         """Open the bus and check, nothing more: every motor's CAN watchdog (100 ms) and the joint
@@ -214,14 +253,46 @@ class HardwareBus(ArmBus):
         a = self.arm
         a._setup_motors()
         a._connected = True
+        if self._pipelined_cfg is None:        # the transport RebotArm opened: a /dev/ path is the serial bridge
+            self.pipelined = str(getattr(a, "_channel", "/dev/")).startswith("/dev/")
         try:
             a.check_can_timeout()
+            if self.verify_mapping:
+                self.check_mapping()
             a.check_joint_limits()
             a.disable_all()
         except Exception:
             self.close()
             raise
         self.refresh = FeedbackRefresh(self.names, skip=self._state_age_supported())
+        self._requested, self._t_req, self._t_end, self._waited = False, None, None, 0
+        if self.position_source == "feedback" and not self.refresh.skip:
+            log.warning("position source feedback without the feedback's age: a stale feedback frame cannot be told "
+                        "from a fresh one (every read refreshes every motor); upgrade motorbridge")
+
+    def check_mapping(self) -> None:
+        """Every motor's MIT mapping ranges (PMAX / VMAX / TMAX, registers 21-23: reads only) must be its model's
+        (config.MOTOR_MAPPING; the model as the hardware file names it): the frames are scaled by the model's, so a
+        mismatch would command wrong positions, speeds and torques. BusError names the motors that differ."""
+        from .config import MOTOR_MAPPING
+        problems = []
+        for jc in self.arm._all_joints:
+            want = MOTOR_MAPPING.get(str(jc.model))
+            if want is None:
+                problems.append(f"{jc.name}: model {jc.model!r} has no known mapping")
+                continue
+            m = self.arm._motor_map[jc.name]
+            try:
+                got = tuple(float(m.get_register_f32(rid, 200)) for rid in (21, 22, 23))
+            except Exception as e:  # noqa: BLE001 - a motorbridge CallError or a timeout: named, then refused
+                problems.append(f"{jc.name}: could not read PMAX/VMAX/TMAX ({e})")
+                continue
+            if any(abs(g - w) > 0.01 * max(1.0, abs(w)) for g, w in zip(got, want)):
+                problems.append(f"{jc.name}: PMAX/VMAX/TMAX {got[0]:g}/{got[1]:g}/{got[2]:g}, model {jc.model!r} "
+                                f"maps {want[0]:g}/{want[1]:g}/{want[2]:g}")
+        if problems:
+            raise BusError("motor mapping check failed (fix the model strings in the hardware file); refusing to go on:"
+                           "\n  " + "\n  ".join(problems))
 
     def _state_age_supported(self) -> bool:
         """Whether motorbridge reports the feedback's age (Motor.get_state_with_age). Without it
@@ -319,33 +390,37 @@ class HardwareBus(ArmBus):
         if refresh is None:                          # connect() not run (tests): refresh every read
             refresh = self.refresh = FeedbackRefresh(self.names, skip=False)
         refresh.rotate()
+        out_src = self.position_source == "output"
 
         arrived: dict = {}       # motor -> when its xout reply arrived (reply_latency)
-        fed: dict = {}           # motor -> when its latest feedback frame arrived (refresh plan)
+        fed: dict = {}           # motor -> when its latest feedback frame arrived (refresh plan, freshness)
 
         def request():
             self._t_req = time.monotonic()
-            if not rb._request_xout(mm, self.names):
+            if out_src and not rb._request_xout(mm, self.names):
                 raise BusError("motorbridge without non-blocking register reads: upgrade it")
-            for n in refresh.plan(fed):
+            self._refreshed = refresh.plan(fed)
+            for n in self._refreshed:
                 mm[n].request_feedback()
             self._requested = True
 
         def states() -> list:
             if not refresh.skip:
                 return [mm[n].get_state() for n in self.names]
-            out, now = [], time.monotonic()
+            out = []
             for n in self.names:
                 got = mm[n].get_state_with_age()             # (state, age s, seq) or None
                 out.append(None if got is None else got[0])
                 if got is not None:
-                    fed[n] = now - float(got[1])
+                    fed[n] = time.monotonic() - float(got[1])   # the age is as of the call: the clock right after it
             return out
 
         def collect() -> dict:
             for c in cm.values():
                 c.poll_feedback_once()
             out = {}
+            if not out_src:
+                return out
             for n in self.names:
                 cached = mm[n].get_cached_register_f32(rb.DM_RID_XOUT)   # replies to the last request only
                 if cached is not None:
@@ -353,44 +428,75 @@ class HardwareBus(ArmBus):
                     arrived[n] = time.monotonic() - float(cached[1])     # (value, age since it arrived)
             return out
 
+        def absent(xout, sts, floor) -> list:
+            miss = [n for n in self.names if n not in xout] if out_src else []
+            miss += [n for n, s in zip(self.names, sts) if s is None]
+            if not out_src and refresh.skip and floor is not None:
+                # the positions are the feedback's: a frame from before the previous read is stale (an MIT frame sent
+                # since, or a refresh, is answered after it)
+                miss += [n for n in self.names if n in fed and fed[n] < floor]
+                miss = list(dict.fromkeys(miss))
+            return miss
+
         try:
-            if not self._requested:                  # first read: request and wait
+            first = self._t_end is None and not self._requested
+            if not self._requested:                  # first read, or a synchronous read: request and wait
+                if not first:                        # the refresh plan needs the latest feedback's arrival
+                    collect()
+                    states()
                 request()
-                t_req = self._t_req
-                deadline = time.monotonic() + FIRST_READ_WAIT_S
-                xout = collect()
-                while len(xout) < len(self.names) and time.monotonic() < deadline:
-                    xout = collect()
+                wait = FIRST_READ_WAIT_S if first else SYNC_WAIT_S
             else:                                    # the replies to the requests in flight
-                t_req = self._t_req
-                xout = collect()
+                wait = 0.0 if self.pipelined else SYNC_WAIT_S
+            t_req = self._t_req
+            # what counts as fresh feedback: what arrived after the previous read (pipelined: its requests, sent as it
+            # ended; synchronous: its end), or after this read's requests on the first
+            floor = t_req if (self.pipelined or self._t_end is None) else self._t_end
+            deadline = time.monotonic() + wait
+            xout = collect()
             sts = states()
-            missing = [n for n in self.names if n not in xout] + [n for n, s in zip(self.names, sts) if s is None]
+            missing = absent(xout, sts, floor)
+            while missing and time.monotonic() < deadline:
+                if not self.pipelined:
+                    time.sleep(SYNC_POLL_S)
+                xout = collect()
+                sts = states()
+                missing = absent(xout, sts, floor)
             if missing and self._waited < REPLY_WAIT_TICKS:
                 self._waited += 1                    # slow, not lost: leave the requests in flight
                 self.reply_latency = None
                 raise ReadLate(missing, f"replies still due from {', '.join(dict.fromkeys(missing))} "
                                         f"(waiting {self._waited} more tick)")
             self._waited = 0
-            request()                                # for the next tick
+            if self.pipelined:
+                request()                            # for the next tick
+            else:
+                self._requested = False              # the next read sends its own
+            self._t_end = time.monotonic()
         except CallError as e:
             raise BusError(f"read failed: {e}") from e
         if missing:
             self.reply_latency = None
             raise ReadMiss(missing, f"no reply within {REPLY_WAIT_TICKS + 1} ticks from "
                                     f"{', '.join(dict.fromkeys(missing))}")
-        self.reply_latency = None if t_req is None else max(arrived.values()) - t_req
         # the feedback's arrival: the oldest arm motor's (every joint's feedback is at least this new); unknown
         # without the feedback's age (a motorbridge without get_state_with_age refreshes every read instead)
         fed_arm = [fed[n] for n in self.names[:N] if n in fed]
         t_mot = min(fed_arm) if len(fed_arm) == N else math.nan
         a = lambda f: np.array([getattr(s, f) for s in sts[:N]], dtype=float)   # noqa: E731
         g = sts[N]
-        return Reading(time.monotonic(), np.array([xout[n] for n in self.names[:N]]), a("pos"), a("vel"), a("torq"),
+        if out_src:
+            self.reply_latency = None if t_req is None else max(arrived.values()) - t_req
+            q, g_q, t_meas = np.array([xout[n] for n in self.names[:N]]), float(xout["gripper"]), t_req
+        else:   # the feedback frames: the refreshes' replies time the bus (the MIT frames' answers do not)
+            lat = [fed[n] - t_req for n in self._refreshed if n in fed and t_req is not None]
+            self.reply_latency = max(lat) if lat else None
+            q, g_q, t_meas = a("pos"), float(g.pos), t_mot
+        return Reading(time.monotonic(), q, a("pos"), a("vel"), a("torq"),
                        np.array([s.status_code for s in sts], dtype=float),
                        np.array([s.t_mos for s in sts], dtype=float), np.array([s.t_rotor for s in sts], dtype=float),
-                       float(xout["gripper"]), float(g.pos), float(g.vel), float(g.torq),
-                       t_meas=math.nan if t_req is None else t_req, t_meas_mot=t_mot)
+                       g_q, float(g.pos), float(g.vel), float(g.torq),
+                       t_meas=math.nan if t_meas is None else t_meas, t_meas_mot=t_mot)
 
     def send(self, q, qd, kp, kd, tau, g_q, g_qd, g_kp, g_kd, g_tau, gripper: bool = True) -> None:
         t = time.monotonic()  # before the first frame: no reply to these can have arrived earlier
