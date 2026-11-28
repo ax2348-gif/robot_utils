@@ -51,6 +51,7 @@ class FakeWbc:
         self.lease_client = None              # the client holding the lease (None: free)
         self.estops: list[dict] = []          # POST /estop bodies
         self.config = {"max_speed": 0.6, "max_omega": 0.8, "wheel_speed": 1.0}   # GET / POST /config (caps only)
+        self.active = None                    # /state ``ees`` (the WBC's active EEs, its slots); None: not reported
         self._stop = threading.Event()
         threading.Thread(target=self._recv, args=(self.udp, "udp"), daemon=True).start()
         if unix_path:
@@ -160,7 +161,8 @@ class FakeWbc:
                     "disabled_reason": "e-stop" if latched else None, "limited_by": "none",
                     "lease": {"held": fake.lease_client is not None, "holder": fake.lease_client},
                     "estop": {"latched": latched, "reason": "e-stop" if latched else None, "source": None, "t": None},
-                    "hints": {"base": {"mode": "locked"}}, "session": {"dropped": {}}}
+                    "hints": {"base": {"mode": "locked"}}, "session": {"dropped": {}},
+                    **({} if fake.active is None else {"ees": list(fake.active)})}
 
         @app.get("/stream")
         async def stream():

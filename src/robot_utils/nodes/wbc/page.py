@@ -22,6 +22,10 @@ table.ee th:first-child,table.ee td:first-child{text-align:left;color:var(--mute
 .cfg input{width:92px;font:inherit;font-variant-numeric:tabular-nums}
 .cfg input.dirty{outline:1px solid var(--accent, currentColor)}
 .cfg h4{grid-column:1/-1;margin:8px 0 2px;font-size:12px;font-weight:600}
+.slots{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;align-items:center;margin:6px 0}
+.slots span{color:var(--muted)}
+.slots select{font:inherit;min-width:0}
+.slots select.dirty{outline:1px solid var(--accent, currentColor)}
 </style><script src="../../themes/theme.js"></script>
 </head><body data-page="wbc"><div id="band"></div><div class="ru-wrap">
 <div class="ru-row ru-head">
@@ -46,6 +50,11 @@ table.ee th:first-child,table.ee td:first-child{text-align:left;color:var(--mute
         <select id="mode"><option>free</option><option>locked</option><option>hint</option><option>commanded</option></select>
         <button class="ru" id="setmode">Set</button></div>
       <div class="ru-muted">Targets arrive as datagrams (POST /session). Enable takes the arm and swerve leases.</div>
+    </div>
+    <div class="ru-card" data-panel="slots" data-role="config"><b>Slots</b>
+      <span class="ru-muted">which node fills each part; empty = locked out of the QP (only while disabled)</span>
+      <div class="slots" id="slots"></div>
+      <div class="ctl"><button class="ru" id="slotsapply">Apply</button><span class="ru-muted" id="slotsmsg"></span></div>
     </div>
     <div class="ru-card" data-panel="state" data-role="telemetry"><b>State</b><div class="kv" id="kv"></div></div>
   </div>
@@ -105,6 +114,49 @@ $("#apply").onclick = async () => {
 };
 $("#revert").onclick = () => RU.api("config").then(cfgRender);
 RU.api("config").then(cfgRender).catch(e => err(e.message));
+// slots: per arm an arm node instance or empty; the base its swerve + estimator or empty (POST /slots)
+let slotsKey = "", slotsDoc = null;
+const esc = t => String(t).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const candText = c => c.name + (c.present === false ? " (not running)" : "");
+function slotsRender(d){
+  if (!d) return;
+  slotsDoc = d;
+  $("#slotsapply").disabled = !d.changeable;
+  const key = JSON.stringify(d.slots);
+  if (key === slotsKey || $("#slots select.dirty")) return;
+  slotsKey = key;
+  const rows = [];
+  for (const [name, sl] of Object.entries(d.slots)){
+    let opts, cur;
+    if (sl.kind === "base"){
+      const sw = sl.swerve || sl.default.swerve, est = sl.estimator || sl.default.estimator;
+      const fill = JSON.stringify({swerve: sw, estimator: est});
+      opts = [[fill, [sw, est].filter(Boolean).join(" + ")], ["", "empty"]];
+      cur = sl.empty ? "" : fill;
+    } else {
+      opts = sl.candidates.map(c => [c.name, candText(c)]).concat([["", "empty"]]);
+      cur = sl.empty ? "" : (sl.node || "");
+    }
+    const lab = sl.kind === "base" ? "base" : `${name} <span>(${sl.arm_type}, ${sl.dof} joints)</span>`;
+    rows.push(`<span>${lab}</span><select data-slot="${esc(name)}" data-cur="${esc(cur)}">` +
+      opts.map(([v, t]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(t)}</option>`).join("") + "</select>");
+  }
+  $("#slots").innerHTML = rows.join("");
+  $("#slots").querySelectorAll("select").forEach(x => x.onchange = () => x.classList.toggle("dirty", x.value !== x.dataset.cur));
+}
+$("#slotsapply").onclick = async () => {
+  const ch = {};
+  $("#slots").querySelectorAll("select.dirty").forEach(x => {
+    const v = x.value, base = x.dataset.slot === "base";
+    ch[x.dataset.slot] = v === "" ? null : (base ? JSON.parse(v) : v); });
+  if (!Object.keys(ch).length){ $("#slotsmsg").textContent = "nothing changed"; return; }
+  try { err(""); $("#slotsmsg").textContent = "applying…";
+    const d = await RU.api("slots", {method: "POST", body: ch});
+    $("#slots").querySelectorAll("select").forEach(x => x.classList.remove("dirty"));
+    slotsKey = ""; slotsRender(d); $("#slotsmsg").textContent = "active: " + d.active.join(", ");
+  } catch(e){ err(e.message); $("#slotsmsg").textContent = ""; }
+};
+RU.api("slots").then(slotsRender).catch(e => err(e.message));
 // the end effectors from the stream's columns (<ee>_cmd_x): one ("arm") or one per arm (arm_left, arm_right)
 let EES = ["arm"], plots = null, last = null;
 const errSeries = () => EES.length > 1 ? EES.flatMap(e => [{name: e + " QP"}, {name: e + " actual"}, {name: e + " lead"}])
@@ -138,6 +190,7 @@ const leadText = (a, L, e) => { const ld = a && a.lead; if (!ld) return "–";
   return t.map((v, i) => `${Math.abs(v).toFixed(1)}/${ld.lead_torque[i]}`).join("  ") + ` Nm${ld.binding ? " (bound)" : ""}; binds ${ld.binds}`; };
 RU.sse("events", s => {
   lease.update(s);
+  if (s.slots) slotsRender(s.slots);
   es.update({estop: s.estop && s.estop.latched ? s.estop : null});
   band.update(s, {live: ["tracking", "holding", "idle"].includes(s.state), liveText: s.state});
   $("#status").textContent = s.state; $("#status").className = "ru-pill " + ({tracking: "ru-ok", idle: "ru-ok", holding: "ru-warn", fault: "ru-err"}[s.state] || "");

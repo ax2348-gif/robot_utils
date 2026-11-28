@@ -255,6 +255,9 @@ class QuestTeleopNode:
         self.quest_host = quest_host or quest_ctl.ssh_hostname(ssh_host)   # `ssh -G`: local, no network
         self.quest_port = quest_port
         self.cfg = cfg or Config()
+        # the configured hand mapping: each start fits it to the WBC's active EEs (teleop.fit_hands), each stop restores
+        self._hands_cfg = (self.cfg.hand, self.cfg.ee, dict(self.cfg.hands) if self.cfg.hands else None,
+                           self.cfg.mirror)
         # the tiered recovery (arming.py): shared with each client, so a change applies at once
         self.resume = resume if resume is not None else ResumeConfig()
         self.stale_s = stale_s
@@ -514,11 +517,13 @@ class QuestTeleopNode:
                 self.events.add(f"start refused: sim reset failed: {msg}", "warn")
                 raise RequestError(409, f"the sim reset failed: {msg}") from None
         wbc = self.wbc_client_factory(self.wbc_target, client_name=CLIENT_NAME)
+        self._restore_hands()           # the configured mapping, fitted to the WBC's active EEs by open_wbc
         try:
             info = open_wbc(wbc, self.cfg)
         except Exception as e:  # noqa: BLE001 (any refusal: undo and report it)
             close_wbc(wbc, log=lambda s: None)
             wbc.close()
+            self._restore_hands()
             msg = getattr(e, "detail", None) or str(e)
             with self.lock:
                 self.phase, self.error = "stopped", f"start refused: {msg}"
@@ -538,18 +543,33 @@ class QuestTeleopNode:
             self.last_msg = None
         if self.recorder is not None:      # the sim records every run: from the events after this seq on
             self.recorder.start(self.eventlog.seq, self.episodes.task)
-        self.emit("teleop_start", {"session": info.get("session"), "transport": getattr(wbc, "transport", None)})
+        self.emit("teleop_start", {"session": info.get("session"), "transport": getattr(wbc, "transport", None),
+                                   "active_ees": None if self.cfg.active is None else list(self.cfg.active)})
+        if info.get("hands_note"):
+            self.events.add(info["hands_note"], "warn")
         self.set_enabled(True, "teleop start")
         self.events.add(f"teleop started: WBC session {info['session']} over {wbc.transport}; nothing moves until "
                         f"Y (left) arms, X disables; " + self.hands_text())
         return self.teleop_info()
 
+    def _restore_hands(self) -> None:
+        """The configured hand mapping back in ``self.cfg`` (``fit_hands`` narrows it while teleop runs)."""
+        c = self.cfg
+        c.hand, c.ee, hands, c.mirror = self._hands_cfg
+        c.hands = dict(hands) if hands else None
+
+    def active(self, ee: str) -> bool:
+        """The EE's WBC slot is filled (unknown: yes)."""
+        return self.cfg.active is None or ee in self.cfg.active
+
     def hands_text(self) -> str:
         """Which grip clutches which arm (for events and the page)."""
         hands = self.cfg.hands
+        idle = lambda e: "" if self.active(e) else " (its slot is empty: does nothing)"    # noqa: E731
         if hands:
-            return ", ".join(f"the {h} grip clutches {e}" for h, e in hands.items())
-        return f"the {self.cfg.hand} grip clutches the arm" + (f" ({self.cfg.ee})" if self.cfg.ee != "arm" else "")
+            return ", ".join(f"the {h} grip clutches {e}{idle(e)}" for h, e in hands.items())
+        return (f"the {self.cfg.hand} grip clutches the arm" + (f" ({self.cfg.ee})" if self.cfg.ee != "arm" else "")
+                + idle(self.cfg.ee))
 
     def set_mode(self, mode: str) -> dict:
         """Third or first person: where the sticks enter the frame chain (tools/quest_teleop/README.md). Read at
@@ -580,6 +600,9 @@ class QuestTeleopNode:
             elif mode != "off" and not self.cfg.hands:
                 raise RequestError(409, "mirror pairing needs two hands (a two-arm robot)")
             old, self.cfg.mirror = self.cfg.mirror, mode
+            h = self._hands_cfg
+            if h[2]:                              # the configured two-hand mapping keeps it for the next start
+                self._hands_cfg = (h[0], h[1], h[2], mode)
         if mode != old:
             self.events.add(f"mirror pairing: {mode}" + (" (from the next grip)" if mode == "auto" else ""))
         self.hub.state_changed()
@@ -711,6 +734,7 @@ class QuestTeleopNode:
         wbc.close()
         with self.lock:
             self.wbc, self.phase, self.stop_reason = None, "stopped", reason
+            self._restore_hands()
             if problems:
                 self.error = "stop: " + "; ".join(p.strip() for p in problems)
         self.set_enabled(False, "teleop stop")
@@ -1096,6 +1120,7 @@ class QuestTeleopNode:
                        "quest_host": self.quest_host, "quest_port": self.quest_port,
                        "ssh_host": self.ssh_host, "ar": self.ar, "scheme": self.scheme, "body": self.body, "hand": cfg.hand, "ee": cfg.ee,
                        "hands": dict(cfg.hands) if cfg.hands else None,
+                       "active_ees": None if cfg.active is None else list(cfg.active),
                        "head_walk": cfg.head_walk, "mode": cfg.mode, "hint_source": cfg.hint_source, "headless": cfg.headless,
                        "mirror": cfg.mirror, "elbow_hint": cfg.elbow_hint, "tether": cfg.tether,
                        "max_speed": cfg.stick_max_speed, "max_omega": cfg.stick_max_omega, "gripper": cfg.gripper, "stale_ms": round(self.stale_s * 1e3, 1),

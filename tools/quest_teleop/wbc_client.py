@@ -131,6 +131,12 @@ class WbcClient:
         disarms by it."""
         return (self.http.get("/state") or {}).get("disarm_reason")
 
+    def active_ees(self) -> Optional[list]:
+        """The WBC's active end effectors (``/state`` ``ees``: its arm slots not empty, docs/wbc.md "Slots"); None
+        from a WBC without slots."""
+        ees = (self.http.get("/state") or {}).get("ees")
+        return None if ees is None else [str(e) for e in ees]
+
     def disable(self) -> Optional[dict]:
         return self.http.post("/disable")
 

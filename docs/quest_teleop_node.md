@@ -208,6 +208,18 @@ goes to every arm; the page labels each hand's arm (and which drives the base); 
 run: `python tools/quest_teleop/fake_headset.py --port 9396 --scenario two_hands` and the sim stack's
 `--quest 127.0.0.1:9396`. tools/quest_teleop/body_frozen.py (`MultiCore`).
 
+### Empty WBC slots (one arm present)
+
+Each Start reads the WBC's active EEs (`/state` `ees`: its arm slots not empty, docs/wbc.md "Slots") and fits the
+configured mapping to them (`teleop.fit_hands`): two hands with one arm slot empty = one-hand teleop, the hand whose
+EE is present driving it (its own side; mirror pairing off for that run); a hand whose EE's slot is empty does
+nothing: its targets are never sent, the session hints name only active EEs, and haptics and the sim ghost skip it
+(the sticks still drive the base when the base slot is filled). An event says what changed; `/state`
+`config.active_ees`, `config.hand`, `config.hands` show the mapping in force; Stop restores the configured one. The
+slots change only while the WBC is disabled: a Y enable (after X) checks that the active EEs are still the run's,
+and refuses with `the WBC's arm slots changed ...: stop and start teleop` otherwise. A WBC without slots (no `ees`):
+every EE taken as active, as before.
+
 ### Mirror pairing (`--mirror off|auto|straight|mirror`)
 
 Which arm each hand drives, decided when the first hand engages from all released and locked until both release:

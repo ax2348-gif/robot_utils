@@ -401,6 +401,8 @@ class Config:
     hand: str = "right"
     ee: str = "arm"
     hands: Optional[dict] = None      # two hands: {hand: ee} (MultiCore; ``hand`` / ``ee`` then name the primary one)
+    active: Optional[tuple] = None    # the WBC's active EEs (its /state ``ees``: the arm slots not empty; teleop.py
+                                      # ``fit_hands``); None: unknown (an older WBC), every EE taken as active
     robot_stale_s: float = 0.3        # WBC stream row older than this: no new engagement
     head_walk: bool = True            # head displacement and yaw drive the base hint while engaged
     heading_weight: float = 0.5
