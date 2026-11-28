@@ -497,6 +497,16 @@ def set_top_speed(cfg: Config, max_speed: Optional[float] = None, max_omega: Opt
     return cfg
 
 
+def epoch_changed(a, b) -> bool:
+    """Whether two estimator epochs (the WBC row's ``est_reset``) differ. NaN means no estimator (the WBC's base slot
+    empty, or ``--estimator none``): two NaNs are the same epoch (``NaN != NaN`` would drop every engagement as an
+    "estimator reset", seen on the OpenArm bench, 2026-11-28)."""
+    a, b = float(a), float(b)
+    if math.isnan(a) and math.isnan(b):
+        return False
+    return a != b
+
+
 def head_pose(frame: dict):
     head = frame.get("head") or {}
     if not (head.get("position_tracked") and head.get("orientation_tracked")):
@@ -965,9 +975,9 @@ class TeleopCore:
             self.drop("hand invalid")
             self.valid = False
             return
-        if self.reg is not None and robot is not None and robot.est_reset != self.reg_reset:
+        if self.reg is not None and robot is not None and epoch_changed(robot.est_reset, self.reg_reset):
             self._unregister("estimator reset")
-        if self.eng is not None and robot is not None and robot.est_reset != self.eng.est_reset:
+        if self.eng is not None and robot is not None and epoch_changed(robot.est_reset, self.eng.est_reset):
             self.drop("estimator reset")
             return
         if not ih.get("engaged"):
@@ -1325,7 +1335,7 @@ class TeleopCore:
             # (0 closed .. 1 open): squeezing closes, as in the rebot_ctl teleop
             ee["gripper"] = 1.0 - min(1.0, max(0.0, float(ih["gripper"])))
         out = {"ees": {cfg.ee: ee}, "base": self._base(intent)}
-        if reset is not None:
+        if reset is not None and math.isfinite(float(reset)):      # no estimator (NaN): nothing to check against
             out["est_reset"] = int(reset) if float(reset).is_integer() else reset
         return out
 
@@ -1558,7 +1568,7 @@ class MultiCore:
         if not rows or yaw is None:
             return None
         c = self.cores[hand]
-        if self.cfg.mode == "first" or c.reg is None or c.reg_reset != rows[0].est_reset:
+        if self.cfg.mode == "first" or c.reg is None or epoch_changed(c.reg_reset, rows[0].est_reset):
             return 0.0
         return F.wrap(float(c.reg[2]) + yaw - rows[0].base_yaw)
 

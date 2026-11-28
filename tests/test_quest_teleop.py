@@ -360,6 +360,21 @@ def test_engagement_needs_fresh_robot_state_and_survives_no_estimator_reset():
     assert rig.core.status.state == "needs_release" and "estimator" in rig.core.status.reason
 
 
+def test_no_estimator_nan_epoch_keeps_the_engagement():
+    """No estimator (the WBC's base slot empty: its rows carry est_reset NaN): the engagement holds (NaN is one epoch,
+    not a reset on every frame: the OpenArm bench, 2026-11-28), and the datagrams leave est_reset out."""
+    from quest_teleop.body_frozen import epoch_changed
+    assert not epoch_changed(math.nan, math.nan) and epoch_changed(0.0, math.nan) and epoch_changed(1.0, 2.0)
+    rig = Rig()
+    rig.rob.est_reset = math.nan
+    rig.run(IDLE)
+    rig.run(GRIP)
+    assert rig.core.status.state == "engaged"
+    out = rig.run(REACH)
+    assert rig.core.status.state == "engaged", rig.core.status.reason
+    assert out is None or "est_reset" not in out
+
+
 def predicted_base(rob, dt):
     """The stream row's base pose moved on by its commanded twist (base-frame vx, vy; yaw rate) for dt."""
     vx, vy, w = rob.base_twist
