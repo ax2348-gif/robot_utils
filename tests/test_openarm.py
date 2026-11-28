@@ -148,7 +148,7 @@ def test_gripper_is_anvils_urdf_stroke_and_end_link_at_the_fingertips():
     g = get("anvil")
     assert g.travel == 0.05 and g.gap_max == pytest.approx(0.095) and g.gap_per_rad == pytest.approx(0.100 / 2.858)
     assert g.open_rad == pytest.approx(-2.7151, abs=1e-4)     # 95 mm: a margin short of the stroke (the real jaws open to -2.783)
-    assert g.tcp == (-0.15, 0.0, 0.0) and g.end_mass == 0.7
+    assert g.tcp == (-0.2026, 0.0, 0.0) and g.end_mass == 0.7
     src = ET.parse(robots.load("openarm_bimanual").arm("arm_left").urdf_path().replace(
         "urdf/openarm_v2_left_arm.urdf", "anvil/openarm_v2_bimanual.urdf")).getroot()
     for side in ("left", "right"):
@@ -444,8 +444,9 @@ def test_ee_task_unaffected_by_the_null_space_terms(wmodel):
             on = Run(m, start, goals, 200, over)
             for e in m.ees:
                 diff = np.max(np.abs(np.array(on.err[e]) - np.array(off.err[e])))
-                assert diff < 2.5e-3, (over, e, diff)                       # the EE path: the same within 2.5 mm
-                # (2.2 mm at most since Anvil's J6 range and the re-solved posture; below 2 mm before)
+                assert diff < 3e-3, (over, e, diff)                         # the EE path: the same within 3 mm
+                # (2.6 mm at most with the TCP at the wrist centre, 2026-11-28; 2.2 mm since Anvil's J6 range and the
+                # re-solved posture; below 2 mm before)
                 assert on.err[e][-1] < 2e-3                                 # and it reaches
             # the elbow did move (2.3 deg with the owner's nominal pose since 2026-11-26; 3 was set at the old one)
             assert max(abs(on.psi[e][-1] - off.psi[e][-1]) for e in m.ees) > math.radians(2)
@@ -941,3 +942,34 @@ def test_anvil_gripper_lifts_and_holds_30_to_85_mm_without_slip():
         assert r["lifted_mm"] > 80.0, r                                              # it came up with the hand
         assert max(r["slip"].values()) < 2.0, r
         assert all(s == 1 for st in r["faults"] for s in st), r
+
+
+def test_tcp_is_the_spherical_wrist_centre():
+    """J5, J6 and J7 meet in one point at every q (a spherical wrist), and the TCP (the profile's and the gripper
+    type's) is that point: a pure rotation about the TCP moves only the wrist joints."""
+    import numpy as np
+    import pinocchio as pin
+
+    from robot_utils import robots
+    from robot_utils.robots.grippers import get
+    rng = np.random.default_rng(5)
+    for side in ("left", "right"):
+        arm = robots.load("openarm_bimanual").arm(f"arm_{side}")
+        assert tuple(arm.tcp) == get("anvil").tcp == (-0.2026, 0.0, 0.0)
+        m = pin.buildModelFromUrdf(arm.urdf_path())
+        d = m.createData()
+        for _ in range(50):
+            q = pin.neutral(m)
+            for i in range(1, 8):
+                iq = m.joints[m.getJointId(f"joint{i}")].idx_q
+                q[iq] = rng.uniform(m.lowerPositionLimit[iq], m.upperPositionLimit[iq])
+            pin.framesForwardKinematics(m, d, q)
+            pin.computeJointJacobians(m, d, q)
+            E = d.oMf[m.getFrameId("end_link")]
+            tcp = E.translation + E.rotation @ np.array(arm.tcp)
+            for n in ("joint5", "joint6", "joint7"):
+                j = m.getJointId(n)
+                u = pin.getJointJacobian(m, d, j, pin.LOCAL_WORLD_ALIGNED)[3:, m.joints[j].idx_v]
+                u = u / np.linalg.norm(u)
+                off = tcp - d.oMi[j].translation
+                assert np.linalg.norm(off - u * (u @ off)) < 1e-4, (side, n)      # the TCP lies on each wrist axis

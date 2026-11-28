@@ -27,7 +27,7 @@ python -m robot_utils.nodes.arm --name arm_left --robot openarm_bimanual      # 
   it. Reads are synchronous on SocketCAN (docs/arm.md "Transport and position source").
 - **Limits:** the per-arm URDF's (J1 Enactic's window, J6 Anvil's per side); torques `arm_type.yaml` `torque_max`,
   never above the models' (DM8009 40 N m, DM4340 27, DM4310 7).
-- **Gravity:** the per-arm URDF, gravity -z in base_link (the torso mount); `tau_scale` 1.0, uncalibrated.
+- **Gravity:** the per-arm URDF, gravity -z in base_link (the torso mount); `tau_scale` 0.85 on every joint (the owner's estimate on the real arm; the full model torque overcompensated), not yet measured per joint.
 
 Gains (the hardware file; the sim keeps `arm_type.yaml`'s): the one profile, `safe`, mapped by role from the reBot's
 safe profile (`rebot_ctl/config/rebotarm_dm_safe.yaml`).
@@ -49,7 +49,7 @@ The gripper's kd / kp is 2 s, as the reBot's safe: it closes slowly under these 
 2. **Gripper**, the same readout: closed reads 0, open by hand negative (fully open -2.783 rad measured). Calipers:
    the gap against the printed mm (35.0 mm per rad, the Anvil law; not yet caliper-checked).
 3. **Safe gains** (the default; `--profile soft` is refused), the arm hanging, clear of people, one hand on the
-   power. Enable, check it holds against gravity (`tau_scale` uncalibrated), then small moves.
+   power. Enable, check it holds against gravity (`tau_scale` 0.85, an estimate), then small moves.
 
 ## Source and licence
 
@@ -136,9 +136,10 @@ wrist at 9 % of its range.
   3 mm apart at the root). The motor law keeps Anvil's documented 0 .. -2.858 rad, so 35.0 mm of gap per motor rad (an
   equivalent pinion of 17.5 mm; 19.25 mm with 110 mm); the MIT gains scale with it.
 - Masses and inertias: the hand 0.7 kg (with the wrist camera), each finger 0.036 kg, the URDF's tensors.
-- The TCP: 0.15 m behind the fingertips, 52.6 mm ahead of the spherical wrist's centre (the reBot's analog), so an
-  operator's wrist rotation maps onto the robot's wrist (2026-11-28); Anvil's `hand_tcp` (22.5 mm behind the fingertips)
-  was the TCP before.
+- The TCP: the wrist centre, 0.2026 m behind the fingertips, where J5, J6 and J7 meet (a spherical wrist). The Quest
+  side tracks the operator's wrist (a per-operator offset from the controller's grip pose), so an operator's wrist
+  rotation moves only the robot's wrist joints (2026-11-28; before: -0.15, and Anvil's `hand_tcp`, 22.5 mm behind the
+  fingertips).
 - Force: Anvil's 150 N rated / 350 N max (docs, both fingers) as before: the arm node's squeeze 75 N per jaw by default,
   175 N at most. The URDF's finger effort (10 N) and velocity (1 m/s) are placeholders; nothing in our stack limits by
   them (the sim lifts the URDF's finger effort).

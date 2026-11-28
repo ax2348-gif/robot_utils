@@ -108,6 +108,7 @@ joints:
       kd: 0.1
 
 gravity_compensation:
-  # the arm node's gravity feedforward scale per joint (nodes/arm/config.py Profile.tau_scale): 1.0, UNCALIBRATED (the
-  # per-arm URDF's model torque as is; the reBot's was measured, 0.84 on two joints)
-  tau_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  # the arm node's gravity feedforward scale per joint (nodes/arm/config.py Profile.tau_scale): 0.85 on every joint,
+  # the owner's estimate on the real left arm (2026-11-28: the model's full torque overcompensated); not yet measured per
+  # joint (the reBot's was: 0.84 on two joints). The sim keeps 1.0 (its physics has the model's masses).
+  tau_scale: [0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85]
