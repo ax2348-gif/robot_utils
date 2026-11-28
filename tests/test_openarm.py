@@ -148,7 +148,7 @@ def test_gripper_is_anvils_urdf_stroke_and_end_link_at_the_fingertips():
     g = get("anvil")
     assert g.travel == 0.05 and g.gap_max == pytest.approx(0.095) and g.gap_per_rad == pytest.approx(0.100 / 2.858)
     assert g.open_rad == pytest.approx(-2.7151, abs=1e-4)     # 95 mm: a margin short of the stroke (the real jaws open to -2.783)
-    assert g.tcp == (-0.0225, 0.0, 0.0) and g.end_mass == 0.7
+    assert g.tcp == (-0.15, 0.0, 0.0) and g.end_mass == 0.7
     src = ET.parse(robots.load("openarm_bimanual").arm("arm_left").urdf_path().replace(
         "urdf/openarm_v2_left_arm.urdf", "anvil/openarm_v2_bimanual.urdf")).getroot()
     for side in ("left", "right"):

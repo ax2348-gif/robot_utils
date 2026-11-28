@@ -94,7 +94,11 @@ def _rebot() -> GripperType:
 #   (end_inertia: the diagonal in end_link axes; the URDF carries the full tensors);
 # - flange to fingertips 0.152 m (link7's flange face to the fine tips), joint-7 axis to fingertips 0.2026 m; Anvil's
 #   docs' 480 / 650 mm reach without / with the gripper implies 170 mm;
-# - the TCP: Anvil's hand_tcp, 22.5 mm behind the fingertips;
+# - the TCP: the teleop point, 0.15 m behind the fingertips at the hand's base (the owner, 2026-11-28; was Anvil's
+#   hand_tcp, -0.0225): 52.6 mm ahead of the wrist centre (J5, J6 and J7 meet 202.6 mm behind the fingertips: a
+#   spherical wrist), as the reBot's TCP is ~52 mm from its wrist pitch axis. An operator's wrist rotation then maps
+#   onto the robot's wrist joints, not the elbow and shoulder swinging the hand about a point 18 cm out (Quest hand
+#   tracking: the controller sits at the operator's wrist);
 # - boxes: bounded from Anvil's visual meshes (the sim's jaw contact uses them: world.py ``_jaws``). The pad's inner
 #   face is taken flat at y = 0 (the fine tip's leans in: 0 at the front 40 mm, 1-3 mm behind); the jaw is the front
 #   40 mm (inner face at y = 0, 9 mm thick, the tip's height), the jaw back the rear 38 mm (1 mm off the face, the
@@ -110,7 +114,7 @@ ANVIL = GripperType(
            ("finger", -59.2, 16.85, -0.3, 38.4, 31.7, 49.0)), # the fine tip's back
     box_names=("gripper housing", "gripper guide", "wrist camera arm", "wrist camera", "jaw root", "jaw", "jaw back"),
     travel=0.05, pitch_radius=0.100 / 2.858 / 2, open_rad=-0.095 / (0.100 / 2.858), default_max_force=75.0, hard_max_force=175.0,
-    motor_torque_max=7.0, g_kp=4.78, g_kd=0.04, length=0.152, tcp=(-0.0225, 0.0, 0.0),
+    motor_torque_max=7.0, g_kp=4.78, g_kd=0.04, length=0.152, tcp=(-0.15, 0.0, 0.0),
     jaw_height_root=0.049, jaw_height_tip=0.016, end_mass=0.7, end_com=(-0.0725, -0.002, 0.0),
     end_inertia=(2.521e-4, 1.763e-5, 2.473e-4), finger_mass=0.036025, finger_effort=10.0, finger_velocity=1.0,
     doc="Anvil's gripper (Anvil's OpenArm v2 URDF, fine tips): 0-100 mm stroke (the URDF; Anvil's docs say 110), "

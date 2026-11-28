@@ -106,7 +106,9 @@ description:
         # the tool forward with the wrist camera's side (end_link z) up: the zero pose with joint4 at 90 deg; J2 is
         # then 10 deg from its limit (the arm along the body). Was [-0.244, -0.894, 0.616, 1.868, 0.906, -0.370, -0.920]
         posture: [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
-        tcp: [-0.0225, 0.0, 0.0]                   # the grasp point: Anvil's hand_tcp (robots/grippers.py anvil)
+        # the TCP (= robots/grippers.py anvil's): the teleop point near the wrist, 52.6 mm ahead of the wrist centre (the
+        # reBot's -0.15 analog), so operator wrist rotations map onto the wrist joints; was Anvil's hand_tcp (-0.0225)
+        tcp: [-0.15, 0.0, 0.0]
         # the real arm's hardware file (the arm node without --sim: motors, bus can0, the safe gains;
         # robots/openarm/README.md "Running the real arm")
         hw: robot_utils:robots/openarm/hw/openarm_v2_left.yaml
@@ -115,7 +117,7 @@ description:
         type: openarm_v2
         joints: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
         posture: [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
-        tcp: [-0.0225, 0.0, 0.0]
+        tcp: [-0.15, 0.0, 0.0]
         hw: robot_utils:robots/openarm/hw/openarm_v2_right.yaml   # bus can1 (assumed: not connected yet)
 sim:
   scene:

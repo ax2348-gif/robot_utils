@@ -136,7 +136,9 @@ wrist at 9 % of its range.
   3 mm apart at the root). The motor law keeps Anvil's documented 0 .. -2.858 rad, so 35.0 mm of gap per motor rad (an
   equivalent pinion of 17.5 mm; 19.25 mm with 110 mm); the MIT gains scale with it.
 - Masses and inertias: the hand 0.7 kg (with the wrist camera), each finger 0.036 kg, the URDF's tensors.
-- The TCP: Anvil's `hand_tcp`, 22.5 mm behind the fingertips (was 35 mm, an estimate).
+- The TCP: 0.15 m behind the fingertips, 52.6 mm ahead of the spherical wrist's centre (the reBot's analog), so an
+  operator's wrist rotation maps onto the robot's wrist (2026-11-28); Anvil's `hand_tcp` (22.5 mm behind the fingertips)
+  was the TCP before.
 - Force: Anvil's 150 N rated / 350 N max (docs, both fingers) as before: the arm node's squeeze 75 N per jaw by default,
   175 N at most. The URDF's finger effort (10 N) and velocity (1 m/s) are placeholders; nothing in our stack limits by
   them (the sim lifts the URDF's finger effort).
