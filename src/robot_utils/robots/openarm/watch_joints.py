@@ -1,4 +1,4 @@
-"""python -m robot_utils.robots.openarm.watch_joints [--arm left|right] [--channel can0] [--hz 10]
+"""python -m robot_utils.robots.openarm.watch_joints [--arm left|right] [--channel can_arm_l] [--hz 10]
 
 READ ONLY: prints each OpenArm joint's position live, with the motors left as they are (disabled), so you can move
 each joint by hand and compare its sign with the URDF (robots/openarm/README.md "Running the real arm": the

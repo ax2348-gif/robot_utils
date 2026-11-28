@@ -417,7 +417,7 @@ from the description node; the shipped default if it is unreachable, and `source
 | joint channel | `stream_seq`, `stream_age`, `stream_lat` (appended last; "Internal joint channel") |
 
 **Transport and position source.** The serial bridge (a `/dev/` channel: the reBot) is read pipelined (below).
-SocketCAN (`can0`: the OpenArm) answers in well under a millisecond, so each read sends its requests and waits for
+SocketCAN (`can_arm_l` / `can_arm_r`: the OpenArm) answers in well under a millisecond, so each read sends its requests and waits for
 the replies (at most 5 ms; then late / missed as below): no request is left in flight between ticks. The hardware
 file may set `position_source: feedback` (the OpenArm's): `q` is then the feedback frames' position (`q` = `q_mot`),
 no register is read, and with the motors on a tick needs no request at all (the MIT frames' answers are the

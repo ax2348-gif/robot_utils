@@ -13,9 +13,10 @@ profile's arm entry, `hw:`):
 python -m robot_utils.nodes.arm --name arm_left --robot openarm_bimanual      # or ROBOT_UTILS_ROBOT=openarm_bimanual
 ```
 
-- **Bus:** SocketCAN, classic CAN 1 Mbit/s: the left arm `can0` (the CANable2, gs_usb, on the Pi), the right arm
-  `can1` (assumed: not connected yet; stable names via udev to come). `--channel` overrides. Bring it up first:
-  `sudo ip link set can0 up type can bitrate 1000000`.
+- **Bus:** SocketCAN, classic CAN 1 Mbit/s: the left arm `can_arm_l`, the right arm `can_arm_r` (each a CANable2,
+  gs_usb, on the Pi). `tools/can_setup/can_setup.py` names each adapter by its USB serial and brings it up whenever it
+  appears (once per adapter: `sudo python3 tools/can_setup/can_setup.py --assign arm_l`, then replug). `--channel`
+  overrides (e.g. `can0` before that setup).
 - **Motors** (Damiao, standard OpenArm numbering): ESC_ID 0x01-0x08, feedback 0x11-0x18; J1-J2 `8009`, J3-J4 `4340`,
   J5-J7 `4310`, motor 8 the gripper `4310` (motorbridge's model strings; `4340P` maps the same, `4310P` has VMAX 50).
 - **On connect** (no enable): every CAN watchdog at 100 ms (register 9 = 2000), every motor's PMAX / VMAX / TMAX

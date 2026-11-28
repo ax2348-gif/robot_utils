@@ -21,9 +21,9 @@ urdf_path: "robot_utils:robots/openarm/urdf/openarm_v2_right_arm.urdf"   # its l
 end_effector_frame: "end_link"
 arm_control_mode: "mit"
 # SocketCAN interface (a bare name: RebotArm opens SocketCAN; a /dev/ path would be the Damiao serial bridge). The CANable2
-# (gs_usb) on the Pi, classic CAN 1 Mbit/s. ASSUMED: the right arm's own adapter, not yet connected (stable names via
-# udev to come); the same motor IDs on its own bus. --channel overrides it.
-channel: can1
+# (gs_usb) on the Pi, classic CAN 1 Mbit/s, named and brought up by tools/can_setup/can_setup.py (--assign arm_r).
+# ASSUMED: the same motor IDs on its own bus (not connected yet). --channel overrides it.
+channel: can_arm_r
 rate: 200
 # robot_utils only (RebotArm ignores these keys; nodes/arm/bus.py HardwareBus reads them):
 # - position_source: where the arm node's joint positions come from: feedback = the MIT feedback frames' position

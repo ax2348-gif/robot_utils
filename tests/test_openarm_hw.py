@@ -2,7 +2,7 @@
 nothing here opens a bus. The hardware files (IDs, motor models, the safe gains, SocketCAN channels, the per-arm
 URDF's limits), the arm node's gates (hardware_type: the OpenArm with its file, mirrored arms and sim-only robots
 refused), its config in an OpenArm process (N = 7, the one safe profile, torque limits from the motor models), the
-HardwareBus on can0 through a fake motorbridge (SocketCAN, synchronous reads, the feedback position source, the
+HardwareBus on can_arm_l through a fake motorbridge (SocketCAN, synchronous reads, the feedback position source, the
 mapping check), the CLI building that bus, the read-only joint watcher, and the reBot's profiles unchanged."""
 import json
 import math
@@ -39,7 +39,7 @@ def run_py(code: str) -> dict:
 
 # -- the hardware files --------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("side,channel", [("left", "can0"), ("right", "can1")])
+@pytest.mark.parametrize("side,channel", [("left", "can_arm_l"), ("right", "can_arm_r")])
 def test_hw_files_ids_models_gains_channel_urdf(side, channel):
     from reBotArm_control_py.actuator.rebotarm import load_cfg
     arm = robots.load("openarm_bimanual").arm(f"arm_{side}")
@@ -141,7 +141,7 @@ def test_rebot_profiles_unchanged():
     assert b.position_source == "output" and not b.verify_mapping and b.pipelined
 
 
-# -- an OpenArm arm node process: config, the bus on can0 through a fake motorbridge ----------------------------
+# -- an OpenArm arm node process: config, the bus on can_arm_l through a fake motorbridge ----------------------------
 
 FAKE_MB = r"""
 import json, os, sys, types
@@ -208,7 +208,7 @@ from robot_utils.nodes.arm.__main__ import hardware_factory
 """
 
 
-def test_openarm_process_config_and_bus_on_can0():
+def test_openarm_process_config_and_bus_on_can_arm_l():
     out = run_py(FAKE_MB.replace("BAD_MID", "None") + r"""
 from robot_utils.nodes.arm.bus import HardwareBus, ReadLate
 factory = hardware_factory(C.PROFILES[C.DEFAULT_PROFILE], None)
@@ -243,7 +243,7 @@ print(json.dumps({"N": C.N, "profiles": list(C.PROFILES), "default": C.DEFAULT_P
     assert "unknown gain profile 'soft'" in out["soft"]
     assert out["tau"] == [40.0, 40.0, 27.0, 27.0, 7.0, 7.0, 7.0] and out["g_tau"] == 7.0
     assert out["func"] == "HardwareBus" and out["before"] == []               # building it touches nothing
-    assert out["made"] == [["socketcan", "can0"]]                             # SocketCAN can0, one controller
+    assert out["made"] == [["socketcan", "can_arm_l"]]                             # SocketCAN can_arm_l, one controller
     log = [tuple(x) for x in out["log"]]
     adds = [x for x in log if x[0] == "add"]
     assert adds == [("add", i, i + 0x10, m) for i, m in zip(range(1, 9), MODELS)]
@@ -271,9 +271,9 @@ print(json.dumps({"err": err, "closed": bus.arm._ctrl_map == {}}))
     assert "joint3: PMAX/VMAX/TMAX 12.5/99/28, model '4340' maps 12.5/10/28" in out["err"] and out["closed"]
 
 
-def test_arm_node_cli_builds_the_openarm_hardware_bus_on_can0():
+def test_arm_node_cli_builds_the_openarm_hardware_bus_on_can_arm_l():
     """``python -m robot_utils.nodes.arm --name arm_left --robot openarm_bimanual`` builds the HardwareBus factory for
-    the left arm's file on can0 with the safe profile (the node itself is stubbed: nothing runs); ``--profile soft``
+    the left arm's file on can_arm_l with the safe profile (the node itself is stubbed: nothing runs); ``--profile soft``
     and a mirrored or sim-only arm are refused."""
     code = r"""
 import json, sys, types
