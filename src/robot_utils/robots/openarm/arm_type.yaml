@@ -20,7 +20,7 @@ tau_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]   # the gravity feedforward: the 
 # config/joint/joint_limits.yaml), the peak torques of the Damiao motors they match: DM8009 (joints 1-2), DM4340 (3-4), DM4310 (5-7) (openarm_can supports these; the mapping
 # is inferred from the efforts, not from a joint -> motor table)
 torque_max: [40.0, 40.0, 27.0, 27.0, 7.0, 7.0, 7.0]
-# the gripper (robots/grippers.py): anvil, Anvil's gripper from its URDF (0-100 mm, DM-J4310-2EC); its motor's torque
+# the gripper (robots/grippers.py): anvil, Anvil's gripper from its URDF (0-100 mm stroke, commanded to 90 mm; DM-J4310-2EC); its motor's torque
 # limit and gains come from there
 gripper: anvil
 # the arm node's hard joint speed / acceleration caps: our policy, as the reBot's (Anvil's URDF allows 10.47 rad/s on
