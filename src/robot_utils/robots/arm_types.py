@@ -98,14 +98,19 @@ def joint_limits(urdf: str, joints) -> dict:
     return out
 
 
-@lru_cache(maxsize=None)
 def arm_boxes(urdf: str, gripper: Optional[str] = "rebot") -> tuple[list, list]:
     """(boxes, names) of an arm type's arm drawn as boxes, in arm/geometry.py's ARM_BOXES format ``[frame, cx, cy,
     cz, sx, sy, sz]`` (mm, axis-aligned in the frame): ``base`` and ``link1``..``linkN`` each the bounding box of
     that link's collision meshes in its frame (the URDF's collision origins applied; a link without geometry, the
     OpenArm's link7 flange, has none), then the gripper's ``end`` and ``finger`` boxes (robots/grippers.py: the
     gripper the arm carries). The frames are the arm node's GET links frames: link i's is joint i's (a URDF joint's frame is its
-    child link's), ``end`` = end_link."""
+    child link's), ``end`` = end_link. Cached per (urdf, gripper): fresh lists every call."""
+    boxes, names = _arm_boxes(str(urdf), gripper)
+    return [list(b) for b in boxes], list(names)
+
+
+@lru_cache(maxsize=None)
+def _arm_boxes(urdf: str, gripper: Optional[str]) -> tuple[tuple, tuple]:
     import math
     import xml.etree.ElementTree as ET
     from pathlib import Path
@@ -146,4 +151,4 @@ def arm_boxes(urdf: str, gripper: Optional[str] = "rebot") -> tuple[list, list]:
     for b, n in zip(g.boxes, g.box_names):
         boxes.append(list(b))
         names.append(n)
-    return boxes, names
+    return tuple(tuple(b) for b in boxes), tuple(names)

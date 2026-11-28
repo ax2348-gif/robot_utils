@@ -726,6 +726,92 @@ print(json.dumps({"same": G.ARM_BOXES == arm_boxes(a.urdf_path(), a.arm_type().g
     assert out["edges"] > 0
 
 
+
+def _viz_js(tmp_path, body: str):
+    """Run ``body`` after common/viz.js (RU.viz) in Node.js; its stdout as JSON."""
+    import json
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+    from robot_utils.nodes.common.viz_assets import VIZ_JS
+    node = shutil.which("node") or next((str(p) for p in [Path(sys.executable).parent / "node"] if p.exists()), None)
+    if node is None:
+        pytest.skip("Node.js not installed")
+    f = tmp_path / "t.js"
+    f.write_text("globalThis.window = globalThis;\n" + VIZ_JS + "\n" + body)
+    r = subprocess.run([node, str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-1500:]
+    return json.loads(r.stdout)
+
+
+def _links_frames(spec, q7, gap=0.0):
+    """GET links' frames ({pos, quat xyzw}: joint1..7, end_link, tcp) at q7, from the arm's URDF."""
+    from scipy.spatial.transform import Rotation
+    m = pin.buildModelFromUrdf(spec.urdf_path())
+    d = m.createData()
+    q = pin.neutral(m)
+    q[:7] = q7
+    pin.framesForwardKinematics(m, d, q)
+    Ms = [d.oMi[j] for j in range(1, 8)] + [d.oMf[m.getFrameId("end_link")]] * 2
+    return [{"pos": M.translation.tolist(), "quat": Rotation.from_matrix(M.rotation).as_quat().tolist()} for M in Ms]
+
+
+def test_pages_js_draws_openarm_boxes_as_the_python_twin(tmp_path):
+    """The pages' armSegments (common/viz_scene.py: the landing page's robot view, the description page) run in Node
+    on GET links frames with the OpenArm's boxes: every edge is an edge of _page_boxes (the Python twin the tests
+    above check against the URDF). The tests only ever ran the twin, with the boxes passed by hand, so a page that
+    did not pass them (the landing page: the reBot's boxes on OpenArm frames) went unseen."""
+    import json
+    spec = robots.load("openarm_bimanual").arm("arm_left")
+    boxes, _ = arm_boxes_of(spec)
+    q7 = [0.3, -0.5, 0.2, 1.2, 0.3, 0.4, 0.2]
+    fr = _links_frames(spec, q7)
+    out = _viz_js(tmp_path, f"console.log(JSON.stringify({{with: RU.viz.armSegments([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]], "
+                            f"{json.dumps(fr)}, 0.04, false, {json.dumps(boxes)}), "
+                            f"without: RU.viz.armSegments([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]], {json.dumps(fr)}, 0.04, false, null)}}));")
+    F = [(np.array(f["pos"]), _qR(f["quat"])) for f in fr]
+    B = _page_boxes(F, 0.04, boxes)
+    corners = np.vstack(B)
+    assert len(out["with"]) == 12 * len(B)
+    for a, b in out["with"]:
+        for p in (a, b):
+            assert np.min(np.linalg.norm(corners - np.array(p), axis=1)) < 1e-9
+    # without boxes, 7-DOF frames draw the joint chain (base, joint1..7, end_link), never the reBot's boxes
+    chain = [[0.0, 0.0, 0.0]] + [f["pos"] for f in fr[:-1]]
+    assert np.allclose(np.array(out["without"]), np.array([[chain[k], chain[k + 1]] for k in range(len(chain) - 1)]))
+
+
+def _qR(q):
+    from scipy.spatial.transform import Rotation
+    return Rotation.from_quat(q).as_matrix()
+
+
+def arm_boxes_of(spec):
+    from robot_utils.robots.arm_types import arm_boxes
+    return arm_boxes(spec.urdf_path(), spec.arm_type().gripper)
+
+
+def test_pages_get_the_arm_type_boxes_from_the_description_and_links(tmp_path):
+    """Every page that draws the arms gets an OpenArm's own boxes: GET description arms[].boxes (the arm type's, null
+    for the reBot) for the mount and before an arm node answers, and the landing page forwards GET links' boxes to the
+    Scene (it dropped them: the reBot's boxes drawn on OpenArm frames), which falls back to the description's."""
+    from robot_utils.nodes.common.viz_scene import SCENE_JS
+    from robot_utils.nodes.description.node import DescriptionNode
+    from robot_utils.nodes.description.page_viz import VIZ_JS as DESC_VIZ
+    from pathlib import Path
+    import robot_utils.frontend as fe
+    d = DescriptionNode(str(tmp_path / "a"), None, robot="openarm_bimanual").description()
+    prof = robots.load("openarm_bimanual")
+    for a in d["arms"]:
+        assert a["boxes"] == arm_boxes_of(prof.arm(a["name"]))[0] and len(a["boxes"]) == 8 + 7
+    assert all(a["boxes"] is None for a in DescriptionNode(str(tmp_path / "b"), None, robot="rebot").description()["arms"])
+    landing = (Path(fe.__file__).parent / "page.html").read_text()
+    assert 'RU.api(base(arm) + "links")' in landing and "boxes: r.boxes" in landing
+    assert "A.boxes || dA.boxes" in SCENE_JS
+    assert "(A && A.boxes) || arm.boxes" in DESC_VIZ
+
+
 def test_description_draws_the_torso_under_the_arms(tmp_path):
     """GET description's robot block carries the procedural boxes on base_link (the torso column and shoulder block),
     so the description page draws what holds the arms up (they floated 0.85 m over the base before); the reBot

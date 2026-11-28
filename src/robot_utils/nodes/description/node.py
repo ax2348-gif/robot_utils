@@ -90,6 +90,21 @@ def compose_camera(nominal: dict, ground: Optional[dict], yaw: Optional[dict]) -
     return make_T(R, t), used
 
 
+def _arm_type_boxes(arm) -> Optional[list]:
+    """The pages' boxes of an arm of another arm type (robots/arm_types.arm_boxes, from its unmirrored URDF: the pages
+    mirror a mirrored arm's boxes themselves), or None for the reBot (the pages' own ARM_BOXES). In GET description so
+    a page draws the arm as itself before (or without) its arm node's GET links."""
+    if arm.type in (None, "rebot"):
+        return None
+    from ...robots.arm_types import arm_boxes, load as load_type
+    from .model import resolve_file
+    try:
+        return arm_boxes(str(resolve_file(arm.file)), load_type(arm.type).gripper)[0]
+    except Exception:                                   # a bad mesh: the pages draw the arm's frames alone
+        log.exception("arm %s: no boxes", arm.name)
+        return None
+
+
 class Job:
     def __init__(self, jid: int, kind: str, params: dict):
         self.id, self.kind, self.params = jid, kind, params
@@ -225,7 +240,7 @@ class DescriptionNode:
                  "bodies": self._base_bodies(d)}
         from ...robots import ProfileError, arms_of
         try:
-            arms = [{"name": a.name, "frame": a.frame, "mirror": a.mirror} for a in arms_of(d)]
+            arms = [{"name": a.name, "frame": a.frame, "mirror": a.mirror, "boxes": _arm_type_boxes(a)} for a in arms_of(d)]
         except ProfileError:
             arms = []
         return {"frames": frames, "frames_in_base": in_base, "robot": robot, "profile": self.profile.name, "arms": arms,
