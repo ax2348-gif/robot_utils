@@ -1,5 +1,5 @@
-# OpenArm v2 with the Anvil gripper, Enactic J1 window: the bimanual on the swerve base (sim only;
-# robots/openarm/README.md, docs/plans/bimanual_and_robot_swap.md "How the OpenArm torso slots in"). Two 7-DOF arms
+# OpenArm v2 with the Anvil gripper, Enactic J1 window: the bimanual on the swerve base (sim, and the arm nodes on the
+# real arms: each arm's hw file below; robots/openarm/README.md, docs/plans/bimanual_and_robot_swap.md "How the OpenArm torso slots in"). Two 7-DOF arms
 # from Anvil's own OpenArm v2 bimanual URDF (the owner's copy, 2026-11-25; robots/openarm/anvil/, no licence included):
 # Anvil's links, meshes, inertials, joint limits (J6 left -45..+70 deg, right -70..+45) and gripper (robots/grippers.py
 # ``anvil``: 0-100 mm per the URDF, 150 N rated / 350 N max), in our conventions (robots/openarm/build_urdf.py), but for
@@ -19,8 +19,10 @@
 # at 0.92 m: Enactic's own v2 example URDF mounts the arm base_links 0.697 m above openarm_body_link0, +-0.03 m. (Enactic's
 # "160-165 cm" human-size claim is not tied to a dimension.) The work surface (table top, rings) follows:
 # scene.work_top below.
-doc: OpenArm v2 (Anvil's URDF) with the Anvil gripper, Enactic J1 window; bimanual on the swerve base, human-scale mount (sim only)
-sim_only: true
+doc: OpenArm v2 (Anvil's URDF) with the Anvil gripper, Enactic J1 window; bimanual on the swerve base, human-scale mount
+# the arm nodes run the real arms (2026-11-27: the left arm on can0; each arm's hw file below), so the robot is not sim
+# only; the arm node still refuses hardware for an arm without a hw file or a mirrored one (nodes/arm/__main__.py)
+sim_only: false
 description:
   extends: rebot
   overlay:
@@ -105,12 +107,16 @@ description:
         # then 10 deg from its limit (the arm along the body). Was [-0.244, -0.894, 0.616, 1.868, 0.906, -0.370, -0.920]
         posture: [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
         tcp: [-0.0225, 0.0, 0.0]                   # the grasp point: Anvil's hand_tcp (robots/grippers.py anvil)
+        # the real arm's hardware file (the arm node without --sim: motors, bus can0, the safe gains;
+        # robots/openarm/README.md "Running the real arm")
+        hw: robot_utils:robots/openarm/hw/openarm_v2_left.yaml
       arm_right:
         side: right
         type: openarm_v2
         joints: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
         posture: [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
         tcp: [-0.0225, 0.0, 0.0]
+        hw: robot_utils:robots/openarm/hw/openarm_v2_right.yaml   # bus can1 (assumed: not connected yet)
 sim:
   scene:
     # the work surface (table top, rings) at human scale: a standing light-work surface 10-15 cm below the elbow

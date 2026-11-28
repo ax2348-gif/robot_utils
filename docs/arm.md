@@ -416,7 +416,16 @@ from the description node; the shipped default if it is unreachable, and `source
 | measurement times | `t_meas`, `t_meas_mot` (appended; below) |
 | joint channel | `stream_seq`, `stream_age`, `stream_lat` (appended last; "Internal joint channel") |
 
-**When the data was measured.** `t_tick` is the tick's start, taken before its read, and the bus is
+**Transport and position source.** The serial bridge (a `/dev/` channel: the reBot) is read pipelined (below).
+SocketCAN (`can0`: the OpenArm) answers in well under a millisecond, so each read sends its requests and waits for
+the replies (at most 5 ms; then late / missed as below): no request is left in flight between ticks. The hardware
+file may set `position_source: feedback` (the OpenArm's): `q` is then the feedback frames' position (`q` = `q_mot`),
+no register is read, and with the motors on a tick needs no request at all (the MIT frames' answers are the
+reading); a feedback frame older than the previous read counts as a missing reply. Default `output` (xout: the
+reBot's files). `verify_mapping: true` reads every motor's PMAX / VMAX / TMAX on connect and refuses a model string
+that does not match them. src/robot_utils/robots/openarm/README.md "Running the real arm".
+
+**When the data was measured.** `t_tick` is the tick's start, taken before its read, and the serial bus is
 pipelined: a tick collects the replies to requests sent at the end of the previous tick's read. So a
 row's output encoders (`q`, `g_gap`) answer requests sent about one tick before `t_tick` (two on a tick
 whose replies were late and that kept the previous reading), and its motor-side feedback (`q_mot`,
@@ -426,7 +435,8 @@ oldest arm motor's feedback frame arrived (every joint's feedback is at least th
 motorbridge without the feedback's age). Both are on `t_tick`'s clock. Latency compensation should use
 these, not `t_tick`. `read_age` only says whether this tick's read completed (0) or an earlier reading
 was kept (its age), not how old the data is. The simulated bus samples at the read, so both equal the
-sample time there (no pipeline delay).
+sample time there (no pipeline delay). On SocketCAN `t_meas` is the requests' time in the same read; with the
+feedback position source it is `t_meas_mot`.
 
 ## Internal joint channel (robot-internal; not the public API)
 
@@ -517,7 +527,9 @@ arm (`--name arm_left --robot rebot_bimanual --sim world`). The profile gives th
 socket `<arm>.sock`, its description frame (`arm_in_base`), and for a mirrored arm its mirrored URDF for the
 kinematics (IK, track, servo, geometry; the planner process too). A one-arm robot's arm serves any instance name.
 A mirrored arm or a `sim_only` robot refuses hardware (a real mirrored arm needs a per-joint sign map in the
-driver). docs/plans/bimanual_and_robot_swap.md.
+driver), and so does an arm of another type without a hardware file (the arm entry's `hw:`). With one (the OpenArm:
+`--name arm_left --robot openarm_bimanual`), the node drives it through rebot_ctl's RebotArm from that file; its one
+gain profile is `safe`. docs/plans/bimanual_and_robot_swap.md, src/robot_utils/robots/openarm/README.md.
 
 ## Config changes
 

@@ -48,6 +48,9 @@ class ArmType:
     view_centre: tuple = (0.12, 0.0, 0.2)   # m, arm frame: where the arm page's view centres (its workspace)
     gripper: str = "rebot"      # robots/grippers.py
     gripper_spec: Optional[dict] = None     # its GripperType.public() (the arm node reads it from the environment)
+    # the arm's hardware file, resolved (hw_config): set by the arm node's __main__ on hardware only; then arm/config.py
+    # takes the gain profile ("safe") and the motor models from it. None: a simulated arm (the gains above)
+    hw_yaml: Optional[str] = None
 
     def public(self) -> dict:
         return asdict(self)
@@ -85,6 +88,33 @@ def current() -> Optional[dict]:
     """This process's arm type (the arm node's, from ``ENV``), or None (the reBot)."""
     s = os.environ.get(ENV)
     return json.loads(s) if s else None
+
+
+def hw_config(ref: str) -> str:
+    """An arm's hardware file (rebot_ctl's RebotArm format; ``<package>:<path>`` or a path, e.g.
+    ``robot_utils:robots/openarm/hw/openarm_v2_left.yaml``) as a file RebotArm can read: its ``urdf_path``, a package
+    path, made absolute (RebotArm resolves a relative one against rebot_ctl's root). Written to a cache file named by
+    its content; the file itself when its urdf_path is already absolute."""
+    import hashlib
+    import tempfile
+    from pathlib import Path
+
+    from ..nodes.description.model import resolve_file
+    src = resolve_file(ref)
+    raw = yaml.safe_load(src.read_text()) or {}
+    urdf = raw.get("urdf_path")
+    if not urdf or Path(str(urdf)).is_absolute():
+        return str(src)
+    raw["urdf_path"] = str(resolve_file(str(urdf)))
+    text = f"# generated from {src} by robots/arm_types.py hw_config: urdf_path resolved\n" + yaml.safe_dump(raw, sort_keys=False)
+    d = Path(tempfile.gettempdir()) / "robot_utils-hw"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / f"{src.stem}-{hashlib.sha256(text.encode()).hexdigest()[:12]}.yaml"
+    if not p.exists():
+        tmp = p.with_suffix(f".tmp{os.getpid()}")
+        tmp.write_text(text)
+        os.replace(tmp, p)
+    return str(p)
 
 
 def joint_limits(urdf: str, joints) -> dict:
