@@ -87,7 +87,9 @@ def _rebot() -> GripperType:
 #   ~3 / 7 N m over the pinion is 171 / 400 N of total squeeze at 17.5 mm); the arm node's squeeze is each jaw's: its
 #   default 75 N and hard cap 175 N. The URDF's finger effort (10 N) and velocity (1 m/s) are placeholders, no limit
 #   anywhere in our stack (the sim lifts the URDF's finger effort);
-# - gains: the reBot gripper's MIT gains x (17.50 / 8)^2, the same squeeze per mm of gap error;
+# - gains (the soft / teleop profile; the hardware safe profile is robots/openarm/hw/): kp the reBot gripper's x
+#   (17.50 / 8)^2, the same squeeze per mm of gap error; kd 0.04, Anvil's teleop gripper kd (anvil-loader; arm_type.yaml
+#   notes), not the scaled 0.239 (a kd scaled so buzzed on the real gripper, 2026-11-28);
 # - masses: the hand 0.7 kg (with the wrist camera; Anvil's docs: 0.72 kg), each finger 0.036 kg; inertias the URDF's
 #   (end_inertia: the diagonal in end_link axes; the URDF carries the full tensors);
 # - flange to fingertips 0.152 m (link7's flange face to the fine tips), joint-7 axis to fingertips 0.2026 m; Anvil's
@@ -108,7 +110,7 @@ ANVIL = GripperType(
            ("finger", -59.2, 16.85, -0.3, 38.4, 31.7, 49.0)), # the fine tip's back
     box_names=("gripper housing", "gripper guide", "wrist camera arm", "wrist camera", "jaw root", "jaw", "jaw back"),
     travel=0.05, pitch_radius=0.100 / 2.858 / 2, open_rad=-0.095 / (0.100 / 2.858), default_max_force=75.0, hard_max_force=175.0,
-    motor_torque_max=7.0, g_kp=4.78, g_kd=0.239, length=0.152, tcp=(-0.0225, 0.0, 0.0),
+    motor_torque_max=7.0, g_kp=4.78, g_kd=0.04, length=0.152, tcp=(-0.0225, 0.0, 0.0),
     jaw_height_root=0.049, jaw_height_tip=0.016, end_mass=0.7, end_com=(-0.0725, -0.002, 0.0),
     end_inertia=(2.521e-4, 1.763e-5, 2.473e-4), finger_mass=0.036025, finger_effort=10.0, finger_velocity=1.0,
     doc="Anvil's gripper (Anvil's OpenArm v2 URDF, fine tips): 0-100 mm stroke (the URDF; Anvil's docs say 110), "

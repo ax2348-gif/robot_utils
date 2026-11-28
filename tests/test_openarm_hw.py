@@ -55,9 +55,10 @@ def test_hw_files_ids_models_gains_channel_urdf(side, channel):
     assert [j.feedback_id for j in js] == list(range(0x11, 0x19))
     assert [j.model for j in js] == MODELS and {j.vendor for j in js} == {"damiao"}
     assert [j.kp for j in js[:7]] == SAFE_KP and [j.kd for j in js[:7]] == SAFE_KD
-    # the gripper: the reBot safe profile's gripper gains x (17.50 / 8)^2, as robots/grippers.py scales the soft ones
+    # the gripper: kp the reBot safe profile's x (17.50 / 8)^2, as robots/grippers.py scales the soft one; kd Anvil's
+    # homing 0.1 (the scaled 4.78 buzzed on the real gripper)
     scale = (0.100 / 2.858 / 2 / 0.008) ** 2
-    assert js[7].kp == pytest.approx(0.5 * scale, abs=0.005) and js[7].kd == pytest.approx(1.0 * scale, abs=0.01)
+    assert js[7].kp == pytest.approx(0.5 * scale, abs=0.005) and js[7].kd == 0.1
     assert raw["gravity_compensation"]["tau_scale"] == [1.0] * 7
     assert raw["position_source"] == "feedback" and raw["verify_mapping"] is True
     # the URDF is the arm's own (the profile's component file), made absolute for RebotArm
@@ -239,7 +240,7 @@ print(json.dumps({"N": C.N, "profiles": list(C.PROFILES), "default": C.DEFAULT_P
     "gap_max": C.GAP_MAX, "limits_j1": list(bus.setpoint_limits['joint1'])}))
 """)
     assert out["N"] == 7 and out["profiles"] == ["safe"] and out["default"] == "safe" and out["file_is_hw"]
-    assert out["kp"] == SAFE_KP and out["kd"] == SAFE_KD and out["g"] == [2.39, 4.78] and out["tau_scale"] == [1.0] * 7
+    assert out["kp"] == SAFE_KP and out["kd"] == SAFE_KD and out["g"] == [2.39, 0.1] and out["tau_scale"] == [1.0] * 7
     assert "unknown gain profile 'soft'" in out["soft"]
     assert out["tau"] == [40.0, 40.0, 27.0, 27.0, 7.0, 7.0, 7.0] and out["g_tau"] == 7.0
     assert out["func"] == "HardwareBus" and out["before"] == []               # building it touches nothing

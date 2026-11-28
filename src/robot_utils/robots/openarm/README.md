@@ -36,7 +36,7 @@ safe profile (`rebot_ctl/config/rebotarm_dm_safe.yaml`).
 |---|---|---|---|---|
 | J1-J4 | DM8009, DM4340 | 12 | 8 | joints 1-3 (4340P) |
 | J5-J7 | DM4310 | 18 | 2 | joints 4-6 (4310) |
-| gripper | DM4310 | 2.39 | 4.78 | its gripper 0.5 / 1.0 x (17.50 / 8)^2 (`../grippers.py` anvil) |
+| gripper | DM4310 | 2.39 | 0.1 | kp: its gripper 0.5 x (17.50 / 8)^2 (`../grippers.py` anvil); kd: Anvil's homing value (the scaled 4.78 buzzed) |
 
 The gripper's kd / kp is 2 s, as the reBot's safe: it closes slowly under these gains.
 

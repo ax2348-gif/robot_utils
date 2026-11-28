@@ -15,7 +15,8 @@
 # reBot's safe profile (rebot_ctl/config/rebotarm_dm_safe.yaml): its shoulder / elbow joints 1-3 (4340P) kp 12 kd 8 ->
 # OpenArm J1-J4 (DM8009 / DM4340); its wrist joints 4-6 (4310) kp 18 kd 2 -> J5-J7 (DM4310); its gripper kp 0.5 kd 1.0
 # x (17.50 / 8)^2 = 4.785 (robots/grippers.py anvil: the same squeeze per mm of gap error on Anvil's 17.5 mm equivalent
-# pinion) -> kp 2.39 kd 4.78.
+# pinion) -> kp 2.39; kd 0.1, Anvil's homing gripper kd (anvil-loader; arm_type.yaml notes): the scaled 4.78 buzzed
+# hard on the real gripper (2026-11-28: kd on the noisy velocity estimate at standstill).
 name: openarm_v2_right
 urdf_path: "robot_utils:robots/openarm/urdf/openarm_v2_right_arm.urdf"   # its limits are the setpoint limits (J1: Enactic's window)
 end_effector_frame: "end_link"
@@ -104,7 +105,7 @@ joints:
     vendor: "damiao"
     MIT:
       kp: 2.39
-      kd: 4.78
+      kd: 0.1
 
 gravity_compensation:
   # the arm node's gravity feedforward scale per joint (nodes/arm/config.py Profile.tau_scale): 1.0, UNCALIBRATED (the
