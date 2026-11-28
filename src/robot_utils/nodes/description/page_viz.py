@@ -91,7 +91,7 @@ function buildScene(){
     const Tarm = (DESC.frames_in_base || {})[arm.frame], A = ARMS[arm.name];
     if (!Tarm) continue;
     const live = A && performance.now() - A.at < 1500;
-    for (const [a, b] of RU.viz.armSegments(Tarm, live ? A.frames : null, live ? A.gap : 0, arm.mirror, (A && A.boxes) || null)) L(a, b, live ? fg : muted, 1.25);
+    for (const [a, b] of RU.viz.armSegments(Tarm, live ? A.frames : null, live ? A.gap : 0, arm.mirror, (A && A.boxes) || arm.boxes || null)) L(a, b, live ? fg : muted, 1.25);
     fitR(tf(Tarm, [0, 0, 0])); axes(Tarm, 0.08, 2, null); lab(tf(Tarm, [0.12, 0, 0.02]), arm.name, fg); }
   for (const m of rb.modules){ box(rpyT([m.x, m.y, 0.0381], [0, 0, 0]), [0, 0, 0], [0.0762, 0.03, 0.0762], fg, 1); lab([m.x, m.y, 0.09], m.name); }
   L([h, 0, fz1], [h + 0.06, 0, fz1], AX[0], 2);             // front marker
