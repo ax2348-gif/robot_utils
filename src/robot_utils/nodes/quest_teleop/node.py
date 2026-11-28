@@ -34,8 +34,10 @@ from .episodes import RESET_TIMEOUT, Episodes
 from .haptics import Haptics, NodeSources
 from .sim_aids import AidsConfig, SimAids
 from .eventlog import CAP_BYTES, TeleopEventLog
+from . import operators as OP
 from .oplog import OpLog
 from .recording import RecordConfig, SimRecorder
+from .wrist_calib import Calibration
 
 log = logging.getLogger("quest_teleop")
 
@@ -240,10 +242,13 @@ class QuestTeleopNode:
                  log_cap_bytes: int = CAP_BYTES, sim: Optional[str] = None, reset_timeout: float = RESET_TIMEOUT,
                  aids: Optional[AidsConfig] = None, autostart: bool = False, estimator: Optional[str] = "estimator",
                  record: Optional[RecordConfig] = None,
-                 recorder_factory: Callable = SimRecorder, resume: Optional[ResumeConfig] = None):
+                 recorder_factory: Callable = SimRecorder, resume: Optional[ResumeConfig] = None,
+                 operator: str = "default", operators_file=None):
         """``data_dir``: the event log's directory (``__main__``: ``~/.local/share/robot_utils/quest_teleop``; None
         keeps it in memory only); ``sim``: the sim node (instance or URL) when the stack is a sim: A resets it;
-        ``record``: with ``sim``, record every teleop run (recording.py; None: off)."""
+        ``record``: with ``sim``, record every teleop run (recording.py; None: off); ``operator``: the operator
+        profile whose wrist offsets each Start applies (operators.py; ``operators_file``: its admin file, default
+        ``operators.path()``)."""
         self.name = name
         self.wbc_target = wbc
         # the e-stop goes to these directly too (``arm``: one arm node, or several, comma-separated / a list)
@@ -258,6 +263,11 @@ class QuestTeleopNode:
         # the configured hand mapping: each start fits it to the WBC's active EEs (teleop.fit_hands), each stop restores
         self._hands_cfg = (self.cfg.hand, self.cfg.ee, dict(self.cfg.hands) if self.cfg.hands else None,
                            self.cfg.mirror)
+        # the operator profile (operators.py): selected here, applied at each Start (``operator_active``)
+        self.operator = operator
+        self.operators_file = operators_file
+        self.operator_active: Optional[dict] = None
+        self.calib = Calibration(clock, operators_file)      # the live wrist calibration (wrist_calib.py)
         # the tiered recovery (arming.py): shared with each client, so a change applies at once
         self.resume = resume if resume is not None else ResumeConfig()
         self.stale_s = stale_s
@@ -398,6 +408,7 @@ class QuestTeleopNode:
     def _on_headset_frame(self, t_rx: float, frame: dict) -> None:
         self.oplog.headset(t_rx, frame)
         self.haptics.on_frame(t_rx, frame)
+        self.calib.on_frame(t_rx, frame)
 
     # -- the client's observers (the loop's thread) ----------------------------------------------------------
 
@@ -504,6 +515,16 @@ class QuestTeleopNode:
                 raise RequestError(409, f"teleop is {self.phase}")
             self.phase, self.error, self.stop_reason = "starting", None, None
         self.hub.state_changed()
+        try:                               # the selected operator's wrist offsets, fixed for this run
+            prof = OP.get(self.operator, self.operators_file)
+        except KeyError as e:
+            msg = f"operator profile: {e.args[0] if e.args else e}"
+            with self.lock:
+                self.phase, self.error = "stopped", f"start refused: {msg}"
+            self.events.add(f"start refused: {msg}", "warn")
+            raise RequestError(409, msg) from None
+        self.cfg.wrist = OP.offsets_of(prof)
+        self.operator_active = OP.summary(prof)
         if self.sim:                       # the sim: every run starts from the start scene's state (and is recorded so)
             try:
                 from .episodes import reset_world
@@ -544,12 +565,14 @@ class QuestTeleopNode:
         if self.recorder is not None:      # the sim records every run: from the events after this seq on
             self.recorder.start(self.eventlog.seq, self.episodes.task)
         self.emit("teleop_start", {"session": info.get("session"), "transport": getattr(wbc, "transport", None),
-                                   "active_ees": None if self.cfg.active is None else list(self.cfg.active)})
+                                   "active_ees": None if self.cfg.active is None else list(self.cfg.active),
+                                   "operator": self.operator_active})
         if info.get("hands_note"):
             self.events.add(info["hands_note"], "warn")
         self.set_enabled(True, "teleop start")
         self.events.add(f"teleop started: WBC session {info['session']} over {wbc.transport}; nothing moves until "
-                        f"Y (left) arms, X disables; " + self.hands_text())
+                        f"Y (left) arms, X disables; " + self.hands_text()
+                        + f"; operator {self.operator_active['name']!r} (wrist offsets)")
         return self.teleop_info()
 
     def _restore_hands(self) -> None:
@@ -570,6 +593,41 @@ class QuestTeleopNode:
             return ", ".join(f"the {h} grip clutches {e}{idle(e)}" for h, e in hands.items())
         return (f"the {self.cfg.hand} grip clutches the arm" + (f" ({self.cfg.ee})" if self.cfg.ee != "arm" else "")
                 + idle(self.cfg.ee))
+
+    # -- operator profiles (operators.py) and the wrist calibration (wrist_calib.py) --------------------------
+
+    def operators_info(self) -> dict:
+        """The profiles (built in and the admin file's), the file's errors, the selected one and the one in force
+        (the running teleop's; None when stopped). The file is read here: an edit shows at once."""
+        profiles, errors = OP.load(self.operators_file)
+        active = self.operator_active if self.phase == "running" else None
+        return {"selected": self.operator, "active": active,
+                "pending": bool(active is not None and active["name"] != self.operator),
+                "profiles": {k: OP.summary({"name": k, **v}) for k, v in profiles.items()},
+                "errors": errors, "file": str(self.operators_file or OP.path())}
+
+    def set_operator(self, name: str) -> dict:
+        """Select the operator profile; it applies at the next teleop Start (never to a running teleop: an
+        engaged arm keeps its offsets). KeyError when unknown or invalid."""
+        OP.get(name, self.operators_file)
+        old, self.operator = self.operator, name
+        if name != old:
+            self.events.add(f"operator {name!r} selected" + (" (applies at the next Start)" if self.phase == "running"
+                                                              else ""))
+        self.hub.state_changed()
+        return self.operators_info()
+
+    def calibrate(self, method: str, hand: str = "both", seconds: float = 10.0) -> dict:
+        out = self.calib.start(method, hand, seconds)
+        self.events.add(f"wrist calibration ({method}, {hand}): collecting {seconds:g} s")
+        self.hub.state_changed()
+        return out
+
+    def calibrate_save(self, name: str) -> dict:
+        prof = self.calib.save(name)
+        self.events.add(f"operator profile {name!r} saved: left {prof['left']}, right {prof['right']} m")
+        self.hub.state_changed()
+        return {"saved": OP.summary(prof), "operators": self.operators_info()}
 
     def set_mode(self, mode: str) -> dict:
         """Third or first person: where the sticks enter the frame chain (tools/quest_teleop/README.md). Read at
@@ -1089,6 +1147,7 @@ class QuestTeleopNode:
                          "switches": core.status.hint_switches if core else 0},
                 "tether": core.status.tether if core else None,
                 "swivel": self.swivel_info(),
+                "operator": self.operator_active if c is not None else None,
                 "sent": dict(w.sent) if w else None, "renew_errors": w.renew_errors if w else None,
                 "transport": w.transport if w else None, "session": w.session if w else None,
                 "wbc_caps": dict(w.caps) if w else None,
@@ -1123,11 +1182,13 @@ class QuestTeleopNode:
                        "active_ees": None if cfg.active is None else list(cfg.active),
                        "head_walk": cfg.head_walk, "mode": cfg.mode, "hint_source": cfg.hint_source, "headless": cfg.headless,
                        "mirror": cfg.mirror, "elbow_hint": cfg.elbow_hint, "tether": cfg.tether,
+                       "operator": self.operator,
                        "max_speed": cfg.stick_max_speed, "max_omega": cfg.stick_max_omega, "gripper": cfg.gripper, "stale_ms": round(self.stale_s * 1e3, 1),
                        "ctl_timeout": self.ctl_timeout, "data_dir": self.data_dir, "sim": self.sim,
                        "reset_timeout": self.episodes.reset_timeout, "resume": self.resume.info()},
             "latest": self.latest,
             "sim_aids": None if self.aids is None else self.aids.info(),
+            "calibration": self.calib.info(),
             "haptics": self.haptics.info(now),
             "recording": {"enabled": False} if self.recorder is None else self.recorder.info(),
             "episode": self.episodes.open_episode(),

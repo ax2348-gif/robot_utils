@@ -95,6 +95,19 @@ canvas.ru-plot{width:100%;height:70px}
       <div class="ru-muted" id="reason"></div>
       <div class="ru-muted" style="font-size:13px">Start takes the WBC lease and enables it (arm + base); nothing moves until <b>Y</b> (left controller) arms it. <b>X</b> disarms and disables (the arm floats, the base coasts); Y re-enables. Armed, the grip clutches the arm after a release. A brief dropout <b>holds</b>: release and re-grip to resume (no Y); a long or serious one disarms (Y).</div>
     </div>
+    <div class="ru-card" data-panel="operator" data-role="control"><b>Operator</b> <span class="ru-muted">wrist offsets: where each controller is read</span>
+      <div class="ctl" title="Each controller is read at the operator's wrist (a fixed offset in the grip frame), so turning the wrist turns the robot's hand about its wrist. The selection applies at the next Start.">profile <select id="op"></select>
+        <span class="ru-muted" id="opnote"></span></div>
+      <div class="ru-muted" id="opoff" style="font-size:13px"></div>
+      <div class="ctl" title="Pivot: rest the elbow, keep the forearm still and turn the wrist up and down, side to side and roll it, for the whole window. Body tracking: the body tracker's wrist joint (needs --body; with controllers in hand it is often not tracked). Release the grip first.">calibrate
+        <select id="cmethod"><option value="pivot">Pivot</option><option value="body">Body tracking</option></select>
+        <select id="chand"><option value="both">Both hands</option><option value="left">Left</option><option value="right">Right</option></select>
+        <input type="number" id="csec" value="10" min="2" max="60" step="1" style="width:52px"> s
+        <button class="ru" id="cstart">Calibrate</button><button class="ru" id="ccancel" hidden>Cancel</button></div>
+      <div class="ru-muted" id="cstate" style="font-size:13px"></div>
+      <div class="ctl" id="csaverow" hidden>save as <input id="cname" maxlength="40" style="width:120px" placeholder="name">
+        <button class="ru" id="csave">Save</button></div>
+    </div>
     <div class="ru-card" data-panel="episode" data-role="telemetry"><b>Episode</b> <span class="ru-muted">A starts, a B tap stops (right controller)</span>
       <div class="lim" id="epline"></div>
       <div class="kv" id="episode"></div>
@@ -162,6 +175,41 @@ $("#rsset").onclick = () => RU.api("resume", {method: "POST", body: {grace_s: +$
 $("#rsclasses").onclick = ev => { const b = ev.target.closest("[data-rsclass]"); if (!b) return;
   RU.api("resume", {method: "POST", body: {classes: {[b.dataset.rsclass]: !b.classList.contains("live")}}}).catch(e => err(e.message)); };
 let rsGraceShown = null;
+// operator profiles (GET operators: read on load and after a change; /state carries the selected and active names)
+let opInfo = null;
+const mm = v => "(" + v.map(x => (x * 1000).toFixed(0)).join(", ") + ")";
+async function loadOps() {
+  try { opInfo = await RU.api("operators"); } catch(e) { err("operators: " + e.message); return; }
+  $("#op").innerHTML = Object.keys(opInfo.profiles).map(k => `<option value="${esc(k)}">${esc(k)}</option>`).join("");
+  showOps();
+}
+function showOps(st) {
+  if (!opInfo) return;
+  const sel = st ? st.config.operator : opInfo.selected, act = st ? st.teleop.operator : opInfo.active;
+  if (document.activeElement !== $("#op")) $("#op").value = sel;
+  const P = opInfo.profiles[sel];
+  $("#opoff").textContent = P ? `left ${mm(P.left)} mm · right ${mm(P.right)} mm (grip frame: x right, y up, z back) · ${P.source || ""}${P.date ? " · " + P.date : ""}` : "";
+  $("#opnote").textContent = (act ? (act.name === sel ? "in force" : `in force: ${act.name} · ${sel} at the next Start`) : "applies at Start")
+    + (opInfo.errors.length ? ` · ${opInfo.errors.length} invalid in ${opInfo.file}: ${opInfo.errors.join("; ")}` : "");
+}
+$("#op").onchange = async () => { try { err(""); opInfo = await RU.api("operator/" + encodeURIComponent($("#op").value), {method: "POST"}); showOps(); } catch(e){ err(e.message); } };
+$("#cstart").onclick = () => RU.api("calibrate", {method: "POST", body: {method: $("#cmethod").value, hand: $("#chand").value, seconds: +$("#csec").value}}).catch(e => err(e.message));
+$("#ccancel").onclick = () => call("calibrate/cancel");
+$("#csave").onclick = async () => {
+  try { err(""); await RU.api("calibrate/save", {method: "POST", body: {name: $("#cname").value.trim()}});
+        await loadOps(); } catch(e){ err(e.message); }
+};
+function showCalib(K) {
+  if (!K) return;
+  const busy = K.state === "collecting";
+  $("#cstart").disabled = busy; $("#ccancel").hidden = !busy;
+  $("#cstate").innerHTML = busy ? `collecting (${esc(K.method)}): ${f(K.t_left, 0)} s left · ${K.frames} frames · `
+      + Object.entries(K.samples || {}).map(([h, n]) => `${h} ${n}`).join(", ")
+    : K.state === "done" ? K.lines.map(l => `<div>${esc(l)}</div>`).join("") + (K.saved ? `<div>saved as ${esc(K.saved)}</div>` : "")
+    : "";
+  $("#csaverow").hidden = !(K.state === "done" && K.saveable && !K.saved);
+}
+loadOps();
 let hapOn = true, cuesBuilt = false;
 const hapCfg = body => RU.api("haptics/config", {method: "POST", body}).catch(e => err(e.message));
 $("#hapon").onclick = () => hapCfg({enabled: !hapOn});
@@ -210,8 +258,8 @@ RU.sse("events", s => {
   tetherOn = s.config.tether !== false;
   $("#tether").textContent = "Stick tether: " + (tetherOn ? "on" : "off");
   $("#tether").classList.toggle("live", tetherOn);
-  const TT = T.tether;
-  $("#tethernote").textContent = TT ? "xy " + TT.xy + " · yaw " + TT.yaw + " · lead " + (TT.lead_m * 100).toFixed(1) + " cm, " + TT.lead_rad.toFixed(2) + " rad" : "";
+  const TE = T.tether;
+  $("#tethernote").textContent = TE ? "xy " + TE.xy + " · yaw " + TE.yaw + " · lead " + (TE.lead_m * 100).toFixed(1) + " cm, " + TE.lead_rad.toFixed(2) + " rad" : "";
   const A = s.sim_aids;
   $("#simaids").hidden = !A;
   simNode = s.config.sim && !s.config.sim.includes("/") ? s.config.sim : null;
@@ -248,6 +296,8 @@ RU.sse("events", s => {
       + (v.robot_swivel === null || v.robot_swivel === undefined ? "" : ` · robot ψ ${deg(v.robot_swivel)}`)
       + (v.robot_swivel_w === null || v.robot_swivel_w === undefined ? "" : ` · hint in force ${f(v.robot_swivel_w, 2)}`)
       + "</div>").join(""); }
+  showOps(s); showCalib(s.calibration);
+  if (opInfo && s.config.operator && !(s.config.operator in opInfo.profiles)) loadOps();
   $("#mode3").classList.toggle("live", s.config.mode === "third"); $("#mode1").classList.toggle("live", s.config.mode === "first");
   $("#sending").textContent = running ? (T.sending ? `sending · ${T.sent ? T.sent.target : 0} targets` : "silent (holding)") : (T.stop_reason ? "stopped: " + T.stop_reason : "");
   $("#steps").innerHTML = STEPS.map(([k, label, tone]) => `<span class="${s.state === k ? "on " + tone : ""}">${label}</span>`).join("");

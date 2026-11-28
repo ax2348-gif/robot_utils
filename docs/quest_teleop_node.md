@@ -21,7 +21,8 @@ up / down, default 240 s), `--wait` (quest up waits this long for the stream, de
 `~/.local/share/robot_utils/quest_teleop/`), `--log-cap-mb` (its size cap, 200), `--sim` (the sim node, instance or
 URL, when the stack is a sim: A resets it; default `none`), `--reset-timeout` (5 s), `--max-speed` /
 `--max-omega` (the top speed, below; 0.8 m/s, 0.9 rad/s), `--resume-grace` (2 s), `--resume-hold-max` (60 s),
-`--resume-off CLASS,...`, `--no-resume` (the tiered recovery, below), `--name`, `--port` (debug).
+`--resume-off CLASS,...`, `--no-resume` (the tiered recovery, below), `--operator` (the wrist offsets, below),
+`--name`, `--port` (debug).
 
 **Tiered recovery** (tools/quest_teleop/README.md, "Hold and re-grip"). A transient dropout (stale, late or slow
 input, a gap, an unfocused frame, the left controller briefly off, the WBC rows stale, the WBC's own short dropout:
@@ -98,6 +99,8 @@ this node's page). Starting the node moves nothing.
   outcome (kept / aborted: reason), kept / aborted counts, the last event (seq, kind, episode, button or reason), the
   event log (on disk or memory only, seq, lost lines and write errors if any) and why the last A was refused.
 - **Hands:** per hand, the clutch (ring outline; thick when engaged) and the trigger (gripper) position.
+- **Operator:** the profile (applies at Start; in force / pending), its offsets and source; Calibrate (method,
+  hand, seconds), the result per hand, save as a name. Below: "Operator profiles".
 - **WBC:** limited or not and by what (reach, manipulability, joint limit, ...), state, base mode, lease holder,
   stream age, dropped datagrams.
 - **Top-down** (world frame, x up, centred on the base): the base footprint and heading, the base hint (dashed:
@@ -194,6 +197,45 @@ the node shutting down) ends it: every teleop run becomes a session under `--rec
 with the sim's rigid scene; `--no-record` turns it off. Details, the design and the files: docs/collect.md, "Sim
 teleop records itself". `/state` `recording`: `enabled`, `active`, `dir`, `pid`, `exit_code`, `error`, the
 streams (connected, rate, records, gaps), episodes and scenes saved; the page's Episode card shows it.
+
+## Operator profiles: the wrist point (`--operator NAME`)
+
+The teleop reads each controller at the operator's **wrist**, not at the OpenXR grip origin (inside the fist):
+`p = p_grip + R_grip r`, a fixed offset `r` per physical hand in the grip frame (x right, y up, z back), so turning
+the wrist turns the robot's hand about its TCP (the wrist centre) without translating it. Fixed for a whole run
+(chosen at Start) and per engagement; mirror pairing keeps each hand's own offset; engaging never moves the robot.
+tools/quest_teleop/wrist.py, body_frozen.py "The wrist point".
+
+- **Profiles.** `default` (built in, for every robot: left (−43, 44, 21) mm, right (43, 44, 21) mm, the mean of two
+  sim sessions' body-tracking wrist in the grip frame, mirrored in x; wrist.py has the derivation), `none` (built in:
+  r = 0, the mapping before 2026-11-28, for comparison), and named ones in the admin file
+  `~/.config/robot_utils/quest_operators.yaml` (`$XDG_CONFIG_HOME`):
+  `operators: {alice: {left: [x, y, z], right: [x, y, z], source: ..., date: ...}}`. Validated at each read (name
+  `[A-Za-z0-9_.-]`, 1-40; 3 finite numbers, |r| ≤ 0.15 m): an invalid entry is listed in `errors`, never applied.
+  Read when listed and at each Start; written only by a calibration's save.
+- **Selection.** `--operator NAME` (default `default`), the page's Operator card, `POST /operator/{name}` (404
+  unknown). It applies at the **next teleop Start**, never to a running teleop (`pending` until then). A selected
+  profile made invalid in the file refuses the Start with the reason.
+- **Recorded.** `/state` `config.operator` (selected), `teleop.operator` (in force: name, left, right, source,
+  date); the `teleop_start` event's `operator` (in the event log, the operator stream and so every recording), so
+  a recording can be re-derived with other offsets from its raw controller poses.
+- **Calibration** (wrist.py has the math and the thresholds), saved as a profile; a hand not calibrated keeps the
+  profile's offset, else the default's (its `source` says which):
+  - **pivot**: rest the elbow, keep the forearm still, turn the wrist (pitch, yaw, roll) for ~10 s. The point fixed
+    in the grip frame and in the room, least squares. Refused under 100 frames, a second rotation spread under 11°
+    (turned about one axis only), a residual over 15 mm RMS (the forearm moved), or |r| > 0.15 m.
+  - **body**: the median of the body tracker's wrist joint in the grip frame over frames where it and the
+    controller are tracked (needs `--body`). Refused under 30 such frames (with controllers in hand the runtime
+    usually infers the wrist: 12 of 14 recorded sessions never had it tracked) or a spread over 10 mm.
+  - **Live**: the Operator card's Calibrate (method, hand, seconds), `POST /calibrate {"method", "hand",
+    "seconds"}` collects the next N s of headset frames (teleop running or not; release the grip first), then
+    solves; `GET /calibrate` (also `/state` `calibration`): state, countdown, per hand the offset with its metrics
+    or why it was refused; `POST /calibrate/save {"name"}`; `POST /calibrate/cancel`.
+  - **Offline** from a recorded session:
+    `python -m robot_utils.nodes.quest_teleop.wrist_calib SESSION [--t0 S --t1 S] --method body|pivot
+    --hand left|right|both [--save NAME]` (seconds from the operator stream's first record).
+- **CLI client.** `tools/quest_teleop/teleop.py --operator NAME` (the same profiles; built-ins only without
+  robot_utils).
 
 ## Two hands, two arms (`--robot`, `--hands`)
 
@@ -422,6 +464,8 @@ per cue (plays it even when off; a level cue as a 1 s pulse). `POST /haptics/con
 | `POST /hint_source/{head\|chest\|hips}` | the base hint's source, from the next grip |
 | `POST /elbow_hint/{on\|off}` | the elbow-swivel hint: on from each hand's next grip, off at once |
 | `POST /tether/{on\|off}` | the stick tether, from the next grip |
+| `GET /operators`, `POST /operator/{name}` | the operator profiles (`profiles`, `errors`, `file`, `selected`, `active`, `pending`); select one for the next Start (404 unknown) |
+| `GET /calibrate`, `POST /calibrate {"method", "hand", "seconds"}`, `POST /calibrate/save {"name"}`, `POST /calibrate/cancel` | the live wrist calibration (above) |
 | `POST /task {"text"}` | the task of the next episodes (in `/state.task` and each `episode_start`) |
 | `GET /oplog/stream` | the operator stream (above) |
 | `GET /eventlog?since_seq=N&limit=M` | JSON lines (`application/x-ndjson`) after N from the log files, at most M (default 1000): repeat from the last seq until fewer come back |
@@ -475,7 +519,12 @@ the node, armed / latency / battery in `/state` and the stream. `tests/test_ques
 over the fake headset's scripted elbow (sign and magnitude, straight and mirrored, the vertical arm, a new seq per
 engagement, omitted without a valid body, held while straight, toggle off = the old datagrams, the node's toggle
 and state, end to end). `tests/test_quest_resume.py`: the tiered recovery (latch level on the fake rig, plus the
-node's `held` / `resumed` / `escalated` events, `/state` `teleop.tier`, `set_resume`). The page is in
+node's `held` / `resumed` / `escalated` events, `/state` `teleop.tier`, `set_resume`). `tests/test_quest_wrist.py`: the wrist point
+(a turn about it gives no translation, translation one to one, clutch invariance, zero = the grip-origin targets
+exactly, a mid-engagement config change moves nothing, the physical hand's offset straight and mirrored), the
+default's derivation, the profiles (validation, the admin file, save), both solvers on synthetic data with every
+refusal, the live calibration and its save, the offline CLI on a written session, the node's API and page, and over
+the fake WBC the selection applied at Start only (`teleop_start`'s `operator`, a refused Start). The page is in
 `tests/test_pages_contract.py` and the layout contract of `tests/test_visual_safety.py`.
 
 ## Code
@@ -484,5 +533,6 @@ node's `held` / `resumed` / `escalated` events, `/state` `teleop.tier`, `set_res
 `quest_teleop`) and sends to the unix socket (and reports each datagram to the operator stream). The client core
 gained observer hooks for the node (`TeleopClient.on_frame` / `on_step` / `on_event`), the latch an `inhibit` (no Y
 press arms while set: the sim reset) and `episodes.py` (the A / B press rules, pure). In the node: `eventlog.py`
-(the event log), `oplog.py` (the operator stream), `episodes.py` (the episode states and the sim reset). Moving the client core into the package is planned once the velocity
+(the event log), `oplog.py` (the operator stream), `episodes.py` (the episode states and the sim reset),
+`operators.py` (the operator profiles), `wrist_calib.py` (the live and offline wrist calibration). Moving the client core into the package is planned once the velocity
 feedforward work on `body_frozen.py` / `wbc_client.py` has landed.
