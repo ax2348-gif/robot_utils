@@ -330,10 +330,12 @@ or is empty. Default: every slot filled per the profile (the WBC as before). For
   enable takes the new set's leases and joint channels. An arm node whose joint count differs from the slot's arm
   (its welcome's `lo`) refuses the enable (409).
 - `GET /slots`: per slot the node in force (`node`, or `swerve` / `estimator`; null when empty), `empty`, the
-  profile's `default`, `dof`, `arm_type` and the `candidates` (the default, the current one and other arm node
+  profile's `default`, `dof`, `arm_type`, `side` (the profile's `left` / `right`; null for a lone arm without one) and
+  the `candidates` (the default, the current one and other arm node
   instances found here by their `<instance>.joint.sock`; each with `present`: its socket exists on this machine);
-  `active` (the EEs in the model), `base`, `changeable`. `/state` carries the same as `slots` and `ees` (= `active`):
-  clients map to these (the Quest teleop does, docs/quest_teleop_node.md). The page has a selector per slot.
+  `active` (the EEs in the model), `base`, `changeable`, `robot` (the profile's name). `/state` carries the same as
+  `slots`, `ees` (= `active`) and `robot`: clients map to these (the Quest teleop maps its hands by the arms' sides
+  and takes its e-stop targets from them, docs/quest_teleop_node.md "Hands and arms"). The page has a selector per slot.
 - **Datagrams** naming an empty slot's EE: that EE is ignored (counted `latch.empty_slot_ees`), the rest applies; an
   unknown EE is still `invalid`. `POST /hints` refuses an empty slot's EE (422).
 - **Stream schema: fixed per profile.** Every slot's `<ee>_*` columns stay, whatever is empty: an empty slot's are NaN

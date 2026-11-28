@@ -1,6 +1,6 @@
 # The OpenArm bench node registry (feat/openarm-hw; until the OpenArm merges into the robot's one checkout):
-# the packaged frontend/nodes.yaml with the OpenArm's left arm node (arm_left) added and the description, the WBC and
-# quest_teleop on the OpenArm profile (the WBC with the right arm and the base slots empty: the left arm alone, on the bench).
+# the packaged frontend/nodes.yaml with the OpenArm's left arm node (arm_left) added and the description and the WBC on
+# the OpenArm profile (the WBC with the right arm and the base slots empty: the left arm alone, on the bench).
 # The reBot's own entries stay (arm, swerve, ...: both arms can coexist). Used by the landing page run from this
 # checkout (deploy/openarm_bench/README.md).
 #
@@ -58,9 +58,9 @@ nodes:
   # quest_teleop: whole-body teleop from the Quest headset through the wbc above (docs/quest_teleop_node.md): its
   # datagrams go to wbc.target.sock. The headset by `ssh quest` (this machine's ~/.ssh/config); --ar :80 = the robot
   # AR view at this frontend, at the robot's address toward the headset. Starting it moves nothing (Start on its page).
-  # bench: the OpenArm profile (two hands, left -> arm_left, right -> arm_right; fitted at Start to the WBC's active
-  # slots: with only arm_left, the left hand drives it)
-  - {name: quest_teleop, kind: quest_teleop, start: {module: robot_utils.nodes.quest_teleop, args: [--ar, ":80", --robot, openarm_bimanual]}}
+  # The hand mapping comes from the WBC at each Start (its active arm slots and their sides: with only arm_left, the
+  # left hand drives it; both arms: both hands), as do the e-stop's direct targets (docs/quest_teleop_node.md).
+  - {name: quest_teleop, kind: quest_teleop, start: {module: robot_utils.nodes.quest_teleop, args: [--ar, ":80"]}}
   - {name: 3d_perception, kind: 3d_perception, start: {module: robot_utils.nodes.perception3d}}
   # agent_interface: Agent MoMa, the node agents use for mobile manipulation (docs/agent_interface.md).
   # Its predecessor agent_nav was retired on 2026-11-21 (code at the git tag agent-nav-final; docs/agent_nav.md).

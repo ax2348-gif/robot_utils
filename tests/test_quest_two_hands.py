@@ -50,23 +50,6 @@ def test_make_core_and_hints():
     assert set(default_hints(cfg)["ees"]) == {"arm_left", "arm_right"}
 
 
-def test_hand_mapping_from_the_robot():
-    from robot_utils.nodes.quest_teleop.__main__ import hand_mapping
-    assert hand_mapping(["arm"]) == ("right", "arm", None)                      # the single-arm robot as before
-    assert hand_mapping(["arm"], "left") == ("left", "arm", None)
-    assert hand_mapping(["arm_left", "arm_right"]) == ("right", "arm_right", HANDS)   # two hands by default
-    assert hand_mapping(["arm_left", "arm_right"], "right") == ("right", "arm_right", None)   # one hand: arm_right
-    assert hand_mapping(["arm_left", "arm_right"], None, "arm_left") == ("right", "arm_left", None)
-    from robot_utils import robots
-    arms = robots.load("rebot_bimanual").arms
-    assert hand_mapping(arms) == ("right", "arm_right", HANDS)               # by the profile's side
-    assert [a.side for a in arms] == ["left", "right"] and robots.load("rebot").arms[0].side is None
-    swapped = [type(a)(**{**a.__dict__, "side": {"left": "right", "right": "left"}[a.side]}) for a in arms]
-    assert hand_mapping(swapped)[2] == {"left": "arm_right", "right": "arm_left"}   # side, not the name
-    assert hand_mapping(["arm_left", "arm_right"], None, None, "left=arm_right,right=arm_left") == \
-        ("right", "arm_left", {"left": "arm_right", "right": "arm_left"})
-
-
 @pytest.fixture
 def wbc_peer():
     fake = FakeWbc(ees=("arm_left", "arm_right"))

@@ -16,13 +16,14 @@ from ..common.serve import add_serve_args, serve
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--wbc", default="wbc", help="WBC node: instance name (its unix sockets) or URL")
-    p.add_argument("--robot", default=None,
-                   help="robot profile (robots/; default $ROBOT_UTILS_ROBOT, else rebot): its arms are the e-stop's "
-                        "arm targets and, with two, each hand drives one (left -> the left arm, right -> the right)")
+    # deprecated, ignored: the robot is the WBC's (its slots map the hands, name the e-stop's targets and the recording's
+    # robot); accepted so older registries still start the node
+    p.add_argument("--robot", default=None, help=argparse.SUPPRESS)
     p.add_argument("--arm", default=None, help="arm node(s) (instance or URL, comma-separated): the e-stop goes to them "
-                                               "directly too (default: the robot's arms); 'none' = off")
-    p.add_argument("--swerve", default="swerve", help="swerve node (instance or URL): the e-stop goes to it directly "
-                                                      "too; 'none' = off")
+                                               "directly too (default: the WBC's active arm nodes, from its slots); "
+                                               "'none' = off")
+    p.add_argument("--swerve", default=None, help="swerve node (instance or URL): the e-stop goes to it directly too "
+                                                  "(default: the WBC's base slot, none when empty); 'none' = off")
     p.add_argument("--max-latency-ms", type=float, default=150.0,
                    help="headset frames later than this over the session's best count as stale (disarm)")
     p.add_argument("--min-rate", type=float, default=30.0, help="headset rate (over 0.5 s) below this = stale")
@@ -41,17 +42,18 @@ def main() -> None:
                         "1.7.0); recorded and shown on /state; the chest / hips hint sources and --elbow-hint use it "
                         "(default %(default)s)")
     p.add_argument("--hand", choices=("left", "right"), default=None,
-                   help="one hand drives one arm (default right; with a two-arm robot this selects one-hand teleop)")
-    p.add_argument("--ee", default=None, help="end-effector name in the WBC for one hand (default: the robot's one arm; "
-                                              "on a two-arm robot its right arm)")
+                   help="override: one hand drives one arm (default: the mapping from the WBC at each Start, each "
+                        "active arm driven by the hand on its side; with two active arms this selects one-hand teleop "
+                        "on that hand's side)")
+    p.add_argument("--ee", default=None, help="override: the WBC end effector the one hand drives (refused at Start "
+                                              "unless active)")
     p.add_argument("--hands", default=None, metavar="left=EE,right=EE",
-                   help="two hands, two arms: each hand's grip clutches its EE (default on a two-arm robot: left -> "
-                        "its left arm, right -> its right arm)")
+                   help="override: each hand's grip clutches its EE (refused at Start unless each is active)")
     p.add_argument("--mirror", choices=("off", "auto", "straight", "mirror"), default="auto",
                    help="two hands: which arm each hand drives, decided when the first hand engages from all released "
                         "and locked until both release: off / straight = left hand -> left arm; mirror = "
                         "swapped; auto (default) = mirrored when the robot faces the operator (headings > 90 deg apart); "
-                        "switchable on the page while no hand is engaged")
+                        "switchable on the page while no hand is engaged; forced off while one arm is active")
     p.add_argument("--no-head-walk", action="store_true",
                    help="engaged: the base hint follows only the stick offset, not the head's travel and yaw")
     p.add_argument("--mode", choices=("third", "first"), default="third",
@@ -145,19 +147,20 @@ def main() -> None:
         operators.get(a.operator)
     except KeyError as e:
         p.error(f"--operator: {e.args[0]}")
-    from ...robots import load as load_robot
-    robot = load_robot(a.robot)
-    arms = [x.name for x in robot.arms]
-    hand, ee, hands = hand_mapping(robot.arms, a.hand, a.ee, a.hands)
-    if a.arm is None:
-        a.arm = ",".join(arms) or "none"
+    if a.robot is not None:
+        logging.warning("--robot %s ignored (deprecated): the hands, the e-stop's targets and the recording's robot "
+                        "come from the WBC", a.robot)
+    from .client import fallback_mapping, parse_override
+    try:
+        override = parse_override(a.hand, a.ee, a.hands)
+    except ValueError as e:
+        p.error(str(e))
+    hand, ee, hands = fallback_mapping(override)
     cfg = Config(hand=hand, ee=ee, hands=hands, head_walk=not a.no_head_walk, mode=a.mode, headless=not a.no_headless,
-                 gripper=not a.no_gripper, mirror=a.mirror if hands else "off",
+                 gripper=not a.no_gripper, mirror=a.mirror,
                  hint_source=a.hint_source, hint_tau=a.hint_tau, hint_deadband_m=a.hint_deadband[0],
                  hint_deadband_rad=a.hint_deadband[1], hint_min_confidence=a.hint_min_confidence,
                  elbow_hint=a.elbow_hint, tether=a.tether)
-    if a.mirror != "off" and not hands:
-        logging.warning("--mirror %s ignored: one-hand teleop", a.mirror)
     if a.elbow_hint and a.body == "off":
         logging.warning("--elbow-hint without --body: no swivel is sent unless the headset already sends body tracking")
     try:
@@ -170,7 +173,9 @@ def main() -> None:
             p.error(f"--resume-off: unknown class {c!r} (known: {', '.join(resume.classes)})")
         resume.classes[c] = False
     off = lambda v: None if v in ("none", "") else v   # noqa: E731
-    node = QuestTeleopNode(a.wbc, arm=off(a.arm), swerve=off(a.swerve), quest_host=a.quest, quest_port=a.quest_port,
+    direct = lambda v: v if v is None else ("" if v in ("none", "") else v)   # noqa: E731 (None: from the WBC)
+    node = QuestTeleopNode(a.wbc, arm=direct(a.arm), swerve=direct(a.swerve), hands_override=override,
+                           estop_scan=True, quest_host=a.quest, quest_port=a.quest_port,
                            ssh_host=a.ssh_host, cfg=cfg, stale_s=a.stale_ms / 1e3, max_latency=a.max_latency_ms / 1e3,
                            min_rate=a.min_rate, ar=a.ar, scheme=a.scheme, body=a.body, ctl_timeout=a.ctl_timeout,
                            wait=a.wait, name=a.name, data_dir=a.data_dir or DATA_DIR,
@@ -179,29 +184,10 @@ def main() -> None:
                            aids=AidsConfig(ghost=not a.no_ghost, auto_pause=a.auto_pause),
                            autostart=a.autostart, estimator=off(a.estimator),
                            record=None if a.no_record else RecordConfig(out=a.record, robot=a.record_robot,
-                                                                        streams=a.record_streams,
-                                                                        robot_profile=robot.name),
+                                                                        streams=a.record_streams),
                            resume=resume, operator=a.operator)
     serve(create_app(node), a, banner=f"quest teleop node {a.name!r} (WBC {a.wbc}, headset {node.quest_host}, "
                                       f"ssh {a.ssh_host}, AR {a.ar})")
-
-
-def hand_mapping(arms: list, hand=None, ee=None, hands_spec=None) -> tuple:
-    """(hand, ee, hands) from the robot's arms (robots.ArmSpec: name and ``side``; or names) and the options. One arm:
-    ``hand`` (right) drives it. Several: two-hand teleop (``hands_spec`` ``left=EE,right=EE``, default each hand drives
-    the arm of its ``side`` in the profile; arms without a side: the first left, the last right) unless ``hand`` or
-    ``ee`` asks for one hand, which then drives ``ee`` (default the right arm)."""
-    sides = {getattr(a, "side", None): getattr(a, "name", a) for a in arms}
-    arms = [getattr(a, "name", a) for a in arms]
-    if hands_spec:
-        hands = dict(kv.split("=", 1) for kv in hands_spec.split(","))
-        h = hand or ("right" if "right" in hands else next(iter(hands)))
-        return h, hands[h], hands
-    if len(arms) <= 1 or hand is not None or ee is not None:
-        right = sides.get("right") or (arms[-1] if arms else "arm")
-        return hand or "right", ee or (arms[0] if len(arms) == 1 else right), None
-    left, right = sides.get("left") or arms[0], sides.get("right") or arms[-1]
-    return "right", right, {"left": left, "right": right}
 
 
 if __name__ == "__main__":

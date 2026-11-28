@@ -489,7 +489,7 @@ python -m robot_utils.nodes.sim.stack --robot rebot_bimanual --port 8095 --runti
 
 `--robot NAME` (robot profiles, `src/robot_utils/robots/`; default `$ROBOT_UTILS_ROBOT`, else `rebot`) runs that
 robot: the stack writes a registry for it (`<runtime dir>/robot/stack_nodes.<robot>.yaml`): the nodes that read the
-profile (description, sim, wbc, quest_teleop, agent_interface) get `--robot`, the `arm` instance becomes one arm node
+profile (description, sim, wbc, agent_interface) get `--robot` (quest_teleop maps its hands from the WBC), the `arm` instance becomes one arm node
 per arm of the robot (`arm_left`, `arm_right`; `arm` in `--nodes` means all of them), and the instances the robot
 cannot run (its profile's `stack.without`; none for the bimanual robot) are left out. `--wbc-udp-port` moves the WBC's
 datagrams off 9410, `--quest` points quest_teleop at another headset stream, and its AR view follows `--port`. The world simulates every arm of the model (the description's `arms`, in

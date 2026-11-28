@@ -27,8 +27,9 @@ from ..common.client import NodeClient
 from ..common.hub import RowHub
 from ..common.lease import RequestError
 from ..common.server import EventLog
-from .client import (DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, Config, EpisodeButtons, LocalWbcClient,
-                     QuestReader, TeleopClient, WbcStream, assert_caps, close_wbc, open_wbc, quest_ctl,
+from .client import (DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, Config, EpisodeButtons, Layout,
+                     LocalWbcClient, MappingError, QuestReader, TeleopClient, WbcStream, assert_caps, close_wbc,
+                     derive, open_wbc, quest_ctl,
                      MIRROR_MODES, TRANSIENT_CLASSES, ResumeConfig, input_class, set_top_speed, top_speed_caps, x_pressed)
 from .episodes import RESET_TIMEOUT, Episodes
 from .haptics import Haptics, NodeSources
@@ -243,26 +244,34 @@ class QuestTeleopNode:
                  aids: Optional[AidsConfig] = None, autostart: bool = False, estimator: Optional[str] = "estimator",
                  record: Optional[RecordConfig] = None,
                  recorder_factory: Callable = SimRecorder, resume: Optional[ResumeConfig] = None,
-                 operator: str = "default", operators_file=None):
+                 operator: str = "default", operators_file=None, hands_override: Optional[dict] = None,
+                 estop_scan: bool = False):
         """``data_dir``: the event log's directory (``__main__``: ``~/.local/share/robot_utils/quest_teleop``; None
         keeps it in memory only); ``sim``: the sim node (instance or URL) when the stack is a sim: A resets it;
         ``record``: with ``sim``, record every teleop run (recording.py; None: off); ``operator``: the operator
         profile whose wrist offsets each Start applies (operators.py; ``operators_file``: its admin file, default
-        ``operators.path()``)."""
+        ``operators.path()``). The hands map to the WBC's active arms at each Start (tools/quest_teleop/hands.py;
+        ``hands_override``: ``hands.parse_override``'s, refused at Start when it names an inactive EE); ``cfg``'s own
+        mapping is for a WBC without slots. ``arm`` / ``swerve``: the e-stop's direct targets (one arm node or
+        several, comma-separated / a list; "" or [] = none); None = the WBC's slots (the last read), and before any
+        read, with ``estop_scan``, the arm nodes and the swerve found on this machine (their sockets)."""
         self.name = name
         self.wbc_target = wbc
-        # the e-stop goes to these directly too (``arm``: one arm node, or several, comma-separated / a list)
-        arms = [a for a in (arm.split(",") if isinstance(arm, str) else (arm or [])) if a]
-        self.arm_targets = arms
-        self.arm_target = ",".join(arms) or None
-        self.swerve_target = swerve
+        self.arm_override = (None if arm is None else
+                             [a for a in (arm.split(",") if isinstance(arm, str) else arm) if a])
+        self.swerve_override = swerve
+        self.estop_scan = estop_scan
+        self.hands_override = hands_override
+        self.layout = None                # the WBC's parts (hands.Layout), the last read: Start and the 1 Hz poll
+        self.mapping: Optional[dict] = None   # the hand mapping in force (teleop.map_hands; None: not running)
         self.ssh_host = ssh_host
         self.quest_host = quest_host or quest_ctl.ssh_hostname(ssh_host)   # `ssh -G`: local, no network
         self.quest_port = quest_port
         self.cfg = cfg or Config()
-        # the configured hand mapping: each start fits it to the WBC's active EEs (teleop.fit_hands), each stop restores
+        # the configured hand mapping (and mirror mode, head walking): each start maps the hands from the WBC
+        # (teleop.map_hands), each stop restores these
         self._hands_cfg = (self.cfg.hand, self.cfg.ee, dict(self.cfg.hands) if self.cfg.hands else None,
-                           self.cfg.mirror)
+                           self.cfg.mirror, self.cfg.head_walk)
         # the operator profile (operators.py): selected here, applied at each Start (``operator_active``)
         self.operator = operator
         self.operators_file = operators_file
@@ -538,18 +547,24 @@ class QuestTeleopNode:
                 self.events.add(f"start refused: sim reset failed: {msg}", "warn")
                 raise RequestError(409, f"the sim reset failed: {msg}") from None
         wbc = self.wbc_client_factory(self.wbc_target, client_name=CLIENT_NAME)
-        self._restore_hands()           # the configured mapping, fitted to the WBC's active EEs by open_wbc
+        self._restore_hands()           # the configured mode; open_wbc maps the hands from the WBC's arm slots
         try:
-            info = open_wbc(wbc, self.cfg)
+            info = open_wbc(wbc, self.cfg, self.hands_override)
         except Exception as e:  # noqa: BLE001 (any refusal: undo and report it)
             close_wbc(wbc, log=lambda s: None)
             wbc.close()
             self._restore_hands()
             msg = getattr(e, "detail", None) or str(e)
+            what = "hand mapping" if isinstance(e, MappingError) else "the WBC refused"
             with self.lock:
-                self.phase, self.error = "stopped", f"start refused: {msg}"
-            self.events.add(f"start refused: {msg}", "warn")
-            raise RequestError(409, f"the WBC refused: {msg}") from None
+                self.phase, self.error = "stopped", f"start refused: {what}: {msg}"
+            self.events.add(f"start refused: {what}: {msg}", "warn")
+            raise RequestError(409, f"{what}: {msg}") from None
+        if info.get("layout") is not None:
+            self.layout = info["layout"]
+        self.mapping = info.get("mapping")
+        if self.recorder is not None and self.layout is not None and self.layout.robot:
+            self.recorder.cfg.robot_profile = self.layout.robot   # the default streams: the WBC robot's arms
         client = TeleopClient(self.cfg, self.monitor, self.stream, wbc, stale_s=self.stale_s, clock=self.clock,
                               max_latency=self.max_latency, min_rate=self.min_rate, resume=self.resume)
         client.session_opened(info)
@@ -566,9 +581,10 @@ class QuestTeleopNode:
             self.recorder.start(self.eventlog.seq, self.episodes.task)
         self.emit("teleop_start", {"session": info.get("session"), "transport": getattr(wbc, "transport", None),
                                    "active_ees": None if self.cfg.active is None else list(self.cfg.active),
-                                   "operator": self.operator_active})
-        if info.get("hands_note"):
-            self.events.add(info["hands_note"], "warn")
+                                   "mapping": self.mapping, "operator": self.operator_active})
+        for note in info.get("hands_notes") or ([info["hands_note"]] if info.get("hands_note") else []):
+            self.events.add(note, "warn")
+            log.info("%s", note)
         self.set_enabled(True, "teleop start")
         self.events.add(f"teleop started: WBC session {info['session']} over {wbc.transport}; nothing moves until "
                         f"Y (left) arms, X disables; " + self.hands_text()
@@ -578,8 +594,9 @@ class QuestTeleopNode:
     def _restore_hands(self) -> None:
         """The configured hand mapping back in ``self.cfg`` (``fit_hands`` narrows it while teleop runs)."""
         c = self.cfg
-        c.hand, c.ee, hands, c.mirror = self._hands_cfg
+        c.hand, c.ee, hands, c.mirror, c.head_walk = self._hands_cfg
         c.hands = dict(hands) if hands else None
+        c.base = True
 
     def active(self, ee: str) -> bool:
         """The EE's WBC slot is filled (unknown: yes)."""
@@ -650,21 +667,24 @@ class QuestTeleopNode:
         with self.step_lock:                      # between the loop's steps: no engagement starts meanwhile
             c = self.client
             core = c.core if c is not None else None
+            forced = c is not None and not self.cfg.hands     # running with one arm: mirror stays off
             if hasattr(core, "set_mirror"):
                 try:
                     core.set_mirror(mode)
                 except ValueError as e:
                     raise RequestError(409, str(e)) from None
-            elif mode != "off" and not self.cfg.hands:
-                raise RequestError(409, "mirror pairing needs two hands (a two-arm robot)")
-            old, self.cfg.mirror = self.cfg.mirror, mode
             h = self._hands_cfg
-            if h[2]:                              # the configured two-hand mapping keeps it for the next start
-                self._hands_cfg = (h[0], h[1], h[2], mode)
+            old = h[3]
+            self._hands_cfg = (h[0], h[1], h[2], mode, h[4])   # the configured mode: every next start
+            if not forced:
+                self.cfg.mirror = mode
         if mode != old:
-            self.events.add(f"mirror pairing: {mode}" + (" (from the next grip)" if mode == "auto" else ""))
+            self.events.add(f"mirror pairing: {mode}" + (" (forced off while one arm is active)" if forced and
+                                                         mode != "off" else
+                                                         " (from the next grip)" if mode == "auto" else ""))
         self.hub.state_changed()
-        return {"mirror": self.cfg.mirror, "pairing": self.pairing_info()}
+        return {"mirror": self.cfg.mirror, "configured": mode,
+                "forced_off": "one arm" if forced and mode != "off" else None, "pairing": self.pairing_info()}
 
     def pairing_info(self) -> Optional[dict]:
         """The hand-to-arm pairing in force (two hands; MultiCore.pairing_info), else None. Not running: the
@@ -793,6 +813,7 @@ class QuestTeleopNode:
         with self.lock:
             self.wbc, self.phase, self.stop_reason = None, "stopped", reason
             self._restore_hands()
+            self.mapping = None
             if problems:
                 self.error = "stop: " + "; ".join(p.strip() for p in problems)
         self.set_enabled(False, "teleop stop")
@@ -807,6 +828,67 @@ class QuestTeleopNode:
         threading.Thread(target=self.stop_teleop, args=(reason,), name="quest-teleop-stop", daemon=True).start()
 
     ESTOP_TIMEOUTS = {"wbc": 2.5, "arm": 1.0, "swerve": 1.0}   # the WBC answers after its own fan-out
+
+    @property
+    def arm_targets(self) -> list:
+        """The e-stop's direct arm targets: ``--arm``'s; else the WBC's active arm nodes (its slots, the last read:
+        Start, the 1 Hz poll); never read yet: with ``estop_scan`` the arm nodes on this machine, else none (the WBC
+        fans out to its own)."""
+        if self.arm_override is not None:
+            return list(self.arm_override)
+        if self.layout is not None:
+            return list(dict.fromkeys(self.layout.ee_nodes.values()))
+        if self.estop_scan:
+            from ..wbc.slots import arm_instances_here
+            return arm_instances_here()
+        return []
+
+    @property
+    def arm_target(self) -> Optional[str]:
+        return ",".join(self.arm_targets) or None
+
+    @property
+    def swerve_target(self) -> Optional[str]:
+        """The e-stop's direct swerve target: ``--swerve``'s ("" none); else the WBC's base slot (none when empty);
+        never read yet: with ``estop_scan`` the swerve on this machine (its socket), else none."""
+        if self.swerve_override is not None:
+            return self.swerve_override or None
+        if self.layout is not None:
+            return self.layout.swerve
+        if self.estop_scan:
+            from ..wbc.slots import socket_present
+            return "swerve" if socket_present("swerve") else None
+        return None
+
+    def estop_source(self) -> str:
+        """Where the e-stop's direct targets come from (for /state)."""
+        if self.arm_override is not None and self.swerve_override is not None:
+            return "options"
+        if self.layout is not None:
+            return "the WBC's slots" + (" (and options)" if self.arm_override is not None
+                                        or self.swerve_override is not None else "")
+        return "this machine's sockets (the WBC's slots not read yet)" if self.estop_scan else \
+            "none yet (the WBC's slots not read; the WBC fans out to its own)"
+
+    def mapping_info(self) -> dict:
+        """The hand mapping: in force (running) or what the next Start would derive from the last read of the WBC
+        (``preview``), with the configured mirror mode and whether one arm forces it off."""
+        conf_mirror = self._hands_cfg[3]
+        if self.mapping is not None:
+            return {**self.mapping, "running": True, "mirror_configured": conf_mirror,
+                    "override": self.hands_override}
+        out = {"running": False, "mirror_configured": conf_mirror, "override": self.hands_override,
+               "robot": None if self.layout is None else self.layout.robot,
+               "base": None if self.layout is None else self.layout.base}
+        if self.layout is None:
+            return {**out, "source": None, "hands": None, "mirror": conf_mirror, "mirror_forced_off": None,
+                    "error": None}
+        try:
+            m = derive(self.layout, self.hands_override, conf_mirror)
+            return {**out, **m.doc(), "error": None}
+        except MappingError as e:
+            return {**out, "source": "override", "hands": None, "mirror": conf_mirror, "mirror_forced_off": None,
+                    "error": str(e)}
 
     def estop(self, reason: str = "", source: str = "") -> dict:
         """E-stop the arm, the swerve and the WBC directly and IN PARALLEL (one thread each: a slow or dead one
@@ -823,7 +905,8 @@ class QuestTeleopNode:
             except Exception as e:  # noqa: BLE001
                 res[name] = {"latched": False, "error": f"{type(e).__name__}: {e}"[:200], "reply": None}
 
-        arms = [("arm" if len(self.arm_targets) == 1 else a, a) for a in self.arm_targets]
+        arms = self.arm_targets
+        arms = [("arm" if len(arms) == 1 else a, a) for a in arms]
         targets = [(n, t) for n, t in (*arms, ("swerve", self.swerve_target), ("wbc", self.wbc_target)) if t]
         threads = [threading.Thread(target=post, args=nt, name=f"quest-estop-{nt[0]}", daemon=True) for nt in targets]
         for t in threads:
@@ -1042,6 +1125,9 @@ class QuestTeleopNode:
                 if c is None:
                     c = NodeClient.for_instance(self.wbc_target, timeout=1.0)
                 s = c.get("/state")
+                lay = Layout.from_state(s)
+                if lay is not None:           # the WBC's parts (the e-stop's direct targets, the mapping preview)
+                    self.layout = lay
                 e = s.get("estop") or {}
                 lease = s.get("lease") or {}
                 self.wbc_estop = e if e.get("latched") else None
@@ -1175,6 +1261,8 @@ class QuestTeleopNode:
             "ctl": self.ctl_info(),
             "battery_pct": self.monitor.battery()["pct"],
             "config": {"wbc": self.wbc_target, "arm": self.arm_target, "swerve": self.swerve_target,
+                       "estop_targets": self.estop_source(), "robot": None if self.layout is None else self.layout.robot,
+                       "mapping": self.mapping_info(), "base": cfg.base,
                        "max_latency_ms": round(self.max_latency * 1e3, 1), "min_rate": self.min_rate,
                        "quest_host": self.quest_host, "quest_port": self.quest_port,
                        "ssh_host": self.ssh_host, "ar": self.ar, "scheme": self.scheme, "body": self.body, "hand": cfg.hand, "ee": cfg.ee,

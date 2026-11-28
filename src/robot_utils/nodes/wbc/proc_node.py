@@ -33,7 +33,7 @@ from ..common.server import EventLog
 from . import ipc
 from .model import WbcModel, ee_specs, fetch_urdf
 from .node import (POSTURES, STRUCTURAL, _Discard, config_doc, estop_fanout, fit_model, forward_estop, hints_doc,
-                   model_doc, open_peers, refuse_while_enabled, release_peers, setup_slots, state_document,
+                   model_doc, open_peers, robot_name, refuse_while_enabled, release_peers, setup_slots, state_document,
                    stream_fields, validate_config)
 from .slots import BASE, Slots, arm_instances_here
 from .spec import check_lead_torque, default_arm_gains, make_config, parse_hints
@@ -240,6 +240,7 @@ class ProcNode:
         if self.slots is None:
             raise RequestError(503, f"no model ({self.model_error or 'not loaded'})")
         d = self.slots.doc(extra_arms=arm_instances_here())
+        d["robot"] = robot_name(self.robot)
         d["changeable"] = not (self.enabled or self.state in ("enabling", "fault") or self._reconfiguring
                                or self._enabling)
         return d

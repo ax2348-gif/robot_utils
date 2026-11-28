@@ -11,11 +11,13 @@ python -m robot_utils.nodes.quest_teleop --ar :8080              # the sim stack
 python -m robot_utils.nodes.quest_teleop --quest 192.168.8.60 --ssh-host quest-lan --ar off
 ```
 
-Options: `--wbc` (instance name or URL; default `wbc`), `--arm`, `--swerve` (instance names or URLs, defaults
-`arm`, `swerve`, `none` = off: the e-stop goes to them directly), `--max-latency-ms` (150), `--min-rate` (30 Hz),
+Options: `--wbc` (instance name or URL; default `wbc`), `--arm`, `--swerve` (instance names or URLs, `none` = off:
+the e-stop goes to them directly; default: from the WBC's slots, "Hands and arms"), `--max-latency-ms` (150),
+`--min-rate` (30 Hz),
 `--ssh-host` (default `quest`: this machine's
 `~/.ssh/config`), `--quest` / `--quest-port` (the headset's stream; default: the ssh host's `HostName` from
-`ssh -G`, port 9391), `--ar` (below), `--scheme` (default `body-frozen`), `--hand`, `--ee`, `--no-head-walk`,
+`ssh -G`, port 9391), `--ar` (below), `--scheme` (default `body-frozen`), `--hand`, `--ee`, `--hands` (overrides,
+"Hands and arms"), `--no-head-walk`,
 `--no-gripper`, `--tether` (below), `--stale-ms` (as `teleop.py`), `--ctl-timeout` (overall limit of one quest
 up / down, default 240 s), `--wait` (quest up waits this long for the stream, default 30 s), `--data-dir` (the event log, default
 `~/.local/share/robot_utils/quest_teleop/`), `--log-cap-mb` (its size cap, 200), `--sim` (the sim node, instance or
@@ -94,7 +96,7 @@ this node's page). Starting the node moves nothing.
 | Stale / late / slow / unfocused input, a discontinuity, the left controller off | `armed: false` (WBC disarm); transient: hold, a re-grip resumes | held at its commanded joints | brakes to zero within its rate limit, held | keeps its goal |
 | A WBC-side disarm (late tick, estimator reset, arm pause, fault, `POST /disarm`) | the WBC's latch | held | brakes to zero (a lost base coasts) | keeps its goal |
 | Stop (page) | WBC `POST /disable`, lease released | floats | coasts | damping |
-| E-STOP (page) | arm, swerve, WBC `/estop` in parallel; teleop stops | latched, off | latched, coasts (no braking command) | off |
+| E-STOP (page) | arm(s), swerve, WBC `/estop` in parallel (targets: "Hands and arms"); teleop stops | latched, off | latched, coasts (no braking command) | off |
 - **Episode:** the open episode (id, time), or resetting / none; the task (`POST /task`), the last episode's
   outcome (kept / aborted: reason), kept / aborted counts, the last event (seq, kind, episode, button or reason), the
   event log (on disk or memory only, seq, lost lines and write errors if any) and why the last A was refused.
@@ -237,30 +239,50 @@ tools/quest_teleop/wrist.py, body_frozen.py "The wrist point".
 - **CLI client.** `tools/quest_teleop/teleop.py --operator NAME` (the same profiles; built-ins only without
   robot_utils).
 
-## Two hands, two arms (`--robot`, `--hands`)
+## Hands and arms: from the WBC
 
-On a two-arm robot (`--robot rebot_bimanual`) each hand drives its own arm by default: the left grip clutches
-`arm_left`, the right `arm_right`; each trigger is its own arm's gripper; a released arm rides with the base; a hand
-that is not tracked only rides. The base: no hand engaged, the sticks; one engaged, that hand's engagement (as with
-one hand); both engaged, the hand that engaged first keeps the base until it releases, then the other's engagement
-takes over (it tracked the same head and stick motion, each tethered to the same commanded base, so it continues
-from where the base is). `--hands
-left=EE,right=EE` maps them otherwise; `--hand` / `--ee` select one-hand teleop (default `arm_right`). The e-stop
-goes to every arm; the page labels each hand's arm (and which drives the base); `/state` `teleop.hands` per hand. Dry
-run: `python tools/quest_teleop/fake_headset.py --port 9396 --scenario two_hands` and the sim stack's
-`--quest 127.0.0.1:9396`. tools/quest_teleop/body_frozen.py (`MultiCore`).
+The node knows no robot. **Each Start** reads the WBC's `/state` (`slots`: per arm slot its node, `side`, `empty`;
+the base slot; `robot`; docs/wbc.md "Slots") and maps the hands (tools/quest_teleop/hands.py):
 
-### Empty WBC slots (one arm present)
+- the active arms (slots not empty) by `side` (the profile's: left / right); a lone arm without one (the reBot's
+  `arm`) is a right arm; two without: the first left, the last right;
+- **one active arm**: the hand on its side drives it (one-hand teleop: the OpenArm bench's `arm_left` alone = the left
+  hand); **two**: two-hand teleop, each hand its side's arm;
+- **mirror pairing is forced off with one active arm**, whatever `--mirror` or the page says (the configured mode is
+  kept for a later Start with two arms; one event per Start says so; `/state` `config.mapping.mirror_forced_off`);
+- **no base** (the base slot empty): the sticks do nothing and head walking is off for the run (the arm follows the
+  hand in the room; the WBC holds the base at zero anyway, and its base hints are accepted and ignored: no errors, no
+  event per frame); one event per Start;
+- **overrides** `--hand` / `--ee` / `--hands left=EE,right=EE` replace the derived mapping (e.g. `--hand right`: a lone
+  left arm by the right hand; `--hand left` on two arms: one-hand teleop on the left arm). An override naming an EE
+  the WBC does not have active refuses the Start (409 `hand mapping: --ee names arm_right: not an active arm of the
+  WBC (active: arm_left; empty slots: arm_right)`), the lease released, nothing changed.
 
-Each Start reads the WBC's active EEs (`/state` `ees`: its arm slots not empty, docs/wbc.md "Slots") and fits the
-configured mapping to them (`teleop.fit_hands`): two hands with one arm slot empty = one-hand teleop, the hand whose
-EE is present driving it (its own side; mirror pairing off for that run); a hand whose EE's slot is empty does
-nothing: its targets are never sent, the session hints name only active EEs, and haptics and the sim ghost skip it
-(the sticks still drive the base when the base slot is filled). An event says what changed; `/state`
-`config.active_ees`, `config.hand`, `config.hands` show the mapping in force; Stop restores the configured one. The
-slots change only while the WBC is disabled: a Y enable (after X) checks that the active EEs are still the run's,
-and refuses with `the WBC's arm slots changed ...: stop and start teleop` otherwise. A WBC without slots (no `ees`):
-every EE taken as active, as before.
+`/state` `config.mapping`: `source` (`wbc` / `override`), `hands` (hand -> EE), `mirror`, `mirror_configured`,
+`mirror_forced_off`, `robot`, `base`, `running`; stopped, it previews what the next Start would derive from the last
+read (the 1 Hz poll), with `error` for a refusing override. `config.hand`, `config.hands`, `config.active_ees` show the
+mapping in force; Stop restores the configured mode. The page's Teleop card shows the line. The slots change only
+while the WBC is disabled: a Y enable (after X) checks that the active EEs are still the run's, and refuses with `the
+WBC's arm slots changed ...: stop and start teleop` otherwise. A WBC without `slots` in `/state` (older): the
+configured mapping (the override, else the right hand on `arm`), fitted to its `ees` if any (`teleop.fit_hands`).
+
+Two hands: each trigger is its own arm's gripper; a released arm rides with the base; a hand that is not tracked
+only rides. The base: no hand engaged, the sticks; one engaged, that hand's engagement (as with one hand); both
+engaged, the hand that engaged first keeps the base until it releases, then the other's engagement takes over (it
+tracked the same head and stick motion, each tethered to the same commanded base, so it continues from where the base
+is). The page labels each hand's arm (and which drives the base); `/state` `teleop.hands` per hand. Dry run: `python
+tools/quest_teleop/fake_headset.py --port 9396 --scenario two_hands` and the sim stack's `--quest 127.0.0.1:9396`.
+tools/quest_teleop/body_frozen.py (`MultiCore`).
+
+**The e-stop's direct targets** (besides the WBC, which fans out to its own arm and swerve): `--arm` / `--swerve` if
+given; else the WBC's active arm nodes and its base slot's swerve (none when empty), from the last read of its slots
+(Start and the 1 Hz poll), so a dead WBC still gets its arms and swerve e-stopped directly once it was read; never
+read since the node started: the arm nodes (`<instance>.joint.sock`) and the swerve whose sockets are on this machine.
+`/state` `config.arm`, `config.swerve`, `config.estop_targets` (where they come from).
+
+**The recording's robot** (sim, `--record`): the WBC's `robot` at each Start (collect's default streams per arm).
+
+`--robot` is deprecated and ignored (a warning; accepted so older registries start); the sim stack no longer passes it.
 
 ### Mirror pairing (`--mirror off|auto|straight|mirror`)
 
@@ -269,7 +291,7 @@ Which arm each hand drives, decided when the first hand engages from all release
 arm); `auto` (the node's default) = mirrored when the operator's and the robot's headings are more than 90° apart (the
 robot faces the operator). Only the pairing changes: the EE motions, the clutch and the riding are as above, and the trigger
 follows the paired arm. The page's "pairing" row switches it while no hand is engaged (`POST /mirror/{mode}`, 409
-while one is); `/state` `config.mirror` and `teleop.pairing` (`mode`, `pairing`, `hands`, `locked`, per arm
+while one is; with one active arm it only sets the configured mode, in force off: `forced_off`); `/state` `config.mirror` and `teleop.pairing` (`mode`, `pairing`, `hands`, `locked`, per arm
 `mirror`, the last `decision`); a `pairing` event per decision. Dry run: `--scenario mirror`.
 body_frozen.py "Mirror pairing".
 
@@ -460,7 +482,7 @@ per cue (plays it even when off; a level cue as a 1 s pulse). `POST /haptics/con
 | `POST /resume {"enabled", "grace_s", "hold_max_s", "classes"}` | the tiered recovery (each field optional; 400 on an unknown class or a value out of range) |
 | `POST /estop` | the arm, the swerve and the WBC in parallel; stops teleop |
 | `POST /quest/up`, `POST /quest/down` | quest_ctl on the headset (409 while one runs) |
-| `POST /mirror/{off\|auto\|straight\|mirror}` | two hands: the pairing mode (409 while a hand is engaged) |
+| `POST /mirror/{off\|auto\|straight\|mirror}` | the pairing mode (two hands; 409 while a hand is engaged; one active arm: configured only, forced off) |
 | `POST /hint_source/{head\|chest\|hips}` | the base hint's source, from the next grip |
 | `POST /elbow_hint/{on\|off}` | the elbow-swivel hint: on from each hand's next grip, off at once |
 | `POST /tether/{on\|off}` | the stick tether, from the next grip |
@@ -500,7 +522,10 @@ stop, e-stop and both headset commands leave the node's working directory and `$
 `tests/test_quest_teleop_node.py`: start / stop against a fake WBC (HTTP, rows, its unix datagram socket) and the
 fake headset; a refused start; the e-stop to the WBC; quest up / down through a scripted ssh runner (commands, the AR
 URL, one at a time, the overall deadline); no files written; the registries and the tool entry; and the node with
-the real WBC node (arm only, the fake arm) over its unix socket, e-stop reaching the arm.
+the real WBC node (arm only, the fake arm) over its unix socket, e-stop reaching the arm. `tests/test_quest_hands.py`:
+the mapping from the WBC's slots (one right arm, one left arm, one arm of a two-arm profile, two arms, sides over
+names), mirror forced off with one arm, overrides and the refusal at Start, no base, the e-stop's targets from the
+slots (and before any read), re-derived at each Start.
 `tests/test_teleop_events.py`: the event log (fsync per line, the line's shape, seq and the episode counter across
 restarts and a cut line, pruning, `since_seq` across files with `limit`, memory mode, a full queue counted, write
 errors, close writes the queue, the HTTP endpoints). `tests/test_teleop_oplog.py`: order across record types, drops

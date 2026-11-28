@@ -29,12 +29,14 @@ if __package__ in (None, ""):
         sys.path.insert(0, str(_here.parents[2] / "src"))
     from quest_teleop.arming import ArmLatch, LatchConfig, ResumeConfig   # noqa: E402
     from quest_teleop.body_frozen import MIRROR_MODES, Config, RobotState, make_core, set_top_speed   # noqa: E402
+    from quest_teleop.hands import Layout, Mapping, MappingError, derive, fallback, parse_override   # noqa: E402,F401
     from quest_teleop.quest_stream import (DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, QuestGate,   # noqa: E402
                                            QuestReader)
     from quest_teleop.wbc_client import WbcClient, WbcStream   # noqa: E402
 else:
     from .arming import ArmLatch, LatchConfig, ResumeConfig
     from .body_frozen import MIRROR_MODES, Config, RobotState, make_core, set_top_speed
+    from .hands import Layout, Mapping, MappingError, derive, fallback, parse_override   # noqa: F401
     from .quest_stream import DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, QuestGate, QuestReader
     from .wbc_client import WbcClient, WbcStream
 
@@ -101,8 +103,8 @@ def default_hints(cfg: Config) -> dict:
 
 
 def fit_hands(cfg: Config) -> Optional[str]:
-    """Fit the hand mapping in ``cfg`` (the configured one on entry) to the WBC's active EEs ``cfg.active``, in
-    place; returns what changed (an event's text) or None. Two hands with one arm slot empty: one-hand teleop, the
+    """A WBC without slots in /state (``map_hands``): fit the hand mapping in ``cfg`` (the configured one on entry) to
+    the WBC's active EEs ``cfg.active``, in place; returns what changed (an event's text) or None. Two hands with one arm slot empty: one-hand teleop, the
     hand whose EE is active driving it (mirror pairing off); a hand whose EE's slot is empty does nothing (its targets
     are never sent: ``TeleopClient._send``)."""
     act = cfg.active
@@ -327,18 +329,59 @@ def restore_caps(wbc: WbcClient) -> dict:
     return back
 
 
-def open_wbc(wbc: WbcClient, cfg: Config) -> dict:
-    """Lease (renewed in the background), the teleop's top speed as the WBC caps (while still disabled; restored
-    by ``close_wbc``), the WBC's active EEs (``cfg.active``; the hands fitted to them: ``fit_hands``, its note in the
-    result's ``hands_note``), session-default hints, enable, a datagram session."""
+def apply_mapping(cfg: Config, m: Mapping, layout: Layout) -> list:
+    """The derived mapping (hands.py) in force in ``cfg``: hands, mirror, the active EEs, the base. No base (its slot
+    empty): the sticks do nothing and head walking is off (the arm follows the hand in the room; the WBC holds the base
+    at zero anyway). Returns the notes for the operator (once per Start)."""
+    cfg.hand, cfg.ee, cfg.hands, cfg.mirror = m.hand, m.ee, (dict(m.hands) if m.hands else None), m.mirror
+    cfg.active = tuple(layout.active)
+    cfg.base = bool(layout.base)
+    notes = list(m.notes)
+    if not layout.base:
+        cfg.head_walk = False
+        notes.append("the WBC has no base (its base slot is empty): the sticks and head walking do nothing")
+    return notes
+
+
+def describe_mapping(cfg: Config) -> str:
+    """``left -> arm_left, right -> arm_right`` (the hands in force)."""
+    hands = cfg.hands or {cfg.hand: cfg.ee}
+    return ", ".join(f"{h} -> {e}" for h, e in hands.items())
+
+
+def map_hands(wbc: WbcClient, cfg: Config, override: Optional[dict] = None) -> dict:
+    """The hand mapping from the WBC (hands.py: its arm slots and their sides; ``override`` on top), in force in
+    ``cfg``; a WBC without slots: the configured mapping fitted to its active EEs (``fit_hands``). Returns
+    ``{"note", "mapping", "layout"}``. MappingError (an override naming an inactive EE, no arm): nothing changed."""
+    try:
+        layout = wbc.layout() if hasattr(wbc, "layout") else None
+    except Exception:  # noqa: BLE001 (a WBC without them: the configured mapping)
+        layout = None
+    if layout is None:
+        try:                              # an older WBC: its active EEs (its arm slots not empty), else every EE
+            act = wbc.active_ees() if hasattr(wbc, "active_ees") else None
+        except Exception:  # noqa: BLE001
+            act = None
+        cfg.active = None if act is None else tuple(act)
+        note = fit_hands(cfg)
+        return {"note": note, "mapping": {"source": "configured (the WBC reports no slots)",
+                                          "hands": dict(cfg.hands or {cfg.hand: cfg.ee}), "mirror": cfg.mirror,
+                                          "mirror_forced_off": None, "robot": None, "base": None},
+                "layout": None}
+    m = derive(layout, override, cfg.mirror)
+    notes = apply_mapping(cfg, m, layout)
+    return {"note": "; ".join(notes) or None, "notes": notes,
+            "mapping": {**m.doc(), "robot": layout.robot, "base": layout.base}, "layout": layout}
+
+
+def open_wbc(wbc: WbcClient, cfg: Config, override: Optional[dict] = None) -> dict:
+    """Lease (renewed in the background), the hand mapping from the WBC (``map_hands``: its active arms and their
+    sides, ``override`` on top; its note in the result's ``hands_note``, the mapping in ``mapping``, the WBC's parts in
+    ``layout``), the teleop's top speed as the WBC caps (while still disabled; restored by ``close_wbc``),
+    session-default hints, enable, a datagram session."""
     wbc.acquire()
+    mapped = map_hands(wbc, cfg, override)       # MappingError: refused before anything else changed
     assert_caps(wbc, top_speed_caps(cfg))
-    try:                                  # the WBC's active EEs (its arm slots not empty): hands mapped to those
-        act = wbc.active_ees() if hasattr(wbc, "active_ees") else None
-    except Exception:  # noqa: BLE001 (a WBC without them: every EE)
-        act = None
-    cfg.active = None if act is None else tuple(act)
-    note = fit_hands(cfg)
     try:                                  # the engaged stick ramps at the base's own limits (body_frozen ``_shape``)
         cur = wbc.get_config()
         if cfg.stick_shape:
@@ -352,7 +395,10 @@ def open_wbc(wbc: WbcClient, cfg: Config) -> dict:
     wbc.set_hints(default_hints(cfg))
     wbc.enable()
     out = wbc.open_session()
-    return {**out, "hands_note": note} if note and isinstance(out, dict) else out
+    if not isinstance(out, dict):
+        return out
+    return {**out, "hands_note": mapped["note"], "hands_notes": mapped.get("notes") or
+            ([mapped["note"]] if mapped["note"] else []), "mapping": mapped["mapping"], "layout": mapped["layout"]}
 
 
 def close_wbc(wbc: WbcClient, log: Callable[[str], None] = print) -> None:
@@ -413,14 +459,17 @@ def main(argv=None) -> int:
     ap.add_argument("--wbc", default="http://botcore-desktop.local/nodes/wbc",
                     help="WBC node base URL: robot LAN (default), the erid proxy, or the local sim stack")
     ap.add_argument("--udp-host", default=None, help="datagram destination host (default: the --wbc host)")
-    ap.add_argument("--hand", choices=("left", "right"), default="right", help="the hand that drives the arm")
-    ap.add_argument("--ee", default="arm", help="end-effector name in the WBC (default %(default)s)")
+    ap.add_argument("--hand", choices=("left", "right"), default=None,
+                    help="override: one hand drives one arm (default: from the WBC's arm slots, hands.py: each active "
+                         "arm by the hand on its side)")
+    ap.add_argument("--ee", default=None, help="override: the end effector the one hand drives (an active one)")
     ap.add_argument("--hands", default=None, metavar="left=EE,right=EE",
-                    help="two hands, two arms: each hand's grip clutches its EE (e.g. left=arm_left,right=arm_right)")
+                    help="override: each hand's grip clutches its EE (e.g. left=arm_right,right=arm_left)")
     ap.add_argument("--mirror", choices=MIRROR_MODES, default="off",
                     help="two hands: which arm each hand drives, decided when the first hand engages and locked until "
                          "both release: off / straight (left hand -> left arm), mirror (swapped), auto (mirror when "
-                         "the robot faces the operator: headings > 90 deg apart); default %(default)s")
+                         "the robot faces the operator: headings > 90 deg apart); forced off with one active arm; "
+                         "default %(default)s")
     ap.add_argument("--elbow-hint", action="store_true",
                     help="send each engaged EE's elbow-swivel input (swivel.py; needs the headset's --body)")
     ap.add_argument("--no-head-walk", action="store_true",
@@ -450,11 +499,16 @@ def main(argv=None) -> int:
                     help="headset frame rate (over 0.5 s) below this counts as stale (disarm)")
     args = ap.parse_args(argv)
 
-    hands = dict(kv.split("=", 1) for kv in args.hands.split(",")) if args.hands else None
-    cfg = Config(hand=args.hand, ee=(hands or {}).get(args.hand, args.ee), hands=hands, head_walk=not args.no_head_walk,
-                 mode=args.mode, headless=not args.no_headless, gripper=not args.no_gripper,
-                 mirror=args.mirror if hands else "off", elbow_hint=args.elbow_hint,
-                 tether=args.tether)
+    try:
+        override = parse_override(args.hand, args.ee, args.hands)
+    except ValueError as e:
+        ap.error(str(e))
+    # the configured mapping is only for a WBC without slots (the override, else the right hand on "arm"); a WBC with
+    # slots maps the hands itself (open_wbc)
+    hand, ee, hands = fallback(override)
+    cfg = Config(hand=hand, ee=ee, hands=hands,
+                 head_walk=not args.no_head_walk, mode=args.mode, headless=not args.no_headless,
+                 gripper=not args.no_gripper, mirror=args.mirror, elbow_hint=args.elbow_hint, tether=args.tether)
     try:
         cfg.wrist = operator_offsets(args.operator)
     except KeyError as e:
@@ -466,30 +520,37 @@ def main(argv=None) -> int:
     wbc = WbcClient(args.wbc, udp_host=args.udp_host)
     stream = WbcStream(args.wbc).start()
     reader = QuestReader(args.quest, args.quest_port).start()
-    client = TeleopClient(cfg, reader, stream, wbc, stale_s=args.stale_ms / 1e3,
-                          max_latency=args.max_latency_ms / 1e3, min_rate=args.min_rate)
+    client = None
     stop = threading.Event()
+    rc = 0
     try:
-        info = open_wbc(wbc, cfg)
+        info = open_wbc(wbc, cfg, override)      # the hands mapped first: the client's cores follow cfg
+        client = TeleopClient(cfg, reader, stream, wbc, stale_s=args.stale_ms / 1e3,
+                              max_latency=args.max_latency_ms / 1e3, min_rate=args.min_rate)
         client.session_opened(info)
+        for note in info.get("hands_notes") or []:
+            print(f"note: {note}", flush=True)
         print(f"WBC session {info['session']} -> udp {wbc.udp_host}:{wbc.udp_port}; headset {args.quest}:"
-              f"{args.quest_port}, " + (", ".join(f"{h} grip clutches {e}" for h, e in hands.items()) if hands else
-                                        f"{args.hand} grip clutches the arm") +
+              f"{args.quest_port}, hands: {describe_mapping(cfg)} ({(info.get('mapping') or {}).get('source')})" +
               (f" (mirror pairing: {cfg.mirror})" if cfg.mirror != "off" else "") +
               ". Nothing moves until Y (left) arms; X disables."
               " Ctrl-C to stop.", flush=True)
         client.run(stop, print_status)
     except KeyboardInterrupt:
         pass
+    except MappingError as e:
+        print(f"refused: {e}", file=sys.stderr, flush=True)
+        rc = 2
     finally:
         stop.set()
         print("\nstopping: disable, release", flush=True)
-        client.close()
+        if client is not None:
+            client.close()
         close_wbc(wbc)
         reader.close()
         stream.close()
         wbc.close()
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

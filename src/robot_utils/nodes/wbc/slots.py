@@ -42,6 +42,7 @@ class Slots:
     defaults: dict = field(default_factory=dict)  # EE -> the profile's own instance; "base" -> (swerve, estimator)
     dofs: dict = field(default_factory=dict)      # EE -> its joint count
     types: dict = field(default_factory=dict)     # EE -> its arm type (None: the reBot)
+    sides: dict = field(default_factory=dict)     # EE -> its side, left | right (the profile's; None: no side)
     sockets: dict = field(default_factory=dict)   # EE -> a joint socket override (tests), for its initial instance only
 
     # -- construction -------------------------------------------------------------------------------------------
@@ -69,7 +70,8 @@ class Slots:
         over = {e: s for e, s in socks.items() if s and ((arm_sockets or {}).get(e) or s == arm_socket)}
         return cls(ees=ees, arms={e: targets.get(e) for e in ees}, empty=empty, swerve=swerve, estimator=estimator,
                    defaults=defaults, dofs={s.name: len(s.joints) for s in specs},
-                   types={s.name: s.arm_type for s in specs}, sockets=over)
+                   types={s.name: s.arm_type for s in specs},
+                   sides={s.name: getattr(s, "side", None) for s in specs}, sockets=over)
 
     # -- what is in force ---------------------------------------------------------------------------------------
 
@@ -172,7 +174,8 @@ class Slots:
                     cands.append({"name": n, "present": present(n)})
             out[e] = {"kind": "arm", "node": None if e in self.empty else self.arms.get(e),
                       "empty": e in self.empty, "default": self.defaults.get(e), "dof": self.dofs.get(e),
-                      "arm_type": self.types.get(e) or "rebot", "candidates": cands}
+                      "arm_type": self.types.get(e) or "rebot", "side": self.sides.get(e),
+                      "candidates": cands}
         dsw, dest = self.defaults.get(BASE, ("swerve", "estimator"))
         cand = lambda *ns: [{"name": n, "present": present(n)} for n in dict.fromkeys(x for x in ns if x)]  # noqa: E731
         out[BASE] = {"kind": "base", "empty": self.base_empty,

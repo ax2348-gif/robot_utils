@@ -33,6 +33,7 @@ class EESpec:
     arm_limits: Optional[dict] = field(default=None, compare=False)   # {joint: (lo, hi)} narrowing the URDF's
     posture: Optional[tuple] = None         # the nominal posture (rad; the robot profile's), the named posture "ready"
     arm_type: Optional[str] = None          # robots/arm_types.py (None / "rebot": the reBot's defaults)
+    side: Optional[str] = None              # left | right (the profile's ArmSpec.side; None: a lone arm, no side)
 
     @classmethod
     def from_arm(cls, arm, arm_limits: Optional[dict] = None) -> "EESpec":
@@ -41,7 +42,8 @@ class EESpec:
         return cls(name=arm.name, link=arm.model_ee_link, tcp=tuple(float(v) for v in arm.tcp),
                    joints=tuple(arm.model_joints), mount=arm.model_base_link, arm_limits=arm_limits,
                    posture=None if getattr(arm, "posture", None) is None else tuple(arm.posture),
-                   arm_type=None if getattr(arm, "type", "rebot") == "rebot" else arm.type)
+                   arm_type=None if getattr(arm, "type", "rebot") == "rebot" else arm.type,
+                   side=getattr(arm, "side", None))
 
 
 def arm_config_limits(prefix: str = "arm_") -> Optional[dict]:
