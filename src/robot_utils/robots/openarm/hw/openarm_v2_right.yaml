@@ -12,8 +12,10 @@
 # ("4310P": VMAX 50). The MIT frames are scaled by them, so they must match the motors' registers.
 #
 # Gains: the "safe" profile (the hardware default for the OpenArm; the sim keeps arm_type.yaml's), mapped by role from
-# reBot's safe profile (rebot_ctl/config/rebotarm_dm_safe.yaml): its shoulder / elbow joints 1-3 (4340P) kp 12 kd 8 ->
-# OpenArm J1-J4 (DM8009 / DM4340); its wrist joints 4-6 (4310) kp 18 kd 2 -> J5-J7 (DM4310); its gripper kp 0.5 kd 1.0
+# reBot's safe profile (rebot_ctl/config/rebotarm_dm_safe.yaml): kp its shoulder / elbow joints' 12 -> OpenArm J1-J4
+# (DM8009 / DM4340), its wrist joints' 18 -> J5-J7 (DM4310); kd Anvil's homing values [2.75, 2.5, 0.7, 0.4, 0.7,
+# 0.6, 0.5] (anvil-loader; arm_type.yaml notes): the reBot's kd 8 / 2 chattered (8 is beyond the Damiao MIT kd range
+# 0..5: clipped to 5) (2026-11-28); its gripper kp 0.5 kd 1.0
 # x (17.50 / 8)^2 = 4.785 (robots/grippers.py anvil: the same squeeze per mm of gap error on Anvil's 17.5 mm equivalent
 # pinion) -> kp 2.39; kd 0.1, Anvil's homing gripper kd (anvil-loader; arm_type.yaml notes): the scaled 4.78 buzzed
 # hard on the real gripper (2026-11-28: kd on the noisy velocity estimate at standstill).
@@ -49,7 +51,7 @@ joints:
     vendor: "damiao"
     MIT:
       kp: 12.0
-      kd: 8.0
+      kd: 2.75
   - name: joint2
     motor_id: 0x02
     feedback_id: 0x12
@@ -57,7 +59,7 @@ joints:
     vendor: "damiao"
     MIT:
       kp: 12.0
-      kd: 8.0
+      kd: 2.5
   - name: joint3
     motor_id: 0x03
     feedback_id: 0x13
@@ -65,7 +67,7 @@ joints:
     vendor: "damiao"
     MIT:
       kp: 12.0
-      kd: 8.0
+      kd: 0.7
   - name: joint4
     motor_id: 0x04
     feedback_id: 0x14
@@ -73,7 +75,7 @@ joints:
     vendor: "damiao"
     MIT:
       kp: 12.0
-      kd: 8.0
+      kd: 0.4
   - name: joint5
     motor_id: 0x05
     feedback_id: 0x15
@@ -81,7 +83,7 @@ joints:
     vendor: "damiao"
     MIT:
       kp: 18.0
-      kd: 2.0
+      kd: 0.7
   - name: joint6
     motor_id: 0x06
     feedback_id: 0x16
@@ -89,7 +91,7 @@ joints:
     vendor: "damiao"
     MIT:
       kp: 18.0
-      kd: 2.0
+      kd: 0.6
   - name: joint7
     motor_id: 0x07
     feedback_id: 0x17
@@ -97,7 +99,7 @@ joints:
     vendor: "damiao"
     MIT:
       kp: 18.0
-      kd: 2.0
+      kd: 0.5
   - name: gripper
     motor_id: 0x08
     feedback_id: 0x18

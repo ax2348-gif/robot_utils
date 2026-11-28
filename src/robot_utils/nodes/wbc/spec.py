@@ -223,8 +223,8 @@ def fit(v, n: int) -> np.ndarray:
 
 def check_lead_torque(lead_torque, kp, max_lead: float) -> None:
     """The hard ceiling: lead_torque_i <= kp_i x max_lead (beyond it the arm drops the goals)."""
-    ceil = np.asarray(kp, float)[:6] * float(max_lead)
-    lt = np.asarray(lead_torque, float)[:6]
+    ceil = np.asarray(kp, float) * float(max_lead)
+    lt = fit(lead_torque, len(ceil))
     if np.any(lt > ceil + 1e-9):
         raise ValueError("lead_torque beyond kp x the arm's max_lead (" +
                          ", ".join(f"{c:.2f}" for c in ceil) + " Nm)")
@@ -243,9 +243,10 @@ def make_config(changes: Optional[dict] = None, base: Optional[Config] = None) -
                 raise ValueError(f"{k} must be positive finite numbers (or null: the arm's)")
     if "lead_torque" in changes:
         v = changes["lead_torque"]
-        if not isinstance(v, (list, tuple)) or len(v) != 6 or any(
+        if not isinstance(v, (list, tuple)) or not 6 <= len(v) <= 7 or any(
                 isinstance(x, bool) or not isinstance(x, (int, float)) for x in v):
-            raise ValueError("lead_torque must be 6 numbers (Nm per arm joint)")
+            raise ValueError("lead_torque must be 6 or 7 numbers (Nm per arm joint; a 6-joint list on a 7-joint arm "
+                             "repeats its last)")
         changes["lead_torque"] = tuple(float(x) for x in v)
         if not all(math.isfinite(x) and x > 0 for x in changes["lead_torque"]):
             raise ValueError("lead_torque must be positive finite numbers (Nm)")

@@ -21,7 +21,7 @@ from robot_utils.robots.arm_types import hw_config, joint_limits
 
 ROOT = Path(__file__).resolve().parents[1]
 SAFE_KP = [12.0, 12.0, 12.0, 12.0, 18.0, 18.0, 18.0]
-SAFE_KD = [8.0, 8.0, 8.0, 8.0, 2.0, 2.0, 2.0]
+SAFE_KD = [2.75, 2.5, 0.7, 0.4, 0.7, 0.6, 0.5]   # Anvil's homing kd (the reBot's 8 / 2 chattered)
 MODELS = ["8009", "8009", "4340", "4340", "4310", "4310", "4310", "4310"]
 
 
