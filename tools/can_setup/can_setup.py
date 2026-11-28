@@ -15,8 +15,8 @@ What it installs (each step checks first and writes only what differs):
    is the record of the assignments) and the start of ``can-up@<name>.service`` whenever it appears. Rule 76: after
    75-net-description.rules imports the USB properties, before 80-net-setup-link.rules (which only names an
    interface nothing has named).
-2. ``/etc/systemd/system/can-up@.service``: brings the interface up as classic CAN (``BITRATE``, bus-off restart
-   after ``RESTART_MS``, txqueuelen ``TXQUEUELEN``). Bound to the device: unplugging stops it, replugging starts it.
+2. ``/etc/systemd/system/can-up@.service``: brings the interface up as classic CAN (``BITRATE``, txqueuelen
+   ``TXQUEUELEN``; bus-off restart after ``RESTART_MS`` where the adapter supports it, which gs_usb does not). Bound to the device: unplugging stops it, replugging starts it.
 3. ``/etc/NetworkManager/conf.d/90-robot-can.conf``: NetworkManager leaves ``can_*`` alone (it does not manage CAN,
    this makes it explicit). Written only if NetworkManager is installed.
 4. Reloads udev and systemd. A newly named adapter takes its name when it is next added: replug it once (or reboot).
@@ -33,7 +33,9 @@ import sys
 from pathlib import Path
 
 BITRATE = 1_000_000          # classic CAN (FD was refused by the adapter's bring-up, 2026-11-27)
-RESTART_MS = 100             # automatic bus-off recovery
+RESTART_MS = 100             # automatic bus-off recovery where the adapter supports it (gs_usb / candleLight does
+                             # not: "Device doesn't support restart from Bus Off"; its bus-off needs the interface
+                             # taken down and up: systemctl restart can-up@<name>)
 TXQUEUELEN = 1000
 GS_USB = ("1d50", "606f")    # candleLight gs_usb (CANable2)
 ROLE_RE = re.compile(r"^[a-z][a-z0-9_]{0,10}$")    # can_<role> stays within IFNAMSIZ - 1 = 15
@@ -62,7 +64,8 @@ After=sys-subsystem-net-devices-%i.device
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=-/usr/sbin/ip link set %i down
-ExecStart=/usr/sbin/ip link set %i type can bitrate {BITRATE} restart-ms {RESTART_MS}
+ExecStart=/usr/sbin/ip link set %i type can bitrate {BITRATE}
+ExecStart=-/usr/sbin/ip link set %i type can restart-ms {RESTART_MS}
 ExecStart=/usr/sbin/ip link set %i txqueuelen {TXQUEUELEN}
 ExecStart=/usr/sbin/ip link set %i up
 ExecStop=-/usr/sbin/ip link set %i down

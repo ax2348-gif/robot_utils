@@ -52,7 +52,7 @@ def test_assign_the_only_adapter_writes_rule_unit_nm_and_is_idempotent(tmp_path)
     assert f'ENV{{ID_SERIAL_SHORT}}=="{SERIAL_L}", NAME="can_arm_l"' in rules and "can-up@can_arm_l.service" in rules
     assert 'ACTION!="remove"' in rules and 'ACTION=="add"' not in rules    # the rename's "move" uevent must match too
     unit = (root / cs.UNIT).read_text()
-    assert "bitrate 1000000 restart-ms 100" in unit and "BindsTo=sys-subsystem-net-devices-%i.device" in unit
+    assert "type can bitrate 1000000\n" in unit and "ExecStart=-/usr/sbin/ip link set %i type can restart-ms 100" in unit and "BindsTo=sys-subsystem-net-devices-%i.device" in unit
     assert "interface-name:can_*" in (root / cs.NM_CONF).read_text()
     assert s.assignments() == {"can_arm_l": SERIAL_L}
     assert not s.apply(s.assignments())                     # nothing differs: nothing written
