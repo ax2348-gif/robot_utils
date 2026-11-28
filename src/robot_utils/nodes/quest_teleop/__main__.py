@@ -37,7 +37,7 @@ def main() -> None:
                         "headset at that port (the robot's frontend: :80; the sim stack: :8080), 'host[:port]' or a "
                         "URL, or 'off' (default %(default)s)")
     p.add_argument("--scheme", choices=("body-frozen", "standard"), default="body-frozen")
-    p.add_argument("--body", choices=("off", "core", "all"), default="off",
+    p.add_argument("--body", choices=("off", "core", "all"), default="core",
                    help="quest up: Meta body tracking in each headset frame (quest_env BODY_TRACKING.md; runtime "
                         "1.7.0); recorded and shown on /state; the chest / hips hint sources and --elbow-hint use it "
                         "(default %(default)s)")
@@ -70,10 +70,11 @@ def main() -> None:
                    help="what moves the base hint while engaged: the headset (default), or with body tracking "
                         "(--body) the chest or the pelvis, smoothed, falling back to the headset (switchable on the "
                         "page; from the next grip; tools/quest_teleop/README.md)")
-    p.add_argument("--elbow-hint", action="store_true",
-                   help="send each engaged arm's elbow-swivel input to the WBC (the operator's swivel change since "
-                        "the grip, from body tracking: needs --body; switchable on the page; on applies from the "
-                        "next grip; tools/quest_teleop/swivel.py)")
+    p.add_argument("--no-elbow-hint", dest="elbow_hint", action="store_false",
+                   help="don't send the elbow-swivel input (on by default: each engaged arm's swivel change since the "
+                        "grip, from body tracking; a 6-joint arm's WBC ignores it, and without body tracking there is "
+                        "no input; switchable on the page; applies from the next grip; tools/quest_teleop/swivel.py)")
+    p.add_argument("--elbow-hint", dest="elbow_hint", action="store_true", help=argparse.SUPPRESS)   # the default
     p.add_argument("--operator", default="default", metavar="NAME",
                    help="the operator profile: its wrist offsets (where each controller is read, in its grip frame) "
                         "apply at each teleop Start; built in: default (from body tracking), none (the grip origin); "

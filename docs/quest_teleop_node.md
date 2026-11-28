@@ -311,11 +311,13 @@ The headset can forward Meta body tracking: shoulders, elbows, spine and head (a
 set). It sends every tracked joint's LOCAL pose and flags, the joint set, confidence and fidelity, as a `body`
 block in each frame. The block is quest_env BODY_TRACKING.md, schema `teleop.quest_body.v1`.
 
-`--body core|all` (default `off`) makes quest up run the headset's telemetry with `--body=core|all`. It needs
-quest_env with body tracking and runtime 1.7.0 with the permission granted (docs/quest_setup.md).
+`--body off|core|all` (default `core`) makes quest up run the headset's telemetry with `--body=core|all`. It needs
+quest_env with body tracking and runtime 1.7.0 with the permission granted (docs/quest_setup.md); a quest_env without
+it rejects the option, and quest up then starts the telemetry without body tracking (logged), so the default is safe
+on any headset.
 
 The reader parses and validates the block (`tools/quest_teleop/body.py`). Only the base hint's source (`chest`,
-`hips`) and the elbow-swivel hint (`--elbow-hint`) use it, both off by default: otherwise the commands are identical
+`hips`; the base hint source defaults to `head`) and the elbow-swivel hint (on by default) use it: otherwise the commands are identical
 with or without it (`test_quest_body.py`, `test_quest_swivel.py`). A malformed block is counted and dropped; its
 frame is used as before.
 
@@ -381,9 +383,10 @@ tools/quest_teleop/swivel.py has the rules.
   joints are not valid, `dpsi` holds and the next defined frame continues from the last one.
 - **Omitted** when the frame has no body block, an inactive one, or the arm's three joints are not position-valid;
   and on released arms.
-- **Toggle.** `--elbow-hint` (default off), the page's "elbow hint On / Off", `POST /elbow_hint/{on|off}`. On
-  applies from each hand's next grip (the WBC anchors at a new `seq`), off at once. Off, the datagrams are exactly
-  those without it. It needs `--body` (warned otherwise).
+- **Toggle.** On by default (`--no-elbow-hint` turns it off), the page's "elbow hint On / Off",
+  `POST /elbow_hint/{on|off}`. On applies from each hand's next grip (the WBC anchors at a new `seq`), off at once. Off,
+  the datagrams are exactly those without it. It needs body tracking (`--body`, default `core`): without it there is
+  no input and nothing is sent; a 6-joint arm's WBC ignores the hint (it has no swivel).
 - **`/state`.** `config.elbow_hint`, and `teleop.swivel` per EE (the pairing in force, while teleop runs): `hand`,
   `enabled`, `engaged`, `pending` (on, but this engagement started before), `sending`, `seq`,
   `valid` / `reason` (the input), `dpsi`, `elbow`, `conf`, `tracked` (of the three joints), `straight`, and the

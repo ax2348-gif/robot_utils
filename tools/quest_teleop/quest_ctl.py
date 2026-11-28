@@ -328,6 +328,14 @@ class QuestCtl:
                 + (f" --body={body}" if body != "off" else "")
             self.log(f"starting telemetry: quest {args} ({why})")
             r = self.q(args, 120)
+            if r.rc == 2 and body != "off":
+                # a quest_env without body tracking rejects --body: body tracking is optional (the chest / hips hint
+                # sources and the elbow hint then just have no input), so run without it
+                self.log("this quest_env has no body tracking (--body rejected): starting without it; the elbow "
+                         "hint and the chest / hips hint sources get no input")
+                args = args.replace(f" --body={body}", "")
+                body = "off"
+                r = self.q(args, 120)
             if r.rc != 0:
                 self.log(f"quest run failed (exit {r.rc}): {(r.err.strip() or r.out.strip())[-300:]}"
                          + (" (--body needs quest_env with body tracking)" if body != "off" and r.rc == 2 else ""))
