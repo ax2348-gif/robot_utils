@@ -19,6 +19,8 @@ def fake(props):
             if iface not in props:
                 raise subprocess.CalledProcessError(1, cmd)
             out = "".join(f"{k}={v}\n" for k, v in props[iface].items())
+        elif cmd[:2] == ["systemctl", "is-active"]:
+            out = "active\n"
         elif cmd[0] == "ip":
             out = f"3: {cmd[-1]}: <NOARP,UP,LOWER_UP,ECHO> mtu 16\n    can state ERROR-ACTIVE restart-ms 100\n    bitrate 1000000 sample-point 0.875\n"
         else:
@@ -48,6 +50,7 @@ def test_assign_the_only_adapter_writes_rule_unit_nm_and_is_idempotent(tmp_path)
     assert s.assign("arm_l", None) == "can_arm_l"
     rules = (root / cs.RULES).read_text()
     assert f'ENV{{ID_SERIAL_SHORT}}=="{SERIAL_L}", NAME="can_arm_l"' in rules and "can-up@can_arm_l.service" in rules
+    assert 'ACTION!="remove"' in rules and 'ACTION=="add"' not in rules    # the rename's "move" uevent must match too
     unit = (root / cs.UNIT).read_text()
     assert "bitrate 1000000 restart-ms 100" in unit and "BindsTo=sys-subsystem-net-devices-%i.device" in unit
     assert "interface-name:can_*" in (root / cs.NM_CONF).read_text()
@@ -82,4 +85,4 @@ def test_refuses_non_gs_usb_bad_roles_and_check_reports(tmp_path):
     assert not (root / cs.NM_CONF).exists()                  # no NetworkManager: no drop-in
     (sysfs / "class/net/can0").rename(sysfs / "class/net/can_arm_l")
     lines.clear()
-    assert s2.check() and any("can_arm_l: UP, bitrate 1000000" in m for m in lines)
+    assert s2.check() and any("can_arm_l: UP, bitrate 1000000, can-up@can_arm_l: active" in m for m in lines)

@@ -45,7 +45,10 @@ NM_DIR = "etc/NetworkManager"
 
 HEADER = ("# Managed by robot_utils tools/can_setup/can_setup.py: one line per arm CAN adapter (matched by USB serial).\n"
           "# Edit with the tool (--assign / --unassign); the tool rewrites this file from these lines.\n")
-RULE = ('SUBSYSTEM=="net", ACTION=="add", ENV{{ID_VENDOR_ID}}=="{vid}", ENV{{ID_MODEL_ID}}=="{pid}", '
+# ACTION!="remove", not =="add": the rename makes the kernel send a "move" uevent, and systemd creates the device unit
+# under the new name from that one; a rule matching only "add" leaves it without SYSTEMD_WANTS, so the bring-up never
+# starts (seen on the Pi, 2026-11-27). On "move" udev skips NAME= by itself.
+RULE = ('SUBSYSTEM=="net", ACTION!="remove", ENV{{ID_VENDOR_ID}}=="{vid}", ENV{{ID_MODEL_ID}}=="{pid}", '
         'ENV{{ID_SERIAL_SHORT}}=="{serial}", NAME="{name}", TAG+="systemd", ENV{{SYSTEMD_WANTS}}+="can-up@{name}.service"\n')
 RULE_RE = re.compile(r'ENV\{ID_SERIAL_SHORT\}=="([^"]+)", NAME="([^"]+)"')
 
@@ -136,7 +139,10 @@ class Setup:
                 st = self.run(["ip", "-details", "link", "show", name], capture_output=True, text=True).stdout
                 state = "UP" if ",UP" in st or "<UP" in st else "down"
                 rate = re.search(r"bitrate (\d+)", st)
-                self.out(f"    {name}: {state}, bitrate {rate.group(1) if rate else '?'}")
+                svc = self.run(["systemctl", "is-active", f"can-up@{name}.service"], capture_output=True,
+                               text=True).stdout.strip() or "?"
+                self.out(f"    {name}: {state}, bitrate {rate.group(1) if rate else '?'}, can-up@{name}: {svc}")
+                ok &= state == "UP" and svc == "active"
         return ok
 
     def apply(self, assign: dict) -> bool:
