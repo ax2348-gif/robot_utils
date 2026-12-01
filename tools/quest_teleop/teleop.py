@@ -13,12 +13,16 @@ Ctrl-C: stop sending, disable, release the lease.
 from __future__ import annotations
 
 import argparse
+import logging
 import queue
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
+
+log = logging.getLogger("quest_teleop.step")
+STEP_SLOW_S = 0.08       # a teleop step longer than this is logged with its phases (stall diagnosis)
 
 if __package__ in (None, ""):
     _here = Path(__file__).resolve()
@@ -244,22 +248,32 @@ class TeleopClient:
                 self.on_event(ev)
 
     def step(self, wait: float = 0.05) -> Optional[dict]:
+        pc = time.perf_counter
+        tm = {"core": 0.0, "on_frame": 0.0, "events": 0.0}
         self._latch_events(None)                 # HTTP results that arrived meanwhile
         first = self.reader.get(timeout=wait)
+        t_start = pc()
         frames = ([first] + self.reader.drain()) if first is not None else []
         robot = self.robot()
         row, t_row = self.stream.latest()
         for f in frames:
             v = self.gate.check(f)
             now = self.clock()
+            t = pc()
             self.latch.on_frame(f.data, v, row, t_row, now, self.gate.fresh(now))
             self.core.on_frame(f.data, v, robot, now, getattr(f, "body", None))
             if self.latch.resume_candidate is not None:   # a re-grip during a hold: resume if the core engaged
                 self.latch.confirm_resume(bool(getattr(self.core, "captured_now", False)), now)
+            tm["core"] += pc() - t
+            t = pc()
             if self.on_frame is not None:
                 self.on_frame(f.data, v, now, self.gate.fresh(now))
+            tm["on_frame"] += pc() - t
+            t = pc()
             self._latch_events(f.data)
             self._core_events()
+            tm["events"] += pc() - t
+        t = pc()
         now = self.clock()
         fresh = self.gate.fresh(now)
         if self.on_step is not None:
@@ -280,6 +294,11 @@ class TeleopClient:
                 self.core.stale()
             if fresh and frames:
                 msg = self._send("alive")        # disarmed: keep-alives with armed: false
+        tm["command_send"] = pc() - t
+        total = pc() - t_start
+        if total > STEP_SLOW_S:                  # stall diagnosis (2026-12-01): which phase held the loop up
+            log.warning("slow teleop step: %.0f ms for %d frame(s): %s", total * 1e3, len(frames),
+                        ", ".join(f"{k} {v * 1e3:.0f} ms" for k, v in tm.items()))
         self.sending = msg is not None
         return msg
 

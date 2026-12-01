@@ -34,6 +34,7 @@ message in ``last_body_error``) and dropped: the frame itself is delivered uncha
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import socket
 import threading
@@ -53,6 +54,8 @@ STALE_S = 0.2           # DEMO.md: recommended freshness timeout on the consumer
 MAX_LATENCY_S = 0.15    # a frame this much later than the session's best (arrival - sample time): stale
 MIN_RATE_HZ = 30.0      # fewer valid frames than this over RATE_WINDOW_S: stale
 RATE_WINDOW_S = 0.5
+log = logging.getLogger("quest_teleop.reader")
+READER_GAP_LOG_S = 0.15  # a gap this long between the reader's lines is logged (stall diagnosis)
 RECOVER_S = 0.5         # good frames needed (continuously) before late / slow input counts as fresh again
 DEFAULT_PORT = 9391
 
@@ -145,10 +148,15 @@ class QuestReader:
                     self.conn += 1
                     self.counts["connects"] += 1
                     self.connected = True
+                    t_prev = None
                     for line in sock.makefile("rb"):
                         if self._stop.is_set():
                             break
                         t = self.clock()
+                        if t_prev is not None and t - t_prev > READER_GAP_LOG_S:   # stall diagnosis (2026-12-01)
+                            log.warning("headset reader: %.0f ms between lines (this thread was not running, or "
+                                        "nothing arrived)", (t - t_prev) * 1e3)
+                        t_prev = t
                         try:
                             data = json.loads(line)
                         except ValueError:
