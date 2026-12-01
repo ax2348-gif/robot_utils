@@ -24,7 +24,64 @@ up / down, default 240 s), `--wait` (quest up waits this long for the stream, de
 URL, when the stack is a sim: A resets it; default `none`), `--reset-timeout` (5 s), `--max-speed` /
 `--max-omega` (the top speed, below; 0.8 m/s, 0.9 rad/s), `--resume-grace` (2 s), `--resume-hold-max` (60 s),
 `--resume-off CLASS,...`, `--no-resume` (the tiered recovery, below), `--operator` (the wrist offsets, below),
-`--name`, `--port` (debug).
+`--control process|thread` (below), `--name`, `--port` (debug).
+
+### Processes (`--control process|thread`)
+
+The teleop's own path runs **in its own process** (`--control process`, the default), alone with its interpreter
+lock. Measured on the two-arm robot (2026-12-01) with everything in one process (~12 threads): ~63 % of a core with
+teleop released, and the loop's per-frame work (0.5 ms on a Mac) took 100–300 ms on the Pi waiting for the GIL and a
+CPU: the input went stale (> 200 ms) every 1–2 s and the WBC disarmed. `--control thread` keeps the single process
+(the tests' `QuestTeleopNode`; the CLI `tools/quest_teleop/teleop.py` is unaffected).
+
+- **Control process** (`control_proc.py`, spawned at node start): the headset reader and its link monitor, the WBC
+  stream (50 Hz), the loop (`TeleopClient.step`: the gate, the latch, the cores, one datagram per batch of frames to
+  the WBC's unix socket), the WBC client (lease, caps, hints, enable, session; its lease renewals, its HTTP actions).
+  The reader, the stream and the loop at SCHED_FIFO `PRIO_TELEOP` (10, below every control loop; macOS: none),
+  1 ms switch interval. Nothing of HTTP, SSE, haptics, the event log or the page in it.
+- **Server process** (`proc_node.py`, `ProcQuestTeleopNode`, the same request API): HTTP, the page, SSE and the
+  rows, the event log, the episodes, the recorder, the haptics (and their arm streams), the sim aids, the operator
+  profiles and the calibration, the operator stream, quest up / down, the WBC poll and its watchdog, the e-stop.
+  Start and Stop are orchestrated here as before (the operator profile, the sim reset, the recorder, the events);
+  their WBC part is a command.
+- **Between them** (`ipc.py`; `common/ipc.py`'s cells in a private tmpfs file and Unix datagram sockets):
+  - server → control: commands, answered (start, stop, `set_mode` / `set_mirror` / `set_elbow_hint` /
+    `set_hint_source` / `set_tether` / `set_headless` / `set_resume` / `set_top_speed`, a sim reset's latch and WBC
+    calls, frames on / off); a refusal comes back as the same 400 / 409.
+  - control → server, one ordered channel, queued in the control process (20000 records) and sent once per loop
+    iteration as one datagram, after the step's datagram to the WBC: the events (with their own time), the buttons
+    (A / B with the latch's state at the press), aborts, enable / disable, faults, auto stops, state changes, the
+    headset's haptics block when it changes; and **only while the server wants them** (an `/oplog/stream`
+    subscriber, a wrist calibration collecting) each headset frame's line as received (6 KB with body tracking: no
+    re-encoding), each datagram and each hint record. The operator stream keeps the in-process order.
+  - shared memory: `live` (client state, armed, tier, engaged hands, pairing, operator input, the latch's X flag;
+    written when it changes: haptics, sim aids, episodes, the watchdog), `snap` (the control side of `/state` and the
+    teleop config; 20 Hz for 3 s after a `/state` read, else 1 Hz, and after every command), `wbc` (the newest WBC
+    row, 50 Hz: haptics' limits, the ghost, the sim reset's `est_reset`), `rows` (the 20 Hz rows).
+- **Failures.** The control process writes a heartbeat every loop iteration (≤ 20 ms). Missing for 1 s: an error
+  event and `/state process.control.stalled` (the WBC already disarmed on stale input). Missing for 5 s it is killed;
+  gone (killed or exited): teleop is stopped here (the episode aborted, `teleop_stop` with `control process lost`,
+  the recorder stopped) and the WBC let go with the lease token the start returned (`POST /disable`, `DELETE
+  /lease`), then a new control process is started (1 s later; at most 5 in 60 s, then `process.control.fault` until
+  the node restarts). Start teleop again. The e-stop goes from the server process to the arm, the swerve and the WBC
+  directly: it works with the control process gone. The server process gone: the control process stops teleop
+  (disable, release) and ends.
+- **`/state`** keeps its shape (the snapshot's parts where they were); added in both modes: `timing` (the loop's:
+  per step with frames the work and the oldest frame's age when its datagram left (arrival → sent: the input's delay
+  through the node), `overruns` (age > 50 ms), `gaps` (no loop iteration for 100 ms), maxima since Start and the last
+  10 s: `recent` with mean / p99 / max) and `process` (`mode`; `server` and `control`: `pid`, `cpu_pct` (% of one
+  core over ≥ 1 s), `threads`; the control's `alive`, `heartbeat_age`, `stalled`, `snapshot_age`, `restarts`,
+  `lost`, `fault`, `ipc` (the loop's IPC cost per iteration: `after_mean_us`, `after_cpu_mean_us`, `after_max_ms`,
+  the snapshot's `snap_cpu_s` over `snap_writes`), `data` (queued, sent, batches, dropped); the server's
+  `event_lag_ms` (an event's delay through the channel), `pump_max_ms`, `data` (frames, records, messages)). `diag`
+  and `realtime` are the control process's.
+- **Measured on the Mac** (M-series, macOS, fake WBC and a 72 Hz fake headset with body tracking, 5.9 KB frames, a
+  page reading `/state` at 1 Hz; `ps` CPU, % of one core): thread: 7.7 % released, 18.6 % engaged, 25.8 % engaged
+  with an `/oplog/stream` subscriber; process: server 1.3 % + control 9.9 % released, 1.7 % + 19 % engaged, 5 % +
+  16–19 % engaged with a subscriber. The loop's step (0.5–1.5 ms) and the frame age at send (~2 ms mean, ~3.5 ms p99)
+  are the same in both modes. The IPC: a command's round trip 0.06 ms, an event's delay 0.4–0.5 ms, ~0.1 ms of the
+  loop thread's CPU per iteration (the snapshot ~0.2 ms each at 20 Hz while read). The Pi is to be measured with
+  `/state` `timing` and `process`.
 
 **Tiered recovery** (tools/quest_teleop/README.md, "Hold and re-grip"). A transient dropout (stale, late or slow
 input, a gap, an unfocused frame, the left controller briefly off, the WBC rows stale, the WBC's own short dropout:
@@ -478,7 +535,7 @@ per cue (plays it even when off; a level cue as a 1 s pulse). `POST /haptics/con
 
 | | |
 |---|---|
-| `GET /state` | `state` (client state), `error`, `teleop` (with `armed`, `arm_seq`, `disarm_reason`, `disabled_by_x`, `tier`: `tier` armed / hold / disarmed, `why`, `hold` (`cause`, `class`, `since_s`, `cause_present_s`, `resumable`, `released`, `refusals`, `last_refused`), `resumes`, `config`; `input`: fresh, why, latency, rate), `headset` (with `battery`, `body`), `battery_pct`, `wbc` (echo of its `/state`, 1 Hz, with `armed`, `disarm_reason`, and stream age), `lease` (the WBC's), `estop` (the WBC's), `ctl` (the headset command: busy, rc, output lines), `config`, `latest` (row), `events` |
+| `GET /state` | `state` (client state), `error`, `timing` and `process` ("Processes"), `teleop` (with `armed`, `arm_seq`, `disarm_reason`, `disabled_by_x`, `tier`: `tier` armed / hold / disarmed, `why`, `hold` (`cause`, `class`, `since_s`, `cause_present_s`, `resumable`, `released`, `refusals`, `last_refused`), `resumes`, `config`; `input`: fresh, why, latency, rate), `headset` (with `battery`, `body`), `battery_pct`, `wbc` (echo of its `/state`, 1 Hz, with `armed`, `disarm_reason`, and stream age), `lease` (the WBC's), `estop` (the WBC's), `ctl` (the headset command: busy, rc, output lines), `config`, `latest` (row), `events` |
 | `GET /events` | SSE of `/state` |
 | `GET /fields`, `GET /stream` | rows every 50 ms: client state, sending, headset link (connected, rate, age, focus, XR state), per hand valid / engaged / gripper, engagements, targets sent, the WBC's state / base mode / limited / limited_by / row age, base pose, EE commanded / target / sent, base hint, head, stick offset; appended: `armed`, `wbc_armed`, `quest_latency`, `quest_rate_short`, `battery_pct` |
 | `POST /start`, `POST /stop` | teleop (409 with the WBC's reason); Start is not live (Y arms) |
@@ -546,7 +603,13 @@ one does not stop the others), Start not live, X disabling without the watchdog 
 the node, armed / latency / battery in `/state` and the stream. `tests/test_quest_swivel.py`: the elbow-swivel hint
 over the fake headset's scripted elbow (sign and magnitude, straight and mirrored, the vertical arm, a new seq per
 engagement, omitted without a valid body, held while straight, toggle off = the old datagrams, the node's toggle
-and state, end to end). `tests/test_quest_resume.py`: the tiered recovery (latch level on the fake rig, plus the
+and state, end to end). `tests/test_quest_teleop_proc.py`: `--control process` against the
+same fakes: `/state` and the rows from the control process, start / arm / engage / stop with the events and the
+timing, every setting as a command (400s kept), the operator stream in order (every frame and datagram, the armed
+event before the first armed datagram; nothing forwarded without a subscriber), haptics and the calibration's frames,
+the sim reset through the control process's latch and WBC client, a killed control process (teleop stopped, the WBC
+disabled and released, the e-stop still reaching the WBC, restarted, Start again), the IPC's round trip.
+`tests/test_quest_resume.py`: the tiered recovery (latch level on the fake rig, plus the
 node's `held` / `resumed` / `escalated` events, `/state` `teleop.tier`, `set_resume`). `tests/test_quest_wrist.py`: the wrist point
 (a turn about it gives no translation, translation one to one, clutch invariance, zero = the grip-origin targets
 exactly, a mid-engagement config change moves nothing, the physical hand's offset straight and mirrored), the
@@ -562,5 +625,8 @@ the fake WBC the selection applied at Start only (`teleop_start`'s `operator`, a
 gained observer hooks for the node (`TeleopClient.on_frame` / `on_step` / `on_event`), the latch an `inhibit` (no Y
 press arms while set: the sim reset) and `episodes.py` (the A / B press rules, pure). In the node: `eventlog.py`
 (the event log), `oplog.py` (the operator stream), `episodes.py` (the episode states and the sim reset),
-`operators.py` (the operator profiles), `wrist_calib.py` (the live and offline wrist calibration). Moving the client core into the package is planned once the velocity
+`operators.py` (the operator profiles), `wrist_calib.py` (the live and offline wrist calibration); `proc_node.py`,
+`control_proc.py`, `ipc.py` (the two processes, "Processes"). `node.py`'s `start_teleop` / `stop_teleop` orchestrate;
+`_control_start` / `_control_detach` / `_control_stop` are the teleop's own part (in-process, or the control
+process's commands). Moving the client core into the package is planned once the velocity
 feedforward work on `body_frozen.py` / `wbc_client.py` has landed.

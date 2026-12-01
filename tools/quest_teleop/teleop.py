@@ -154,6 +154,7 @@ class TeleopClient:
         self.clock = clock
         self.sending = False
         self.sent_log: Optional[list] = None   # tests: every datagram sent
+        self.step_stats: Optional[tuple] = None   # the newest step with frames: (work s, frames, oldest arrival)
         # observers (the teleop node's event log and episodes; all called on the loop's thread):
         # on_frame(frame, verdict, now, fresh) after the latch and the core saw a frame, before its latch events;
         # on_step(now, fresh, why_stale) once per step before the latch's tick;
@@ -300,6 +301,8 @@ class TeleopClient:
             log.warning("slow teleop step: %.0f ms for %d frame(s): %s", total * 1e3, len(frames),
                         ", ".join(f"{k} {v * 1e3:.0f} ms" for k, v in tm.items()))
         self.sending = msg is not None
+        if frames:                               # the node's loop timing: work, frames, the oldest one's arrival
+            self.step_stats = (total, len(frames), frames[0].arrived)
         return msg
 
     def close(self) -> None:
