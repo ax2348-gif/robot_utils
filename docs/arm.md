@@ -528,8 +528,8 @@ socket `<arm>.sock`, its description frame (`arm_in_base`), and for a mirrored a
 kinematics (IK, track, servo, geometry; the planner process too). A one-arm robot's arm serves any instance name.
 A mirrored arm or a `sim_only` robot refuses hardware (a real mirrored arm needs a per-joint sign map in the
 driver), and so does an arm of another type without a hardware file (the arm entry's `hw:`). With one (the OpenArm:
-`--name arm_left --robot openarm_bimanual`), the node drives it through rebot_ctl's RebotArm from that file; its one
-gain profile is `safe`. docs/plans/bimanual_and_robot_swap.md, src/robot_utils/robots/openarm/README.md.
+`--name arm_left --robot openarm_bimanual`), the node drives it through rebot_ctl's RebotArm from that file; its gain
+profiles are `soft` (production, the default) and `safe` (the file's `profiles:` block over its own gains). docs/plans/bimanual_and_robot_swap.md, src/robot_utils/robots/openarm/README.md.
 
 ## Config changes
 

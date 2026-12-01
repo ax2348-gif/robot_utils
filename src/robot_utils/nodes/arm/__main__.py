@@ -45,8 +45,9 @@ def hardware_type(robot, arm, arm_type, sim: bool):
                          "here (sim only); use --sim")
     import dataclasses
 
-    from ...robots.arm_types import hw_config
-    return dataclasses.replace(arm_type, hw_yaml=hw_config(arm.hw))
+    from ...robots.arm_types import hw_config, hw_profile_names
+    profiles = {n: hw_config(arm.hw, n) for n in hw_profile_names(arm.hw)}
+    return dataclasses.replace(arm_type, hw_yaml=profiles.get("soft", profiles["safe"]), hw_profiles=profiles)
 
 
 def hardware_factory(hw_yaml: str, channel=None):
@@ -59,8 +60,8 @@ def hardware_factory(hw_yaml: str, channel=None):
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--profile", default=None, choices=["soft", "safe"],
-                   help="gain profile at start (default soft; an arm with its own hardware file, the OpenArm: safe, "
-                        "its only one)")
+                   help="gain profile at start (default soft; an arm with its own hardware file, the OpenArm: its "
+                        "file's profiles, soft when it has one, else safe)")
     p.add_argument("--channel", default=None,
                    help="the bus: a serial bridge (/dev/...) or a SocketCAN interface (can0) (default: the hardware "
                         "yaml's serial_by_id / channel)")

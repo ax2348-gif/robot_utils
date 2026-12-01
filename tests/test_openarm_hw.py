@@ -105,7 +105,8 @@ def test_hardware_type_gates():
     assert not oa.sim_only
     left = oa.arm("arm_left")
     t = hardware_type(oa, left, left.arm_type(), sim=False)
-    assert t.hw_yaml == hw_config(left.hw) and t.dof == 7
+    assert t.hw_yaml == hw_config(left.hw, "soft") and t.dof == 7                # soft, production, the default
+    assert t.hw_profiles == {"safe": hw_config(left.hw), "soft": hw_config(left.hw, "soft")}
     assert hardware_type(oa, left, left.arm_type(), sim=True).hw_yaml is None     # the sim: the type's own gains
     with pytest.raises(ValueError, match="no hardware file"):
         nohw = dataclasses.replace(left, hw=None)
@@ -215,10 +216,8 @@ from robot_utils.nodes.arm.bus import HardwareBus, ReadLate
 factory = hardware_factory(C.PROFILES[C.DEFAULT_PROFILE], None)
 bus = factory()
 p = C.load_profile('safe')
-try:
-    C.load_profile('soft'); soft = 'loaded'
-except ValueError as e:
-    soft = str(e)
+ps = C.load_profile('soft')
+soft = {"kp": ps.kp.tolist(), "kd": ps.kd.tolist(), "g": [ps.g_kp, ps.g_kd], "tau_scale": ps.tau_scale.tolist()}
 tau, g_tau = C.motor_torque_limits()
 before = list(LOG)
 bus.connect()
@@ -232,16 +231,18 @@ for _ in range(3):
 z = np.zeros(7)
 bus.send(z, z, z, z, z, 0.0, 0.0, 0.0, 0.0, 0.0)
 r2 = bus.read()
-print(json.dumps({"N": C.N, "profiles": list(C.PROFILES), "default": C.DEFAULT_PROFILE, "file_is_hw": C.PROFILES['safe'] == t.hw_yaml,
+print(json.dumps({"N": C.N, "profiles": list(C.PROFILES), "default": C.DEFAULT_PROFILE, "file_is_hw": C.PROFILES['soft'] == t.hw_yaml,
     "kp": p.kp.tolist(), "kd": p.kd.tolist(), "g": [p.g_kp, p.g_kd], "tau_scale": p.tau_scale.tolist(), "soft": soft,
     "tau": tau.tolist(), "g_tau": g_tau, "func": factory.func.__name__, "made": FakeController.made,
     "before": before, "log": LOG, "pipelined": bus.pipelined, "source": bus.position_source,
     "names": bus.names, "q": r.q.tolist(), "q_mot": r.q_mot.tolist(), "g_q": r.g_q, "q2": r2.q.tolist(),
     "gap_max": C.GAP_MAX, "limits_j1": list(bus.setpoint_limits['joint1'])}))
 """)
-    assert out["N"] == 7 and out["profiles"] == ["safe"] and out["default"] == "safe" and out["file_is_hw"]
+    assert out["N"] == 7 and out["profiles"] == ["safe", "soft"] and out["default"] == "soft" and out["file_is_hw"]
     assert out["kp"] == SAFE_KP and out["kd"] == SAFE_KD and out["g"] == [2.39, 0.1] and out["tau_scale"] == [0.85] * 7
-    assert "unknown gain profile 'soft'" in out["soft"]
+    # soft (production, 2026-12-01): J1-J4 kp 40 kd 3.0 (Anvil's teleop kd), J5-J7 as safe, the gripper 4.78 / 0.04
+    assert out["soft"] == {"kp": [40.0] * 4 + SAFE_KP[4:], "kd": [3.0] * 4 + SAFE_KD[4:], "g": [4.78, 0.04],
+                           "tau_scale": [0.85] * 7}
     assert out["tau"] == [40.0, 40.0, 27.0, 27.0, 7.0, 7.0, 7.0] and out["g_tau"] == 7.0
     assert out["func"] == "HardwareBus" and out["before"] == []               # building it touches nothing
     assert out["made"] == [["socketcan", "can_arm_l"]]                             # SocketCAN can_arm_l, one controller
@@ -274,8 +275,8 @@ print(json.dumps({"err": err, "closed": bus.arm._ctrl_map == {}}))
 
 def test_arm_node_cli_builds_the_openarm_hardware_bus_on_can_arm_l():
     """``python -m robot_utils.nodes.arm --name arm_left --robot openarm_bimanual`` builds the HardwareBus factory for
-    the left arm's file on can_arm_l with the safe profile (the node itself is stubbed: nothing runs); ``--profile soft``
-    and a mirrored or sim-only arm are refused."""
+    the left arm's file on can_arm_l with the soft profile, the default (the node itself is stubbed: nothing runs);
+    ``--profile safe`` its safe file; an unknown profile and a mirrored or sim-only arm are refused."""
     code = r"""
 import json, sys, types
 from robot_utils.nodes.arm import __main__ as M
@@ -299,11 +300,13 @@ except Stop as e:
     assert r.returncode == 0, r.stderr[-3000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     left = robots.load("openarm_bimanual").arm("arm_left")
-    assert out["func"] == "HardwareBus" and out["args"] == [hw_config(left.hw)] and out["kw"] == {"channel": None}
-    assert out["profile"] == "safe" and out["urdf"] == left.urdf_path()
+    assert out["func"] == "HardwareBus" and out["args"] == [hw_config(left.hw, "soft")] and out["kw"] == {"channel": None}
+    assert out["profile"] == "soft" and out["urdf"] == left.urdf_path()
     r = subprocess.run([sys.executable, "-c", code, "--name", "arm_left", "--robot", "openarm_bimanual",
-                        "--profile", "soft"], capture_output=True, text=True, env=_env())
-    assert r.returncode == 2 and "gain profile 'soft' not available on hardware" in r.stderr
+                        "--profile", "safe"], capture_output=True, text=True, env=_env())
+    assert r.returncode == 0, r.stderr[-3000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["args"] == [hw_config(left.hw)] and out["profile"] == "safe"
     r = subprocess.run([sys.executable, "-c", code, "--name", "arm_right", "--robot", "rebot_bimanual"],
                        capture_output=True, text=True, env=_env())
     assert r.returncode == 2 and "sim only" in r.stderr

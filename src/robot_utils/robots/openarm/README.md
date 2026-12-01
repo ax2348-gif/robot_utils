@@ -29,16 +29,16 @@ python -m robot_utils.nodes.arm --name arm_left --robot openarm_bimanual      # 
   never above the models' (DM8009 40 N m, DM4340 27, DM4310 7).
 - **Gravity:** the per-arm URDF, gravity -z in base_link (the torso mount); `tau_scale` 0.85 on every joint (the owner's estimate on the real arm; the full model torque overcompensated), not yet measured per joint.
 
-Gains (the hardware file; the sim keeps `arm_type.yaml`'s): the one profile, `safe`, mapped by role from the reBot's
-safe profile (`rebot_ctl/config/rebotarm_dm_safe.yaml`).
+Gains (the hardware file; the sim keeps `arm_type.yaml`'s): two profiles, `soft` (production, the default on hardware,
+2026-12-01) and `safe` (the file's own gains, the fallback: `--profile safe` or the arm page). `soft` is the file's
+`profiles:` block, per-joint overrides of `safe` (robots/arm_types.py `hw_config`). kd: Anvil's (anvil-loader); the
+reBot-mapped kd 8 / 2 chattered (8 is beyond the MIT kd range 0..5).
 
-| joints | motor | kp | kd | from the reBot's safe |
-|---|---|---|---|---|
-| J1-J4 | DM8009, DM4340 | 12 | 8 | joints 1-3 (4340P) |
-| J5-J7 | DM4310 | 18 | 2 | joints 4-6 (4310) |
-| gripper | DM4310 | 2.39 | 0.1 | kp: its gripper 0.5 x (17.50 / 8)^2 (`../grippers.py` anvil); kd: Anvil's homing value (the scaled 4.78 buzzed) |
-
-The gripper's kd / kp is 2 s, as the reBot's safe: it closes slowly under these gains.
+| joints | motor | soft kp / kd | safe kp / kd |
+|---|---|---|---|
+| J1-J4 | DM8009, DM4340 | 40 / 3.0 (Anvil's teleop kd) | 12 (the reBot safe's) / 2.75, 2.5, 0.7, 0.4 (Anvil's homing) |
+| J5-J7 | DM4310 | as safe | 18 (the reBot safe's) / 0.7, 0.6, 0.5 (Anvil's homing) |
+| gripper | DM4310 | 4.78 (the sim's) / 0.04 (Anvil's teleop) | 2.39 / 0.1 (Anvil's homing) |
 
 **Before the first enable:**
 

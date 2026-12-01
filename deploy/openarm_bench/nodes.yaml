@@ -1,6 +1,6 @@
 # The OpenArm bench node registry (feat/openarm-hw; until the OpenArm merges into the robot's one checkout):
 # the packaged frontend/nodes.yaml with the OpenArm's left arm node (arm_left) added and the description and the WBC on
-# the OpenArm profile (the WBC with the right arm and the base slots empty: the left arm alone, on the bench).
+# the OpenArm profile (the WBC with the base slot empty: both arms, the base not driven until its slot is filled on the WBC page).
 # The reBot's own entries stay (arm, swerve, ...: both arms can coexist). Used by the landing page run from this
 # checkout (deploy/openarm_bench/README.md).
 #
@@ -46,6 +46,8 @@ nodes:
   # arm_left: the OpenArm's left arm (Anvil OpenArm v2) on can_arm_l (tools/can_setup), the safe gains
   # (robots/openarm/hw/openarm_v2_left.yaml). Starting it moves nothing: the motors stay off until enabled.
   - {name: arm_left, kind: arm, start: {module: robot_utils.nodes.arm, args: [--robot, openarm_bimanual]}}
+  # arm_right: the OpenArm's right arm on can_arm_r (the same motors and IDs on its own bus)
+  - {name: arm_right, kind: arm, start: {module: robot_utils.nodes.arm, args: [--robot, openarm_bimanual]}}
   - {name: estimator, kind: estimator, start: {module: robot_utils.nodes.estimator}}
   - {name: description, kind: description, start: {module: robot_utils.nodes.description, args: [--robot, openarm_bimanual]}}
   - {name: pose_servo, kind: pose_servo, start: {module: robot_utils.nodes.pose_servo}}
@@ -54,7 +56,7 @@ nodes:
   # address is set here) and <runtime>/robot/wbc.target.sock.
   # --udp-host: the Pi's robot-LAN address (eth0, the onboard router; 2026-11-21) for off-robot clients (the Mac's
   # teleop.py); never 0.0.0.0 or Tailscale. Keep it DHCP-reserved on the router, or update it here.
-  - {name: wbc, kind: wbc, start: {module: robot_utils.nodes.wbc, args: [--udp-host, 192.168.8.209, --robot, openarm_bimanual, --model, local, --empty, 'arm_right,base']}}
+  - {name: wbc, kind: wbc, start: {module: robot_utils.nodes.wbc, args: [--udp-host, 192.168.8.209, --robot, openarm_bimanual, --model, local, --empty, base]}}
   # quest_teleop: whole-body teleop from the Quest headset through the wbc above (docs/quest_teleop_node.md): its
   # datagrams go to wbc.target.sock. The headset by `ssh quest` (this machine's ~/.ssh/config); --ar :80 = the robot
   # AR view at this frontend, at the robot's address toward the headset. Starting it moves nothing (Start on its page).

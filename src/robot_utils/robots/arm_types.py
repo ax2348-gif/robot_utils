@@ -51,6 +51,9 @@ class ArmType:
     # the arm's hardware file, resolved (hw_config): set by the arm node's __main__ on hardware only; then arm/config.py
     # takes the gain profile ("safe") and the motor models from it. None: a simulated arm (the gains above)
     hw_yaml: Optional[str] = None
+    # its gain profiles on hardware, each a resolved file (hw_config(ref, profile)): "safe" (the file's own gains) and
+    # the file's ``profiles:`` (e.g. "soft", production)
+    hw_profiles: Optional[dict] = None
 
     def public(self) -> dict:
         return asdict(self)
@@ -90,11 +93,20 @@ def current() -> Optional[dict]:
     return json.loads(s) if s else None
 
 
-def hw_config(ref: str) -> str:
+def hw_profile_names(ref: str) -> list:
+    """The gain profiles of an arm's hardware file: "safe" (its own MIT gains) and its ``profiles:`` keys."""
+    from ..nodes.description.model import resolve_file
+    raw = yaml.safe_load(resolve_file(ref).read_text()) or {}
+    return ["safe", *[str(k) for k in (raw.get("profiles") or {}) if str(k) != "safe"]]
+
+
+def hw_config(ref: str, profile: str = "safe") -> str:
     """An arm's hardware file (rebot_ctl's RebotArm format; ``<package>:<path>`` or a path, e.g.
-    ``robot_utils:robots/openarm/hw/openarm_v2_left.yaml``) as a file RebotArm can read: its ``urdf_path``, a package
-    path, made absolute (RebotArm resolves a relative one against rebot_ctl's root). Written to a cache file named by
-    its content; the file itself when its urdf_path is already absolute."""
+    ``robot_utils:robots/openarm/hw/openarm_v2_left.yaml``) as a file RebotArm can read, for one gain profile: its
+    ``urdf_path``, a package path, made absolute (RebotArm resolves a relative one against rebot_ctl's root); its
+    ``profiles:`` block removed, and for a profile other than "safe" (the file's own gains) that block's per-joint MIT
+    overrides (``{joint: {kp, kd}}``) applied. Written to a cache file named by its content; the file itself when there
+    is nothing to change."""
     import hashlib
     import tempfile
     from pathlib import Path
@@ -102,11 +114,27 @@ def hw_config(ref: str) -> str:
     from ..nodes.description.model import resolve_file
     src = resolve_file(ref)
     raw = yaml.safe_load(src.read_text()) or {}
+    profiles = raw.pop("profiles", None) or {}
     urdf = raw.get("urdf_path")
-    if not urdf or Path(str(urdf)).is_absolute():
+    if profile != "safe":
+        if profile not in profiles:
+            raise ValueError(f"{ref}: no gain profile {profile!r} (have safe, {', '.join(map(str, profiles))})")
+        over = profiles[profile] or {}
+        joints = {j.get("name"): j for j in raw.get("joints") or []}
+        for name, g in over.items():
+            if name not in joints:
+                raise ValueError(f"{ref}: profile {profile!r} names an unknown joint {name!r}")
+            mit = joints[name].setdefault("MIT", {})
+            for k, v in (g or {}).items():
+                if k not in ("kp", "kd"):
+                    raise ValueError(f"{ref}: profile {profile!r} joint {name!r}: only kp / kd, not {k!r}")
+                mit[k] = float(v)
+    elif (not urdf or Path(str(urdf)).is_absolute()) and not profiles:
         return str(src)
-    raw["urdf_path"] = str(resolve_file(str(urdf)))
-    text = f"# generated from {src} by robots/arm_types.py hw_config: urdf_path resolved\n" + yaml.safe_dump(raw, sort_keys=False)
+    if urdf and not Path(str(urdf)).is_absolute():
+        raw["urdf_path"] = str(resolve_file(str(urdf)))
+    text = (f"# generated from {src} by robots/arm_types.py hw_config: profile {profile}, urdf_path resolved\n"
+            + yaml.safe_dump(raw, sort_keys=False))
     d = Path(tempfile.gettempdir()) / "robot_utils-hw"
     d.mkdir(parents=True, exist_ok=True)
     p = d / f"{src.stem}-{hashlib.sha256(text.encode()).hexdigest()[:12]}.yaml"

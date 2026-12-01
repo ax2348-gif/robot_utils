@@ -43,12 +43,13 @@ N = 6 if ARM_TYPE is None else int(ARM_TYPE["dof"])   # arm joints (the gripper 
 PROFILES = {"soft": "rebotarm_dm_soft.yaml", "safe": "rebotarm_dm_safe.yaml"}
 DEFAULT_PROFILE = "soft"
 # Another arm type on hardware (the OpenArm): its arm's hardware file (robots/arm_types.py hw_config; the arm node's
-# __main__ puts it in the type) is its one gain profile, ``safe``, and names its motor models. A simulated arm of
+# __main__ puts it in the type) names its motor models; its gain profiles are ``safe`` (the file's own gains) and its
+# ``profiles:`` block's (``soft``, production: the default when present), each a resolved file. A simulated arm of
 # another type has no file: its type's gains under any profile name (load_profile).
 HW_YAML = None if ARM_TYPE is None else ARM_TYPE.get("hw_yaml")
 if HW_YAML:
-    PROFILES = {"safe": HW_YAML}
-    DEFAULT_PROFILE = "safe"
+    PROFILES = dict(ARM_TYPE.get("hw_profiles") or {"safe": HW_YAML})
+    DEFAULT_PROFILE = "soft" if "soft" in PROFILES else "safe"
 
 # Gripper: module 1, 16 teeth pinion (pitch radius 8 mm) driving both racks.
 PITCH_RADIUS = 0.008                 # m
