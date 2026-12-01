@@ -269,7 +269,9 @@ class WbcNode:
         (default: the given model's, else the robot profile's); ``slots``: the slot state as is (the control
         process)."""
         self.cfg: Config = make_config({**robot_wbc_defaults(robot), **(config or {})})
-        warn = check_startup_lead_torque(self.cfg.lead_torque, robot)
+        specs = profile_specs or (model.ee_specs if model is not None else ())
+        other = any(getattr(e, "arm_type", None) not in (None, "rebot") for e in specs)   # (the control process
+        warn = check_startup_lead_torque(self.cfg.lead_torque, robot, other_type=other or None)   # has no robot name)
         if warn:
             log.warning("lead_torque: %s", warn)
         self.lead_binds = 0                 # ticks the lead bound bound (any joint; since start)

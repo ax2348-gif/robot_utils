@@ -229,7 +229,7 @@ def fit(v, n: int) -> np.ndarray:
     return v[:n] if len(v) >= n else np.concatenate([v, np.full(n - len(v), v[-1])])
 
 
-def check_startup_lead_torque(lead_torque, robot=None) -> Optional[str]:
+def check_startup_lead_torque(lead_torque, robot=None, other_type: Optional[bool] = None) -> Optional[str]:
     """The start-up check of ``lead_torque`` against the default gains: for the reBot (its default profile is the gains
     it runs) a ValueError; for a robot with another arm type (the OpenArm) those defaults are the reBot's, not its
     arms': only a warning text (the arms' own gains arrive at enable, and the lead is clamped at the arm's max_lead
@@ -239,7 +239,9 @@ def check_startup_lead_torque(lead_torque, robot=None) -> Optional[str]:
         check_lead_torque(lead_torque, kp0, ml0)
     except ValueError as e:
         from ...robots import load
-        if any(getattr(a, "type", "rebot") not in (None, "rebot") for a in load(robot).arms):
+        if other_type is None:                    # ``other_type``: known from the model's EEs (the control process)
+            other_type = any(getattr(a, "type", "rebot") not in (None, "rebot") for a in load(robot).arms)
+        if other_type:
             return f"{e} (the reBot's default gains: this robot's arms report theirs at enable)"
         raise
     return None
