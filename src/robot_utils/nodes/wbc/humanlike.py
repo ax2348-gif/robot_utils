@@ -41,6 +41,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
+
+from . import vec as V
 import pinocchio as pin
 
 from . import swivel_geom as SG
@@ -64,18 +66,18 @@ def seg_closest(p0, p1, q0, q1) -> tuple[float, float, float]:
         t, s = 0.0, min(max(-c / a, 0.0), 1.0) if a > 1e-12 else 0.0
     elif t > 1.0:
         t, s = 1.0, min(max((b - c) / a, 0.0), 1.0) if a > 1e-12 else 0.0
-    return float(np.linalg.norm((p0 + s * d1) - (q0 + t * d2))), s, t
+    return float(V.norm((p0 + s * d1) - (q0 + t * d2))), s, t
 
 
 def swivel_frame(S, W):
     """(axis, r0, r1): the S-W axis, the world's down projected normal to it (the swivel's zero) and axis x r0."""
     a = W - S
-    a = a / max(np.linalg.norm(a), 1e-9)
+    a = a / max(V.norm(a), 1e-9)
     r0 = DOWN - (DOWN @ a) * a
-    if np.linalg.norm(r0) < 1e-3:                                 # the arm along the vertical: x as the reference
+    if V.norm(r0) < 1e-3:                                 # the arm along the vertical: x as the reference
         r0 = np.array([1.0, 0.0, 0.0]) - a[0] * a
-    r0 = r0 / np.linalg.norm(r0)
-    return a, r0, np.cross(a, r0)
+    r0 = r0 / V.norm(r0)
+    return a, r0, V.cross(a, r0)
 
 
 def swivel_angle(S, E, W, sign: float) -> float:
@@ -89,13 +91,13 @@ def swivel_angle(S, E, W, sign: float) -> float:
 def swivel_angles(S, E, W, sign: float) -> np.ndarray:
     """``swivel_angle`` over rows of points (n, 3)."""
     a = W - S
-    a = a / np.maximum(np.linalg.norm(a, axis=1, keepdims=True), 1e-9)
+    a = a / np.maximum(V.norm(a, axis=1, keepdims=True), 1e-9)
     r0 = DOWN - (a @ DOWN)[:, None] * a
-    flat = np.linalg.norm(r0, axis=1) < 1e-3
+    flat = V.norm(r0, axis=1) < 1e-3
     if flat.any():
         r0[flat] = np.array([1.0, 0.0, 0.0]) - a[flat, :1] * a[flat]
-    r0 = r0 / np.linalg.norm(r0, axis=1, keepdims=True)
-    r1 = np.cross(a, r0)
+    r0 = r0 / V.norm(r0, axis=1, keepdims=True)
+    r1 = V.cross(a, r0)
     p = E - S
     return np.arctan2(sign * np.sum(p * r1, axis=1), np.sum(p * r0, axis=1))
 
@@ -104,15 +106,15 @@ def swivel_target(S, E, W, u, sign: float, lo: float, hi: float, beta: float, n:
     """ψ* (rad): the swivel in [lo, hi] maximising the wrist's velocity transmission along u on the 4-joint
     model (the soft argmax, continuous in its inputs)."""
     a, r0, r1 = swivel_frame(S, W)
-    L1, L2, d = np.linalg.norm(E - S), np.linalg.norm(W - E), np.linalg.norm(W - S)
+    L1, L2, d = V.norm(E - S), V.norm(W - E), V.norm(W - S)
     x = (L1 * L1 - L2 * L2 + d * d) / (2 * d)
     r = math.sqrt(max(L1 * L1 - x * x, 1e-8))
     psi = np.linspace(lo, hi, n)
     Es = S + x * a + r * (np.cos(psi)[:, None] * r0 + (sign * np.sin(psi))[:, None] * r1)
-    nx = np.cross(Es - S, W - Es)
-    nx /= np.maximum(np.linalg.norm(nx, axis=1, keepdims=True), 1e-9)
-    c = np.cross(nx, W - Es)
-    mval = (c @ u) ** 2 + float(np.linalg.norm(np.cross(W - S, u)) ** 2)
+    nx = V.cross(Es - S, W - Es)
+    nx /= np.maximum(V.norm(nx, axis=1, keepdims=True), 1e-9)
+    c = V.cross(nx, W - Es)
+    mval = (c @ u) ** 2 + float(V.norm(V.cross(W - S, u)) ** 2)
     w = np.exp(beta * (mval / max(float(mval.max()), 1e-12) - 1.0))
     return float(w @ psi / w.sum())
 
@@ -230,7 +232,7 @@ class Humanlike:
         for cn, j0, j1, rad, trim in self.arms[name].capsules:
             p0, J0 = self._p(j0)
             p1, J1 = self._p(j1)
-            L = float(np.linalg.norm(p1 - p0))
+            L = float(V.norm(p1 - p0))
             f = max(0.0, 1.0 - trim / L) if L > 1e-9 else 1.0      # trimmed short of the far end
             out.append((cn, p0, p0 + f * (p1 - p0), J0, J0 + f * (J1 - J0), rad))
         return out
@@ -388,13 +390,13 @@ class Humanlike:
                 return np.array([x + cy * p[0] - sy * p[1], y + sy * p[0] + cy * p[1], p[2]])
             point = world(cfg.swivel_torso if cfg.swivel_dir == "torso" else cfg.swivel_head)
             u = point - W
-            u = u / max(np.linalg.norm(u), 1e-9)
+            u = u / max(V.norm(u), 1e-9)
             if cfg.swivel_dir == "motion":
-                sp = float(np.linalg.norm(v_hand))
+                sp = float(V.norm(v_hand))
                 al = min(1.0, sp / 0.05)
                 if sp > 1e-6:
                     u = (1 - al) * u + al * v_hand / sp
-                    u = u / max(np.linalg.norm(u), 1e-9)
+                    u = u / max(V.norm(u), 1e-9)
             lo, hi = math.radians(cfg.swivel_range[0]), math.radians(cfg.swivel_range[1])
             # down: the relaxed arm, the elbow hanging below the S-W line (psi 0 is the world's down projected onto
             # its normal plane), within the range; else the transmission-maximising swivel toward u
