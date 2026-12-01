@@ -14,7 +14,6 @@ Threads:
 from __future__ import annotations
 
 import dataclasses
-import faulthandler
 import gc
 import logging
 import math
@@ -46,15 +45,14 @@ from .wrist_calib import Calibration
 log = logging.getLogger("quest_teleop")
 
 ROW_PERIOD = 0.05            # 20 Hz rows
-STALL_DUMP_S = 0.25          # the loop silent this long: faulthandler dumps every thread's stack to stderr (the journal)
 GC_SLOW_S = 0.05             # a garbage collection this long is logged
 
 
 class StallDiag:
     """Self-diagnosis of process stalls (2026-12-01: headset frames waited 250-380 ms in the socket every few seconds
-    while an independent reader saw none): garbage collections slower than ``GC_SLOW_S`` are counted and logged, and a
-    C-level watchdog (``faulthandler.dump_traceback_later``, re-armed every loop iteration; it needs no GIL) dumps all
-    threads' stacks when the loop is silent for ``STALL_DUMP_S``."""
+    while an independent reader saw none): garbage collections slower than ``GC_SLOW_S`` are counted and logged (on
+    /state ``diag``). A faulthandler stack-dump watchdog found the cause (the loop inside numpy's OpenBLAS, fixed by
+    single-threaded BLAS: robot_utils/__init__.py) and then segfaulted the node: never re-add one."""
 
     def __init__(self):
         self.gc_t0 = None
@@ -78,20 +76,6 @@ class StallDiag:
                             "collected": info.get("collected")}
             log.warning("slow garbage collection: %.0f ms (generation %s, collected %s)", dt * 1e3,
                         info.get("generation"), info.get("collected"))
-
-    @staticmethod
-    def arm():
-        try:
-            faulthandler.dump_traceback_later(STALL_DUMP_S, repeat=False, file=sys.stderr, exit=False)
-        except (RuntimeError, ValueError, OSError):
-            pass
-
-    @staticmethod
-    def disarm():
-        try:
-            faulthandler.cancel_dump_traceback_later()
-        except (RuntimeError, OSError):
-            pass
 
     def snapshot(self) -> dict:
         return {"gc_slow": self.gc_slow, "gc_max_ms": round(self.gc_max_s * 1e3, 1), "gc_last": self.gc_last,
@@ -427,7 +411,6 @@ class QuestTeleopNode:
         self._stop.set()
         for t in self._threads:
             t.join(2)
-        StallDiag.disarm()
         self.haptics.close()
         self.reader.close()
         self.stream.close()
@@ -1063,7 +1046,6 @@ class QuestTeleopNode:
         next_row = 0.0
         self.diag = getattr(self, "diag", None) or StallDiag()
         while not self._stop.is_set():
-            self.diag.arm()
             client = self.client
             if client is not None:
                 with self.step_lock:
