@@ -22,9 +22,11 @@ from robot_utils.nodes.common.client import NodeClient, NodeError   # noqa: F401
 class WbcStream:
     """Newest WBC stream row (``{field: value}``) and when it arrived on our clock; reconnects on its own."""
 
-    def __init__(self, base_url: str, *, clock: Callable[[], float] = time.monotonic, path: str = "/stream"):
+    def __init__(self, base_url: str, *, clock: Callable[[], float] = time.monotonic, path: str = "/stream",
+                 max_hz: Optional[float] = None):
         self.base_url = base_url
         self.path = path
+        self.max_hz = max_hz            # thinned at the source (only the newest row is used): None = every row
         self.clock = clock
         self.row: Optional[dict] = None
         self.t_recv: Optional[float] = None
@@ -59,7 +61,7 @@ class WbcStream:
             try:
                 self._client = NodeClient(self.base_url)
                 self.connects += 1
-                for _, rows in self._client.rows(self.path):
+                for _, rows in self._client.rows(self.path, **({"max_hz": self.max_hz} if self.max_hz else {})):
                     if self._stop.is_set():
                         return
                     t = self.clock()

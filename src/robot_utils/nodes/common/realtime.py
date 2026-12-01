@@ -29,6 +29,32 @@ PRIO_BUS = 40        # loops that own a motor bus (arm, swerve): a late tick tri
 PRIO_BUS_IO = 39     # a bus driver's own native reader thread (motorbridge's polling worker): just below its loop
 PRIO_ESTIMATE = 30   # the estimator: the controllers above it wait on its poses
 PRIO_CONTROL = 20    # loops that command another node over HTTP (pose_servo)
+PRIO_TELEOP = 10     # the teleop's input path (quest_teleop: the headset reader, the WBC stream, the loop): below every
+                     # control loop, above normal processes (2026-12-01: at normal priority it was preempted by the
+                     # five real-time loops of a two-arm robot with a base and fell behind the headset)
+
+
+def raise_threads(threads, priority: int = PRIO_TELEOP) -> list:
+    """SCHED_FIFO ``priority`` for these Python threads (by their OS ids; the threads and processes they start are
+    not affected: SCHED_RESET_ON_FORK); [{name, tid, policy, priority, error}]."""
+    out = []
+    off = os.environ.get("ROBOT_UTILS_RT", "1").strip().lower() in ("0", "off", "false", "no")
+    for t in threads:
+        rec = {"name": t.name, "tid": getattr(t, "native_id", None), "policy": "SCHED_OTHER", "priority": 0,
+               "error": None}
+        if off:
+            rec["error"] = "switched off (ROBOT_UTILS_RT=0)"
+        elif not hasattr(os, "sched_setscheduler") or rec["tid"] is None:
+            rec["error"] = "not available on this OS"
+        else:
+            try:
+                os.sched_setscheduler(rec["tid"], os.SCHED_FIFO | getattr(os, "SCHED_RESET_ON_FORK", 0),
+                                      os.sched_param(priority))
+                rec.update(policy="SCHED_FIFO", priority=priority)
+            except (OSError, ValueError) as e:
+                rec["error"] = f"{type(e).__name__}: {e}"
+        out.append(rec)
+    return out
 
 
 class RealtimeOut(BaseModel):

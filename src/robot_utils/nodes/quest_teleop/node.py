@@ -46,6 +46,8 @@ log = logging.getLogger("quest_teleop")
 
 ROW_PERIOD = 0.05            # 20 Hz rows
 GC_SLOW_S = 0.05             # a garbage collection this long is logged
+WBC_STREAM_HZ = 50.0         # the WBC's stream thinned at the source: only its newest row is used (it decoded every
+                             # 100 Hz row: 12.5 % of a core on two arms and a base, 2026-12-01)
 
 
 class StallDiag:
@@ -368,7 +370,7 @@ class QuestTeleopNode:
         self._fault_known = False
         self._estop_known = False
         self._poll_prev: dict = {}
-        self.stream = WbcStream(wbc)
+        self.stream = WbcStream(wbc, max_hz=WBC_STREAM_HZ)
         self.lock = threading.RLock()
         self.step_lock = threading.Lock()
         self.client: Optional[TeleopClient] = None
@@ -397,6 +399,13 @@ class QuestTeleopNode:
             t = threading.Thread(target=target, name=name, daemon=True)
             t.start()
             self._threads.append(t)
+        # the teleop's input path at real-time priority below every control loop (common/realtime.py PRIO_TELEOP)
+        from ..common.realtime import raise_threads
+        wanted = ("quest-reader", "wbc-stream", "quest-teleop")
+        self.realtime = raise_threads([t for t in threading.enumerate() if t.name in wanted])
+        for r in self.realtime:
+            if r["error"]:
+                log.warning("%s: no real-time priority (%s)", r["name"], r["error"])
         if self.aids is not None:
             self.aids.start()
         if self.autostart:
@@ -1307,6 +1316,7 @@ class QuestTeleopNode:
             "state": self.client_state(),
             "error": self.error,
             "diag": self.diag.snapshot() if getattr(self, "diag", None) is not None else None,
+            "realtime": getattr(self, "realtime", None),
             "teleop": self.teleop_info(),
             "headset": self.monitor.snapshot(now),
             "wbc": {**w, "stream_age": None if wt is None else round(now - wt, 4), "stream_error": self.stream.last_error},

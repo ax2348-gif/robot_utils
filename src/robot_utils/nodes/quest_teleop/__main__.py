@@ -8,6 +8,7 @@ up or down over ssh (docs/quest_teleop_node.md). Same on the robot and in the si
 (--record DIR, --no-record; docs/collect.md "Sim teleop records itself").
 """
 import argparse
+import sys
 import logging
 
 from ..common.serve import add_serve_args, serve
@@ -132,6 +133,8 @@ def main() -> None:
     p.add_argument("-v", "--verbose", action="store_true")
     add_serve_args(p, "quest_teleop")
     a = p.parse_args()
+    # the teleop loop gets the interpreter back from the stream threads within 1 ms, not 5 (stall diagnosis, 2026-12-01)
+    sys.setswitchinterval(0.001)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("httpx").setLevel(logging.WARNING)
