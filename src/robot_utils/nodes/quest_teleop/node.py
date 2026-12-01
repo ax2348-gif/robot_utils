@@ -4,7 +4,8 @@ No web code here (server.py). On disk: only the event log (``eventlog.py``, ``--
 journal. Episodes (``episodes.py``): A / B on the right controller; every event also goes to the operator stream
 (``oplog.py``) with each headset frame and each datagram sent.
 
-Threads:
+Threads (``--control thread``: all in this process; ``--control process``: the loop and the reader threads in the
+control process, control_proc.py, the WBC poll and the headset commands in the server process, proc_node.py):
 - ``quest-teleop`` (the loop): while teleop runs, ``TeleopClient.step()`` (headset frames in, one datagram per batch
   out); otherwise it drains the headset frames for the link monitor. Publishes a row every ``ROW_PERIOD``.
 - ``wbc-poll``: ``GET /state`` of the WBC once a second (e-stop, lease, enabled, fault): stops teleop when the WBC is
@@ -101,6 +102,7 @@ class StallDiag:
                 "gc_counts": list(gc.get_count()), "threads": self.threads()}
 
 
+SLOW_STATE_S = 0.5           # /state's statistics (diag, timing, cpu) recomputed at most this often
 TIMING_WINDOW_S = 10.0       # /state ``timing``: the window's statistics
 OVERRUN_S = 0.05             # a headset frame older than this when its step ended (its datagram sent): an overrun
 GAP_S = 0.1                  # the loop not iterating for this long (it waits 20 ms for frames at most): a gap
@@ -483,6 +485,7 @@ class QuestTeleopNode:
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self.timing = LoopTiming(clock)        # the loop's (/state ``timing``)
+        self._slow_state = None                # (t, the statistics of /state: diag, timing, cpu), SLOW_STATE_S
         self.cpu = CpuMeter()                  # this process's (/state ``process``)
 
     # -- lifecycle -------------------------------------------------------------------------------------------
@@ -1478,12 +1481,15 @@ class QuestTeleopNode:
         """The control side's part of /state (the control process's snapshot in proc_node.py): the teleop, the
         headset link, the WBC stream, the stall diagnosis, real time, the loop's timing, this process's CPU."""
         _, wt = self.stream.latest()
+        slow = self._slow_state
+        if slow is None or now - slow[0] >= SLOW_STATE_S or now < slow[0]:
+            slow = self._slow_state = (now, {
+                "diag": self.diag.snapshot() if getattr(self, "diag", None) is not None else None,
+                "timing": self.timing.snapshot(now), "cpu": self.cpu.info()})
         return {"teleop": self.teleop_info(), "headset": self.monitor.snapshot(now),
                 "stream": {"stream_age": None if wt is None else round(now - wt, 4),
                            "stream_error": self.stream.last_error},
-                "diag": self.diag.snapshot() if getattr(self, "diag", None) is not None else None,
-                "realtime": getattr(self, "realtime", None), "timing": self.timing.snapshot(now),
-                "cpu": self.cpu.info()}
+                "realtime": getattr(self, "realtime", None), **slow[1]}
 
     def process_info(self, cs: dict) -> dict:
         """/state ``process``: where the teleop runs, each process's CPU (thread mode: one process)."""

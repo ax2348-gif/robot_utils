@@ -16,7 +16,8 @@ else the control process tells the server goes, in the order it happened, on a s
 the server wants them, the operator stream's records (each headset frame's line as received, each datagram, each
 hint record); queued in the control process (``DATA_QUEUE``) while the server's socket is full, never blocking the
 loop. One channel: the operator stream keeps the in-process order (an event between the frame that caused it and
-the next datagram).
+the next datagram). The records queued during one loop iteration leave together, as one datagram
+(``BATCH_BYTES`` at most: ``pack_batch``), after the step's datagram to the WBC.
 """
 from __future__ import annotations
 
@@ -43,6 +44,8 @@ DATA_QUEUE = 20000          # records queued in the control process while the se
 REC_HEADSET = b"H"          # t_rx (float64), the frame's line as received
 REC_MSG = b"M"              # a pickled message tuple (("ev", ...), ("rec", record), ...)
 _T = struct.Struct("<d")
+_N = struct.Struct("<I")
+BATCH_BYTES = 60000         # records packed into one datagram up to this size (Linux: wmem_max 208 KiB by default)
 
 
 def runtime_dir() -> str:
@@ -65,6 +68,20 @@ def pack_headset(t_rx: float, raw: bytes) -> bytes:
 
 def pack_msg(msg: tuple) -> bytes:
     return REC_MSG + pickle.dumps(msg, protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def pack_batch(records) -> bytes:
+    """Records as one datagram: each prefixed by its length."""
+    return b"".join(_N.pack(len(r)) + r for r in records)
+
+
+def split_batch(data: bytes):
+    """The records of one datagram (``pack_batch``)."""
+    i, n = 0, len(data)
+    while i + 4 <= n:
+        k = _N.unpack_from(data, i)[0]
+        yield data[i + 4:i + 4 + k]
+        i += 4 + k
 
 
 def unpack(data: bytes):

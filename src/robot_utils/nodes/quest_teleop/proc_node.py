@@ -40,7 +40,7 @@ from ..common.client import NodeClient
 from ..common.lease import RequestError
 from . import ipc
 from .client import LocalWbcClient
-from .node import CLIENT_NAME, FIELDS, QuestTeleopNode, log
+from .node import CLIENT_NAME, FIELDS, HeadsetMonitor, QuestTeleopNode, log
 
 START_TIMEOUT_S = 30.0          # the control process's start (imports)
 STALL_S = 1.0                   # no heartbeat this long: reported
@@ -68,15 +68,24 @@ class _StreamView:
         return ((self.node._snap().get("cs") or {}).get("stream") or {}).get("stream_error")
 
 
+class _NoReader:
+    connected = False
+    counts: dict = {}
+    last_error = None
+    last_body_error = None
+
+
 class _MonitorView:
-    """``HeadsetMonitor``'s face for this side (the snapshot's ``headset``); frames are the control process's."""
+    """``HeadsetMonitor``'s face for this side (the snapshot's ``headset``; no snapshot: a link with nothing on it);
+    frames are the control process's."""
     last = None
 
     def __init__(self, node: "ProcQuestTeleopNode"):
         self.node = node
+        self.empty = HeadsetMonitor(_NoReader())
 
     def snapshot(self, now: float) -> dict:
-        return (self.node._snap().get("cs") or {}).get("headset") or {}
+        return (self.node._snap().get("cs") or {}).get("headset") or self.empty.snapshot(now)
 
     def battery(self) -> dict:
         return self.snapshot(0.0).get("battery") or {"pct": None}
@@ -170,6 +179,7 @@ class ProcQuestTeleopNode(QuestTeleopNode):
         self._closing = False
         self._data_stats = {"frames": 0, "records": 0, "messages": 0, "bad": 0}
         self._pump_max_ms = 0.0
+        self._lag = (None, 0.0)                    # an event's delay through the data channel: last, max (ms)
         self.oplog.on_subscribers = lambda n: None   # the pump sees the count (no call from the event loop)
 
     # -- what lives in the control process -------------------------------------------------------------------
@@ -475,7 +485,9 @@ class ProcQuestTeleopNode(QuestTeleopNode):
             except RequestError:
                 pass
         cs = dict(sn.get("cs") or {})
-        tp = dict(cs.get("teleop") or {})
+        if "headset" not in cs:                       # no control process yet (a restart): the stopped shapes
+            cs["headset"] = self.monitor.snapshot(now)
+        tp = dict(cs.get("teleop") or (QuestTeleopNode.teleop_info(self) if self.phase != "running" else {}))
         running = self.phase == "running"
         tp.update(phase=self.phase, state=self.client_state(), stop_reason=self.stop_reason,
                   operator=self.operator_active if running else None,
@@ -503,6 +515,7 @@ class ProcQuestTeleopNode(QuestTeleopNode):
                "restarts": self.restart_count, "lost": self.ctl_lost, "fault": self.ctl_fault,
                "ipc": sn.get("ipc"), "data": sn.get("data"), "frames_forwarded": sn.get("want_frames")}
         srv = {**self.cpu.info(), "pump_max_ms": round(self._pump_max_ms, 3),
+               "event_lag_ms": {"last": self._lag[0], "max": self._lag[1]},
                "commands_dropped": None if self.port is None else self.port.dropped,
                "rows_dropped": getattr(getattr(shm, "rows", None), "dropped", None), "data": dict(self._data_stats)}
         return {"mode": "process", "server": srv, "control": ctl}
@@ -573,30 +586,34 @@ class ProcQuestTeleopNode(QuestTeleopNode):
         on this thread; a sim reset's WBC calls run on its own)."""
         for _ in range(2000):
             try:
-                b = port.sock.recv(port.BUF)
+                batch = port.sock.recv(port.BUF)
             except (BlockingIOError, InterruptedError, OSError):
                 return
-            try:
-                kind, a, raw = ipc.unpack(b)
-            except Exception:  # noqa: BLE001
-                self._data_stats["bad"] += 1
-                continue
-            try:
-                if kind == "headset":
-                    self._data_stats["frames"] += 1
-                    self._on_headset_frame(a, json.loads(raw))
-                elif a[0] == "rec":
-                    self._data_stats["records"] += 1
-                    r = a[1]
-                    if r.get("type") == "headset":
-                        self._on_headset_frame(r["t_rx"], r["frame"])
-                    else:
-                        self.oplog.publish(r)
+            for b in ipc.split_batch(batch):
+                self._record(b)
+
+    def _record(self, b: bytes) -> None:
+        try:
+            kind, a, raw = ipc.unpack(b)
+        except Exception:  # noqa: BLE001
+            self._data_stats["bad"] += 1
+            return
+        try:
+            if kind == "headset":
+                self._data_stats["frames"] += 1
+                self._on_headset_frame(a, json.loads(raw))
+            elif a[0] == "rec":
+                self._data_stats["records"] += 1
+                r = a[1]
+                if r.get("type") == "headset":
+                    self._on_headset_frame(r["t_rx"], r["frame"])
                 else:
-                    self._data_stats["messages"] += 1
-                    self._dispatch(a)
-            except Exception:  # noqa: BLE001
-                log.exception("control message %r", a[:1] if isinstance(a, tuple) else kind)
+                    self.oplog.publish(r)
+            else:
+                self._data_stats["messages"] += 1
+                self._dispatch(a)
+        except Exception:  # noqa: BLE001
+            log.exception("control message %r", a[:1] if isinstance(a, tuple) else kind)
 
     def _on_headset_frame(self, t_rx: float, frame: dict) -> None:
         """A forwarded headset frame (only while wanted): the operator stream, the wrist calibration. The haptics'
@@ -616,6 +633,8 @@ class ProcQuestTeleopNode(QuestTeleopNode):
         if kind == "ev":
             self.events.add(m[1], m[2])
         elif kind == "emit":
+            lag = time.monotonic() - m[3]             # the event happened -> here (the channel's delay)
+            self._lag = (round(lag * 1e3, 2), max(self._lag[1], round(lag * 1e3, 2)))
             self.emit(m[1], m[2], t=m[3])
         elif kind == "enabled":
             self.set_enabled(m[1], m[2])

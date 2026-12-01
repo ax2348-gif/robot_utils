@@ -207,6 +207,8 @@ def test_estop_and_a_lost_control_process(env):
     r = http.post("/estop", json={"reason": "t", "source": "pytest"})
     assert r.status_code == 200 and r.json()["latched"] and fake.estops
     fake.estops.clear()
+    s = http.get("/state").json()                           # restarting or not: /state keeps its shape
+    assert {"phase", "state", "armed", "tier", "input"} <= set(s["teleop"]) and "connected" in s["headset"]
     wait_for(lambda: node.ready.get("pid") not in (None, pid), 15)       # restarted
     s = http.get("/state").json()
     assert s["process"]["control"]["restarts"] == 1 and s["process"]["control"]["alive"]
@@ -214,4 +216,105 @@ def test_estop_and_a_lost_control_process(env):
     assert "teleop_stop" in kinds
     wait_for(lambda: (http.get("/state").json()["headset"] or {}).get("connected"), 10)
     assert http.post("/start").status_code == 200, "Start works again"
+    assert http.post("/stop").status_code == 200
+
+
+def test_haptics_and_calibration_from_the_control_process(env):
+    http, node = env["http"], env["node"]
+    assert http.post("/start").status_code == 200
+    arm(env)
+    wait_for(lambda: (node.haptics.info()["last_cue"] or {}).get("cue") == "armed", 3)   # the armed event's pulse
+    assert node.teleop_armed() and node.teleop_running()
+    assert not node._want_frames                           # nobody listens: no frames forwarded
+    r = http.post("/calibrate", json={"method": "pivot", "hand": "right", "seconds": 2})
+    assert r.status_code == 200
+    wait_for(lambda: node._want_frames, 2)                 # forwarded while it collects
+    wait_for(lambda: (http.get("/calibrate").json().get("samples") or {}).get("right", 0) > 20, 3)
+    http.post("/calibrate/cancel")
+    wait_for(lambda: not node._want_frames, 2)
+    assert http.post("/stop").status_code == 200
+
+
+# -- a sim reset (A in a sim stack): the server's episodes drive the control process's latch and WBC client ------
+
+def test_sim_reset_through_the_control_process(tmp_path, tmp_sock_dir):
+    from fastapi import FastAPI
+    fake = FakeWbc(unix_path=os.path.join(tmp_sock_dir, "wbc.s.sock"))
+    fake.row["state"] = 2.0
+    app = FastAPI()
+    resets = []
+
+    @app.get("/state")
+    def sim_state():
+        return {"state": "running", "reset_seq": len(resets)}
+
+    @app.post("/scene/reset")
+    def sim_reset(body: dict | None = None):
+        resets.append(fake.row["state"])
+
+        def later():
+            time.sleep(0.1)
+            fake.row["est_reset"] += 1.0             # the estimator's reset shows in the WBC stream
+        threading.Thread(target=later, daemon=True).start()
+        return {"reset_seq": len(resets)}
+
+    @app.post("/ghosts")
+    def ghosts(body: dict):
+        return {}
+
+    (wurl, wsrv, wth), (surl, ssrv, sth) = serve(fake.app), serve(app)
+    headset = FakeHeadsetServer()
+    node = ProcQuestTeleopNode(wurl, arm=None, swerve=None, quest_host="127.0.0.1", quest_port=headset.port, ar="off",
+                               data_dir=str(tmp_path / "ev"), sim=surl, estimator=None, reset_timeout=3.0)
+    url, srv, th = serve(create_app(node))
+    halt, state, hs = threading.Event(), {"s": IDLE}, Headset()
+
+    def play():
+        while not halt.is_set():
+            headset.send(hs.frame(state["s"], time.monotonic()))
+            time.sleep(1 / 72)
+    pt = threading.Thread(target=play, daemon=True)
+    pt.start()
+    http = httpx.Client(base_url=url, timeout=10)
+    try:
+        wait_for(lambda: (http.get("/state").json()["headset"] or {}).get("frames", 0) > 5, 10)
+        assert http.post("/start").status_code == 200 and resets == [2.0]          # the start's own reset
+        arm({"http": http, "state": state})
+        state["s"] = replace(IDLE, right=replace(IDLE.right, primary=True))         # A
+        time.sleep(0.15)
+        state["s"] = IDLE
+        wait_for(lambda: http.get("/state").json()["episodes"]["state"] == "recording", 6)
+        assert resets == [2.0, 0.0]                         # the WBC disabled across the jump
+        # enabled, disarmed: Y arms (the latch's flag is a command sent without waiting: within a snapshot)
+        wait_for(lambda: http.get("/state").json()["teleop"]["disabled_by_x"] is False, 1)
+        assert not http.get("/state").json()["teleop"]["armed"]
+        kinds = [json.loads(ln)["kind"] for ln in node.eventlog.since(0)]
+        k = kinds[kinds.index("button"):]
+        seq = [k.index(x) for x in ("disarmed", "sim_reset", "episode_start")]
+        assert seq == sorted(seq), k
+        calls = fake.names()
+        assert calls[calls.index("session"):].count("disable") == 1 and calls[-1] == "enable"
+        assert http.post("/stop").status_code == 200
+    finally:
+        halt.set()
+        pt.join(1)
+        http.close()
+        stop((srv, th), (wsrv, wth), (ssrv, sth))
+        headset.close()
+        fake.close()
+
+
+def test_ipc_round_trip_and_event_lag(env):
+    """The IPC's cost on this machine (printed; loose bounds): a command's round trip, an event's delay."""
+    http, node = env["http"], env["node"]
+    n, t0 = 200, time.perf_counter()
+    for _ in range(n):
+        node._call("snapshot")
+    rt = (time.perf_counter() - t0) / n
+    assert http.post("/start").status_code == 200
+    arm(env)
+    lag = http.get("/state").json()["process"]["server"]["event_lag_ms"]
+    print(f"\ncommand round trip {rt * 1e3:.3f} ms (snapshot included); event lag last {lag['last']} ms, "
+          f"max {lag['max']} ms")
+    assert rt < 0.05 and lag["max"] < 200
     assert http.post("/stop").status_code == 200

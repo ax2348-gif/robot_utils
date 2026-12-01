@@ -110,13 +110,14 @@ class _NoHaptics:
 
 
 class DataSender:
-    """The data channel's sending end: records queued (drop-oldest past ``ipc.DATA_QUEUE``, counted) and sent while
-    the server's socket takes them (non-blocking: a full socket keeps them queued for the next flush)."""
+    """The data channel's sending end: records queued (drop-oldest past ``ipc.DATA_QUEUE``, counted) and sent in
+    batches (``ipc.pack_batch``; the loop flushes once per iteration) while the server's socket takes them
+    (non-blocking: a full socket keeps them queued for the next flush)."""
 
     def __init__(self, port: ipc.Port):
         self.sock, self.peer = port.sock, port.peer
         self.q: deque = deque()
-        self.sent = self.dropped = self.errors = 0
+        self.sent = self.dropped = self.errors = self.batches = 0
         self.queued_max = 0
         self._lock = threading.Lock()
 
@@ -127,27 +128,36 @@ class DataSender:
             if len(q) > ipc.DATA_QUEUE:
                 q.popleft()
                 self.dropped += 1
-            self.queued_max = max(self.queued_max, len(q))
-        self.flush()
+            if len(q) > self.queued_max:
+                self.queued_max = len(q)
 
     def flush(self) -> None:
         with self._lock:
             q = self.q
             while q:
+                n, size = 0, 0
+                for r in q:
+                    if n and size + 4 + len(r) > ipc.BATCH_BYTES:
+                        break
+                    n, size = n + 1, size + 4 + len(r)
+                batch = [q[i] for i in range(n)]
                 try:
-                    self.sock.sendto(q[0], self.peer)
+                    self.sock.sendto(ipc.pack_batch(batch), self.peer)
                 except (BlockingIOError, InterruptedError):
                     return
                 except OSError as e:
                     if e.errno in (errno.ENOBUFS, errno.EAGAIN):     # macOS: a full unix datagram socket
                         return
-                    self.errors += 1                                # the server gone, too large: dropped
-                q.popleft()
-                self.sent += 1
+                    self.errors += n                                # the server gone, too large: dropped
+                else:
+                    self.sent += n
+                    self.batches += 1
+                for _ in range(n):
+                    q.popleft()
 
     def info(self) -> dict:
-        return {"queued": len(self.q), "queued_max": self.queued_max, "sent": self.sent, "dropped": self.dropped,
-                "errors": self.errors}
+        return {"queued": len(self.q), "queued_max": self.queued_max, "sent": self.sent, "batches": self.batches,
+                "dropped": self.dropped, "errors": self.errors}
 
 
 class _OpLog:
@@ -197,7 +207,8 @@ class ControlNode(QuestTeleopNode):
         self._fault_edge = False
         self._auto_stop_t = -1e9
         self.ipc_stats = {"live_writes": 0, "wbc_writes": 0, "snap_writes": 0, "after_max_ms": 0.0,
-                          "after_total_s": 0.0, "iterations": 0}
+                          "after_total_s": 0.0, "after_cpu_s": 0.0, "snap_cpu_s": 0.0,
+                          "iterations": 0}
 
     # -- lifecycle -----------------------------------------------------------------------------------------
 
@@ -228,6 +239,7 @@ class ControlNode(QuestTeleopNode):
             t.join(2)
         self.reader.close()
         self.stream.close()
+        self.data.flush()                     # the last messages (the server may still read them)
 
     # -- the server's parts, forwarded ---------------------------------------------------------------------
 
@@ -282,7 +294,7 @@ class ControlNode(QuestTeleopNode):
                 "active_input": self.operator_input_active()}
 
     def _after_iteration(self, now: float, client) -> None:
-        t0 = time.perf_counter()
+        t0, c0 = time.perf_counter(), time.thread_time()
         shm = self.shm
         shm.beats[ipc.CTL_HB] = time.monotonic()
         live = self._live(client)
@@ -300,7 +312,9 @@ class ControlNode(QuestTeleopNode):
                 self._fault_edge = False
         want = now - shm.beats[ipc.SNAP_WANT] < ipc.SNAP_WANT_S
         if now - self._snap_t >= 1.0 / (ipc.SNAP_HZ if want else ipc.SNAP_IDLE_HZ):
+            c1 = time.thread_time()
             self.write_snapshot(now)
+            self.ipc_stats["snap_cpu_s"] += time.thread_time() - c1
         if self._changed:
             self._changed = False
             self.msg(("changed",))
@@ -310,6 +324,7 @@ class ControlNode(QuestTeleopNode):
         s = self.ipc_stats
         s["iterations"] += 1
         s["after_total_s"] += dt
+        s["after_cpu_s"] += time.thread_time() - c0
         if dt * 1e3 > s["after_max_ms"]:
             s["after_max_ms"] = dt * 1e3
 
@@ -322,6 +337,7 @@ class ControlNode(QuestTeleopNode):
                   "resume": self.resume, "phase": self.phase, "error": self.error,
                   "oplog": dict(self.oplog.counts), "data": self.data.info(), "want_frames": self.want_frames,
                   "ipc": {**s, "after_mean_us": round(1e6 * s["after_total_s"] / max(1, s["iterations"]), 1),
+                          "after_cpu_mean_us": round(1e6 * s["after_cpu_s"] / max(1, s["iterations"]), 1),
                           "after_max_ms": round(s["after_max_ms"], 3), "commands_dropped": self.port.dropped}}
             try:
                 self.shm.snap.write(sn)
