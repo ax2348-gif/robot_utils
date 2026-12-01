@@ -426,7 +426,7 @@ def test_humanlike_only_for_redundant_arms_and_proximity_needs_two():
     from robot_utils.nodes.wbc.model import WbcModel, ee_specs, fetch_urdf
     from robot_utils.nodes.wbc.node import robot_wbc_defaults
     from robot_utils.nodes.wbc.spec import make_config
-    assert robot_wbc_defaults("openarm_bimanual")["w_arm_proximity"] > 0
+    assert "w_arm_proximity" not in robot_wbc_defaults("openarm_bimanual")      # off (dropped, 2026-12-01)
     assert "w_arm_proximity" not in robot_wbc_defaults("rebot")                  # off for the one-arm reBot
     urdf, _ = fetch_urdf("local", "rebot")
     m6 = WbcModel(urdf, ee_specs("rebot"))
@@ -484,7 +484,9 @@ def test_swivel_is_smooth_as_the_hand_moves(wmodel):
     off = Run(m, POSTURE, None, 700, OFF, goal_fn=sweep)
     for e in m.ees:
         ps, p = np.array(r.psi_star[e]), np.array(r.psi[e])
-        assert np.max(np.abs(np.diff(ps))) < math.radians(0.5), (e, math.degrees(np.max(np.abs(np.diff(ps)))))
+        # ψ* (the model's target) is recomputed at posture_rate_hz (10 Hz: 10 ticks' change per update, held between);
+        # ψ (the elbow itself) still moves every tick
+        assert np.max(np.abs(np.diff(ps))) < math.radians(1.0), (e, math.degrees(np.max(np.abs(np.diff(ps)))))
         assert np.max(np.abs(np.diff(p))) < math.radians(0.5), (e, math.degrees(np.max(np.abs(np.diff(p)))))
         assert np.ptp(ps) > math.radians(2)                                    # and it does follow the hand
         # the EE error (the lag behind a moving reactive target, ~2.4 cm here): within 5 mm of the one without the

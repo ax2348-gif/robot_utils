@@ -425,8 +425,8 @@ projector and the projection redone (otherwise the joint box refuses that motion
     the nominal posture's 0.042 / 0.047; with the defaults the elbow settles at ψ ≈ 48°, 2° below ψ*).
   - **Joint centering** (`w_center` 0.1, `k_center` 0.1 rad/s): toward mid-range on the shoulder and wrist joints
     (the arm type's `geometry.centering`; not the elbow), a light RULA-like comfort term.
-  - **Arm proximity** (`w_arm_proximity`, 0 = off; per robot profile: the OpenArm's `wbc:` block sets 30; off with
-    one arm): a soft term, **never a hard collision constraint**, between two arms' **upper-arm and forearm
+  - **Arm proximity** (`w_arm_proximity`, 0 = off, the default everywhere: the OpenArm's profile set 30 until the owner
+    dropped it on the real robot, 2026-12-01; off with one arm): a soft term, **never a hard collision constraint**, between two arms' **upper-arm and forearm
     capsules only** (the arm type's `geometry.capsules`: shoulder→elbow r 0.05 m, elbow→wrist r 0.045 m ending
     4 cm short of the wrist centre). The wrists and grippers are left out so the hands come together freely
     (handovers, two-hand grasps). **Strictly short range**: with clearance d below `proximity_clearance` c0 (0.05 m)

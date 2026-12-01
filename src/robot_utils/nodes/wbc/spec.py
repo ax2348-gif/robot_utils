@@ -124,6 +124,14 @@ class Config:
     k_effort: float = 1.0           # rad²/s: its gain on the self-motion gradient of log Σ (τ_g / τ_max)²
     w_center: float = 0.1           # joint-limit centering (shoulder, wrist)'s weight
     k_center: float = 0.1           # rad/s at a limit
+    # the model's posture terms (the swivel model, effort, centering: slow null-space preferences) are recomputed at
+    # this rate and held in between (0 = every tick); the operator's swivel hint and the joint-limit repulsion run every
+    # tick. They were half of each tick on two OpenArm arms (~9 ms of the Pi's 10 ms, 2026-12-01)
+    posture_rate_hz: float = 10.0
+    # while an arm has the operator's swivel hint, the model's posture terms are not computed at all for it: the hint
+    # alone drives the elbow (the owner, 2026-12-01: the model "a drag" when the hint works). False: the blend by the
+    # hint's weight, (1 - weight) of the model
+    swivel_hint_exclusive: bool = True
     # the soft arm-proximity term (upper arm / forearm capsules only; 0 = off; off with one arm): strictly short
     # range: exactly zero beyond proximity_clearance (m of clearance between the capsules), ramping in as s²
     w_arm_proximity: float = 0.0
@@ -270,7 +278,7 @@ def make_config(changes: Optional[dict] = None, base: Optional[Config] = None) -
     if not 0 <= c.swivel_hint_conf[0] < c.swivel_hint_conf[1] <= 1:
         raise ValueError("swivel_hint_conf must be [low, high] with 0 <= low < high <= 1")
     nonneg = ("w_min", "w_null_posture", "w_swivel", "w_effort", "w_center", "w_arm_proximity", "w_limit", "w_swivel_hint", "lead_delay", "w_manip", "w_base_free", "lm_singular", "posture_weight", "w_base_flat",
-              "w_base_flat_yaw", "base_start_charge")   # 0 = off
+              "w_base_flat_yaw", "base_start_charge", "posture_rate_hz")   # 0 = off
     pos = [f.name for f in fields(Config) if f.type in ("float", float) and f.name not in ("damping", "reach")]
     for k in pos:
         v = getattr(c, k)

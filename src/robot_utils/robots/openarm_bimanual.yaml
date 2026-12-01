@@ -145,17 +145,15 @@ sim:
           coulomb: [0.5, 0.5, 0.4, 0.4, 0.05, 0.05, 0.05]
 stack:
   without: []
-# the WBC's config defaults for this robot (wbc/spec.py Config; the node's --config overrides them): the soft
-# arm-proximity term between the two arms' upper-arm / forearm capsules (wbc/humanlike.py; off by default, and off
-# with one arm). Strictly short range: zero beyond 5 cm of clearance; weight 30 over the swivel's 1 (docs/wbc.md)
+# the WBC's config defaults for this robot (wbc/spec.py Config; the node's --config overrides them). The soft
+# arm-proximity term (wbc/humanlike.py) is off, its default: the owner dropped it on the real robot (2026-12-01: "it
+# serves no purpose"; it was weight 30, 5 cm clearance)
 wbc:
   # the base's linear acceleration cap (m/s²; the default 2.0): the tall human-scale torso tips at 2 (the owner, 2026-11-25)
   max_accel: 1.0
-  w_arm_proximity: 30.0
   # the lead bound's torque per arm joint (Nm; the default is the reBot's 6 joints: three big, three wrist, so a 7-joint
   # arm got the wrist 1.5 on J4): the OpenArm's big joints J1-J4 (DM8009 / DM4340) 6, its wrist J5-J7 (DM4310) 1.5
   lead_torque: [6.0, 6.0, 6.0, 6.0, 1.5, 1.5, 1.5]
-  proximity_clearance: 0.05
   # the swivel model's head and torso points (base_link), at the human scale above (H = 1.313 m; Winter): the eyes
   # at 0.936 H = 1.229 m, the torso's centre (mid-chest, between the shoulders 0.818 H and the hips 0.530 H) ~0.95 m
   swivel_head: [0.12, 0.0, 1.229]
