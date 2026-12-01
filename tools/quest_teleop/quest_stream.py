@@ -66,6 +66,7 @@ class Frame:
     arrived: float       # our monotonic clock
     conn: int            # connection number (increments on every (re)connect)
     body: Optional["body_mod.Body"] = None   # the parsed body block (body.py), None without a valid one
+    raw: Optional[bytes] = None      # the line as received (``QuestReader.keep_raw``; the node forwards it as is)
 
 
 class QuestReader:
@@ -83,6 +84,7 @@ class QuestReader:
         self.counts = {"frames": 0, "bad_lines": 0, "connects": 0, "overflow": 0, "body": 0, "body_bad": 0}
         self.last_error: Optional[str] = None
         self.last_body_error: Optional[str] = None
+        self.keep_raw = False          # each Frame keeps its received line (``raw``): forwarded without re-encoding
         self._stop = threading.Event()
         self._sock: Optional[socket.socket] = None
         self._thread = threading.Thread(target=self._run, name="quest-reader", daemon=True)
@@ -166,7 +168,7 @@ class QuestReader:
                             self.counts["bad_lines"] += 1
                             continue
                         self.counts["frames"] += 1
-                        self._put(Frame(data, t, self.conn, self._body(data)))
+                        self._put(Frame(data, t, self.conn, self._body(data), line if self.keep_raw else None))
             except OSError as e:
                 self.last_error = f"{type(e).__name__}: {e}"
             finally:

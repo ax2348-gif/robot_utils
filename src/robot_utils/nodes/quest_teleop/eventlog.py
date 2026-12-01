@@ -187,12 +187,15 @@ class TeleopEventLog:
             self.episode_n += 1
             return f"{day}-{self.episode_n:04d}"
 
-    def emit(self, kind: str, detail: Optional[dict] = None, episode: Optional[str] = None) -> dict:
+    def emit(self, kind: str, detail: Optional[dict] = None, episode: Optional[str] = None,
+             t: Optional[float] = None) -> dict:
+        """``t``: when it happened (this host's monotonic clock; default now: the control process's events carry
+        their own)."""
         if kind not in KINDS:
             raise ValueError(f"unknown event kind {kind!r}")
         with self._lock:
             self.seq += 1
-            line = {"seq": self.seq, "t": self.clock(), "wall": self.wall(), "kind": kind, "episode": episode,
+            line = {"seq": self.seq, "t": self.clock() if t is None else t, "wall": self.wall(), "kind": kind, "episode": episode,
                     "detail": dict(detail or {})}
             self.last = line
             if not self.dir:

@@ -6,6 +6,11 @@ Runs the Quest whole-body teleop client (tools/quest_teleop) as a node on this m
 up or down over ssh (docs/quest_teleop_node.md). Same on the robot and in the sim stack. Writes only its event log
 (--data-dir; events, never frames); in a sim stack (--sim) it also records every teleop run with the collect script
 (--record DIR, --no-record; docs/collect.md "Sim teleop records itself").
+
+The teleop's own path (the headset reader, the WBC stream, the loop, the datagrams, the WBC lease) runs in its own
+process (``--control process``, the default: docs/quest_teleop_node.md "Processes"), free of this process's
+interpreter lock (HTTP, SSE, haptics, the event log, the recorder hooks); ``--control thread`` runs it as threads of
+this process (the behaviour before 2026-12-01).
 """
 import argparse
 import sys
@@ -130,18 +135,23 @@ def main() -> None:
     p.add_argument("--resume-off", default="", metavar="CLASS,...",
                    help="transient classes that disarm instead of holding: input_stale, input_late, input_gap, "
                         "input_invalid, left_inactive, wbc_stale, wbc_disarm, no_command")
+    p.add_argument("--control", choices=("process", "thread"), default="process",
+                   help="where the teleop's own path runs (the headset reader, the WBC stream, the loop): its own "
+                        "process (default) or threads of the server process")
     p.add_argument("-v", "--verbose", action="store_true")
     add_serve_args(p, "quest_teleop")
     a = p.parse_args()
-    # the teleop loop gets the interpreter back from the stream threads within 1 ms, not 5 (stall diagnosis, 2026-12-01)
-    sys.setswitchinterval(0.001)
+    if a.control == "thread":
+        # the teleop loop gets the interpreter back from the stream threads within 1 ms, not 5 (stall diagnosis,
+        # 2026-12-01); the control process sets its own
+        sys.setswitchinterval(0.001)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     from .client import Config, ResumeConfig, set_top_speed
     from .recording import RecordConfig
     from .eventlog import DATA_DIR
-    from .node import QuestTeleopNode
+    from .proc_node import make_node
     from .sim_aids import AidsConfig
     from .server import create_app
     if a.autostart and a.sim in ("none", ""):
@@ -178,20 +188,21 @@ def main() -> None:
         resume.classes[c] = False
     off = lambda v: None if v in ("none", "") else v   # noqa: E731
     direct = lambda v: v if v is None else ("" if v in ("none", "") else v)   # noqa: E731 (None: from the WBC)
-    node = QuestTeleopNode(a.wbc, arm=direct(a.arm), swerve=direct(a.swerve), hands_override=override,
-                           estop_scan=True, quest_host=a.quest, quest_port=a.quest_port,
-                           ssh_host=a.ssh_host, cfg=cfg, stale_s=a.stale_ms / 1e3, max_latency=a.max_latency_ms / 1e3,
-                           min_rate=a.min_rate, ar=a.ar, scheme=a.scheme, body=a.body, ctl_timeout=a.ctl_timeout,
-                           wait=a.wait, name=a.name, data_dir=a.data_dir or DATA_DIR,
-                           log_cap_bytes=int(a.log_cap_mb * 1024 * 1024), sim=off(a.sim),
-                           reset_timeout=a.reset_timeout,
-                           aids=AidsConfig(ghost=not a.no_ghost, auto_pause=a.auto_pause),
-                           autostart=a.autostart, estimator=off(a.estimator),
-                           record=None if a.no_record else RecordConfig(out=a.record, robot=a.record_robot,
-                                                                        streams=a.record_streams),
-                           resume=resume, operator=a.operator)
+    node = make_node(a.control, wbc=a.wbc, log_level=logging.DEBUG if a.verbose else logging.INFO,
+                     arm=direct(a.arm), swerve=direct(a.swerve), hands_override=override,
+                     estop_scan=True, quest_host=a.quest, quest_port=a.quest_port,
+                     ssh_host=a.ssh_host, cfg=cfg, stale_s=a.stale_ms / 1e3, max_latency=a.max_latency_ms / 1e3,
+                     min_rate=a.min_rate, ar=a.ar, scheme=a.scheme, body=a.body, ctl_timeout=a.ctl_timeout,
+                     wait=a.wait, name=a.name, data_dir=a.data_dir or DATA_DIR,
+                     log_cap_bytes=int(a.log_cap_mb * 1024 * 1024), sim=off(a.sim),
+                     reset_timeout=a.reset_timeout,
+                     aids=AidsConfig(ghost=not a.no_ghost, auto_pause=a.auto_pause),
+                     autostart=a.autostart, estimator=off(a.estimator),
+                     record=None if a.no_record else RecordConfig(out=a.record, robot=a.record_robot,
+                                                                  streams=a.record_streams),
+                     resume=resume, operator=a.operator)
     serve(create_app(node), a, banner=f"quest teleop node {a.name!r} (WBC {a.wbc}, headset {node.quest_host}, "
-                                      f"ssh {a.ssh_host}, AR {a.ar})")
+                                      f"ssh {a.ssh_host}, AR {a.ar}, teleop: {a.control})")
 
 
 if __name__ == "__main__":

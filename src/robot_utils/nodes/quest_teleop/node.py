@@ -99,6 +99,96 @@ class StallDiag:
     def snapshot(self) -> dict:
         return {"gc_slow": self.gc_slow, "gc_max_ms": round(self.gc_max_s * 1e3, 1), "gc_last": self.gc_last,
                 "gc_counts": list(gc.get_count()), "threads": self.threads()}
+
+
+TIMING_WINDOW_S = 10.0       # /state ``timing``: the window's statistics
+OVERRUN_S = 0.05             # a headset frame older than this when its step ended (its datagram sent): an overrun
+GAP_S = 0.1                  # the loop not iterating for this long (it waits 20 ms for frames at most): a gap
+
+
+class LoopTiming:
+    """The teleop loop's timing (/state ``timing``; measured where the loop runs): per step with headset frames the
+    work (``TeleopClient.step`` from its first frame to its datagram), and the oldest frame's age when the step ended
+    (arrival on the reader's thread -> its datagram sent: the input's delay through this node); overruns (an age
+    above ``OVERRUN_S``) and the loop's gaps (no iteration for ``GAP_S``). Last ``TIMING_WINDOW_S`` and since the
+    start."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
+        self.win: deque = deque()            # (t, work s, age s, frames)
+        self.steps = self.frames = self.overruns = self.gaps = 0
+        self.work_max = self.age_max = self.gap_max = 0.0
+        self.last_iter: Optional[float] = None
+        self._prev = None
+
+    def iteration(self, now: float) -> None:
+        if self.last_iter is not None:
+            g = now - self.last_iter
+            if g > GAP_S:
+                self.gaps += 1
+            self.gap_max = max(self.gap_max, g)
+        self.last_iter = now
+
+    def step(self, stats: Optional[tuple], now: float) -> None:
+        """``stats``: the client's ``step_stats`` (counted once each)."""
+        if stats is None or stats is self._prev:
+            return
+        self._prev = stats
+        work, n, arrived = stats
+        age = max(0.0, now - arrived)
+        self.steps += 1
+        self.frames += n
+        self.work_max, self.age_max = max(self.work_max, work), max(self.age_max, age)
+        if age > OVERRUN_S:
+            self.overruns += 1
+        w = self.win
+        w.append((now, work, age, n))
+        while w and now - w[0][0] > TIMING_WINDOW_S:
+            w.popleft()
+
+    def reset_max(self) -> None:
+        self.work_max = self.age_max = self.gap_max = 0.0
+
+    def snapshot(self, now: float) -> dict:
+        w = [x for x in self.win if now - x[0] <= TIMING_WINDOW_S]
+        ms = lambda v: round(v * 1e3, 2)     # noqa: E731
+        out = {"window_s": TIMING_WINDOW_S, "overrun_ms": OVERRUN_S * 1e3, "gap_ms": GAP_S * 1e3,
+               "steps": self.steps, "frames": self.frames, "overruns": self.overruns, "gaps": self.gaps,
+               "work_max_ms": ms(self.work_max), "age_max_ms": ms(self.age_max), "gap_max_ms": ms(self.gap_max),
+               "iteration_age_ms": None if self.last_iter is None else ms(now - self.last_iter)}
+        if w:
+            works, ages = sorted(x[1] for x in w), sorted(x[2] for x in w)
+            p99 = lambda a: a[min(len(a) - 1, int(0.99 * len(a)))]   # noqa: E731
+            out["recent"] = {"steps": len(w), "frames": sum(x[3] for x in w),
+                             "work_mean_ms": ms(sum(works) / len(w)), "work_p99_ms": ms(p99(works)),
+                             "work_max_ms": ms(works[-1]), "age_mean_ms": ms(sum(ages) / len(w)),
+                             "age_p99_ms": ms(p99(ages)), "age_max_ms": ms(ages[-1]),
+                             "overruns": sum(1 for a in ages if a > OVERRUN_S)}
+        else:
+            out["recent"] = None
+        return out
+
+
+class CpuMeter:
+    """This process's CPU use (all its threads), % of one core, over the last ``period`` s or more."""
+
+    def __init__(self, period: float = 1.0):
+        self.period = period
+        self._t, self._c = time.monotonic(), time.process_time()
+        self.pct: Optional[float] = None
+
+    def sample(self) -> Optional[float]:
+        t, c = time.monotonic(), time.process_time()
+        if t - self._t >= self.period:
+            self.pct = round(100.0 * (c - self._c) / (t - self._t), 1)
+            self._t, self._c = t, c
+        return self.pct
+
+    def info(self) -> dict:
+        import os
+        return {"pid": os.getpid(), "cpu_pct": self.sample(), "threads": threading.active_count()}
+
+
 CLIENT_NAME = "quest_teleop node"   # the WBC lease holder (distinct from the CLI's "quest_teleop")
 CLIENT_STATES = ["stopped", "starting", "waiting", "released", "engaged", "needs_release", "stale", "refused",
                  "stopping"]
@@ -188,6 +278,7 @@ class HeadsetMonitor:
         self.body_t: Optional[float] = None          # its arrival (our clock)
         self.body_frames = 0
         self.on_frame: Optional[Callable] = None     # (t_rx, frame) for every frame (the operator stream)
+        self.on_frame_f: Optional[Callable] = None   # (Frame) instead, when set (the control process: its raw line)
         self._lock = threading.Lock()
 
     def _seen(self, f) -> None:
@@ -201,7 +292,9 @@ class HeadsetMonitor:
             if b is not None:
                 self.body, self.body_t = b, f.arrived
                 self.body_frames += 1
-        if self.on_frame is not None:
+        if self.on_frame_f is not None:
+            self.on_frame_f(f)
+        elif self.on_frame is not None:
             self.on_frame(f.arrived, f.data)
 
     def get(self, timeout=None):
@@ -389,6 +482,8 @@ class QuestTeleopNode:
         self._client_state = "stopped"
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        self.timing = LoopTiming(clock)        # the loop's (/state ``timing``)
+        self.cpu = CpuMeter()                  # this process's (/state ``process``)
 
     # -- lifecycle -------------------------------------------------------------------------------------------
 
@@ -446,12 +541,12 @@ class QuestTeleopNode:
 
     _NO_EPISODE = object()
 
-    def emit(self, kind: str, detail: Optional[dict] = None, episode=_NO_EPISODE) -> dict:
+    def emit(self, kind: str, detail: Optional[dict] = None, episode=_NO_EPISODE, t: Optional[float] = None) -> dict:
         """One event (the contract's line) to the log and the operator stream; ``episode`` defaults to the open
-        one."""
+        one; ``t``: when it happened (default now)."""
         if episode is self._NO_EPISODE:
             episode = self.episodes.episode_id
-        return self.eventlog.emit(kind, detail, episode)
+        return self.eventlog.emit(kind, detail, episode, t=t)
 
     def set_enabled(self, enabled: bool, reason: str) -> None:
         """The WBC became enabled / disabled (our request succeeded, or the poll saw it): one event per change; a
@@ -581,7 +676,9 @@ class QuestTeleopNode:
     # -- teleop ----------------------------------------------------------------------------------------------
 
     def start_teleop(self) -> dict:
-        """Lease, session-default hints, enable, a datagram session (teleop.open_wbc), then the loop sends."""
+        """Lease, session-default hints, enable, a datagram session (teleop.open_wbc), then the loop sends. The
+        orchestration (the operator profile, the sim reset, the recorder, the events) is here; the part on the
+        teleop's own path is ``_control_start`` (in this process, or the control process: proc_node.py)."""
         with self.lock:
             if self.phase != "stopped":
                 raise RequestError(409, f"teleop is {self.phase}")
@@ -595,8 +692,7 @@ class QuestTeleopNode:
                 self.phase, self.error = "stopped", f"start refused: {msg}"
             self.events.add(f"start refused: {msg}", "warn")
             raise RequestError(409, msg) from None
-        self.cfg.wrist = OP.offsets_of(prof)
-        self.operator_active = OP.summary(prof)
+        operator = OP.summary(prof)
         if self.sim:                       # the sim: every run starts from the start scene's state (and is recorded so)
             try:
                 from .episodes import reset_world
@@ -609,6 +705,41 @@ class QuestTeleopNode:
                     self.phase, self.error = "stopped", f"start refused: sim reset failed: {msg}"
                 self.events.add(f"start refused: sim reset failed: {msg}", "warn")
                 raise RequestError(409, f"the sim reset failed: {msg}") from None
+        try:
+            info = self._control_start(OP.offsets_of(prof))
+        except RequestError as e:
+            with self.lock:
+                self.phase, self.error = "stopped", f"start refused: {e}"
+            self.events.add(f"start refused: {e}", "warn")
+            raise
+        self.operator_active = operator
+        if info.get("layout") is not None:
+            self.layout = info["layout"]
+        self.mapping = info.get("mapping")
+        with self.lock:
+            self.phase, self.started_at = "running", info.get("started_at") or self.clock()
+        if self.recorder is not None:      # the sim records every run: from the events after this seq on
+            if self.layout is not None and self.layout.robot:
+                self.recorder.cfg.robot_profile = self.layout.robot   # the default streams: the WBC robot's arms
+            self.recorder.start(self.eventlog.seq, self.episodes.task)
+        self.emit("teleop_start", {"session": info.get("session"), "transport": info.get("transport"),
+                                   "active_ees": info.get("active_ees"),
+                                   "mapping": self.mapping, "operator": self.operator_active})
+        for note in info.get("notes") or ():
+            self.events.add(note, "warn")
+            log.info("%s", note)
+        self.set_enabled(True, "teleop start")
+        self.events.add(f"teleop started: WBC session {info['session']} over {info.get('transport')}; nothing moves "
+                        f"until Y (left) arms, X disables; " + self.hands_text()
+                        + f"; operator {self.operator_active['name']!r} (wrist offsets)")
+        return self.teleop_info()
+
+    def _control_start(self, wrist) -> dict:
+        """The teleop's own start (the control side): the wrist offsets, the WBC client (lease, caps, hints, enable,
+        session: ``open_wbc``), the teleop client hooked to this node, then the loop sends. RequestError 409 with the
+        reason (everything undone). Returns what the orchestration needs: the session, the transport, the active EEs,
+        the WBC's layout and the hand mapping, the notes, the lease token (the server's failsafe release)."""
+        self.cfg.wrist = wrist
         wbc = self.wbc_client_factory(self.wbc_target, client_name=CLIENT_NAME)
         self._restore_hands()           # the configured mode; open_wbc maps the hands from the WBC's arm slots
         try:
@@ -619,15 +750,7 @@ class QuestTeleopNode:
             self._restore_hands()
             msg = getattr(e, "detail", None) or str(e)
             what = "hand mapping" if isinstance(e, MappingError) else "the WBC refused"
-            with self.lock:
-                self.phase, self.error = "stopped", f"start refused: {what}: {msg}"
-            self.events.add(f"start refused: {what}: {msg}", "warn")
             raise RequestError(409, f"{what}: {msg}") from None
-        if info.get("layout") is not None:
-            self.layout = info["layout"]
-        self.mapping = info.get("mapping")
-        if self.recorder is not None and self.layout is not None and self.layout.robot:
-            self.recorder.cfg.robot_profile = self.layout.robot   # the default streams: the WBC robot's arms
         client = TeleopClient(self.cfg, self.monitor, self.stream, wbc, stale_s=self.stale_s, clock=self.clock,
                               max_latency=self.max_latency, min_rate=self.min_rate, resume=self.resume)
         client.session_opened(info)
@@ -636,23 +759,45 @@ class QuestTeleopNode:
         # the base hint's three candidates (head, chest, hips; raw and smoothed) per frame, for offline analysis
         client.core.on_hint = lambda rec: self.oplog.publish({"type": "hint", **rec})
         self.monitor.drain()            # frames from before the start are not this client's
+        self.timing.reset_max()
+        now = self.clock()
         with self.lock:
             self.wbc, self.client = wbc, client
-            self.phase, self.started_at = "running", self.clock()
+            self.phase, self.started_at = "running", now
             self.last_msg = None
-        if self.recorder is not None:      # the sim records every run: from the events after this seq on
-            self.recorder.start(self.eventlog.seq, self.episodes.task)
-        self.emit("teleop_start", {"session": info.get("session"), "transport": getattr(wbc, "transport", None),
-                                   "active_ees": None if self.cfg.active is None else list(self.cfg.active),
-                                   "mapping": self.mapping, "operator": self.operator_active})
-        for note in info.get("hands_notes") or ([info["hands_note"]] if info.get("hands_note") else []):
-            self.events.add(note, "warn")
-            log.info("%s", note)
-        self.set_enabled(True, "teleop start")
-        self.events.add(f"teleop started: WBC session {info['session']} over {wbc.transport}; nothing moves until "
-                        f"Y (left) arms, X disables; " + self.hands_text()
-                        + f"; operator {self.operator_active['name']!r} (wrist offsets)")
-        return self.teleop_info()
+        return {"session": info.get("session"), "transport": getattr(wbc, "transport", None),
+                "active_ees": None if self.cfg.active is None else list(self.cfg.active),
+                "layout": info.get("layout"), "mapping": info.get("mapping"), "started_at": now,
+                "notes": list(info.get("hands_notes") or ([info["hands_note"]] if info.get("hands_note") else [])),
+                "token": getattr(wbc, "token", None)}
+
+    # -- the teleop as the node's other parts see it (haptics, sim aids; proc_node.py: from the control process) --
+
+    def teleop_running(self) -> bool:
+        return self.phase == "running" and self.client is not None
+
+    def teleop_armed(self) -> bool:
+        c = self.client
+        return bool(c is not None and c.latch.armed)
+
+    def engaged_hands(self) -> dict:
+        """{hand: engaged} while running, else {}."""
+        c = self.client
+        core = c.core if c is not None else None
+        if core is None:
+            return {}
+        if hasattr(core, "cores"):
+            return {h: cc.status.state == "engaged" for h, cc in core.cores.items()}
+        return {self.cfg.hand: core.status.state == "engaged"}
+
+    def operator_input_active(self) -> bool:
+        """Clutched, or a stick out of its dead zone (a missing frame counts as active: never pause blind)."""
+        from .client import sticks_neutral
+        c = self.client
+        if c is not None and c.core.status.state == "engaged":
+            return True
+        frame = self.monitor.last
+        return not frame or not sticks_neutral(frame)
 
     def _restore_hands(self) -> None:
         """The configured hand mapping back in ``self.cfg`` (``fit_hands`` narrows it while teleop runs)."""
@@ -862,20 +1007,13 @@ class QuestTeleopNode:
             if self.phase != "running":
                 return {"stopped": False, "phase": self.phase}
             self.phase = "stopping"
-            client, wbc = self.client, self.wbc
-            self.client = None
+        handles = self._control_detach()   # the loop sends nothing more
         self.episodes.abort("teleop_stop", reason)
         self.hub.state_changed()
-        with self.step_lock:            # the loop's current step finishes; nothing is sent after this
-            pass
-        if client is not None:
-            client.close()
-        problems = []
-        close_wbc(wbc, log=problems.append)
-        wbc.close()
+        out = self._control_stop(handles)
+        problems = out.get("problems") or []
         with self.lock:
-            self.wbc, self.phase, self.stop_reason = None, "stopped", reason
-            self._restore_hands()
+            self.phase, self.stop_reason = "stopped", reason
             self.mapping = None
             if problems:
                 self.error = "stop: " + "; ".join(p.strip() for p in problems)
@@ -885,7 +1023,31 @@ class QuestTeleopNode:
             self.recorder.stop()            # it settles and closes on its own; never waited for here
         self.events.add(f"teleop stopped ({reason})" + (f": {'; '.join(problems)}" if problems else ""),
                         "warn" if reason != "requested" else "info")
-        return {"stopped": True, "reason": reason, "engagements": client.core.status.engagements}
+        return {"stopped": True, "reason": reason, "engagements": out.get("engagements", 0)}
+
+    def _control_detach(self):
+        """The teleop's stop, first step (the control side): the loop steps the client no more."""
+        with self.lock:
+            client, wbc = self.client, self.wbc
+            self.client = None
+        return client, wbc
+
+    def _control_stop(self, handles) -> dict:
+        """The teleop's stop (the control side): the loop's current step finishes; the client closed, the WBC
+        disabled, its caps restored, its lease released (``close_wbc``); the configured hand mapping back."""
+        client, wbc = handles
+        with self.step_lock:            # the loop's current step finishes; nothing is sent after this
+            pass
+        if client is not None:
+            client.close()
+        problems: list = []
+        if wbc is not None:
+            close_wbc(wbc, log=problems.append)
+            wbc.close()
+        with self.lock:
+            self.wbc = None
+            self._restore_hands()
+        return {"problems": problems, "engagements": client.core.status.engagements if client is not None else 0}
 
     def _auto_stop(self, reason: str) -> None:
         threading.Thread(target=self.stop_teleop, args=(reason,), name="quest-teleop-stop", daemon=True).start()
@@ -1071,6 +1233,7 @@ class QuestTeleopNode:
     def _loop(self) -> None:
         next_row = 0.0
         self.diag = getattr(self, "diag", None) or StallDiag()
+        timing = self.timing
         while not self._stop.is_set():
             client = self.client
             if client is not None:
@@ -1086,10 +1249,12 @@ class QuestTeleopNode:
                             time.sleep(0.05)
                         if msg is not None:
                             self.last_msg, self.last_sent_at = msg, self.clock()
+                        timing.step(getattr(client, "step_stats", None), self.clock())
             else:
                 self.monitor.get(timeout=0.02)
                 self.monitor.drain()
             now = self.clock()
+            timing.iteration(now)
             try:
                 self.haptics.update(now)
             except Exception:  # noqa: BLE001 (feedback never stops the loop)
@@ -1099,6 +1264,10 @@ class QuestTeleopNode:
                 self._publish(now, client)
             if client is not None and self.phase == "running":
                 self._watch(now)
+            self._after_iteration(now, client)
+
+    def _after_iteration(self, now: float, client) -> None:
+        """The control process's IPC (control_proc.py); nothing in-process."""
 
     def _watch(self, now: float) -> None:
         """Stop when the WBC stream is gone for 2 s (the WBC node is down)."""
@@ -1305,27 +1474,47 @@ class QuestTeleopNode:
                 else round(self.clock() - self.last_sent_at, 3),
                 "stop_reason": self.stop_reason, "started_at": self.started_at if c else None}
 
+    def control_state(self, now: float) -> dict:
+        """The control side's part of /state (the control process's snapshot in proc_node.py): the teleop, the
+        headset link, the WBC stream, the stall diagnosis, real time, the loop's timing, this process's CPU."""
+        _, wt = self.stream.latest()
+        return {"teleop": self.teleop_info(), "headset": self.monitor.snapshot(now),
+                "stream": {"stream_age": None if wt is None else round(now - wt, 4),
+                           "stream_error": self.stream.last_error},
+                "diag": self.diag.snapshot() if getattr(self, "diag", None) is not None else None,
+                "realtime": getattr(self, "realtime", None), "timing": self.timing.snapshot(now),
+                "cpu": self.cpu.info()}
+
+    def process_info(self, cs: dict) -> dict:
+        """/state ``process``: where the teleop runs, each process's CPU (thread mode: one process)."""
+        return {"mode": "thread", "server": cs.get("cpu"), "control": None}
+
     def state(self) -> dict:
         now = self.clock()
+        return self._state_doc(now, self.control_state(now))
+
+    def _state_doc(self, now: float, cs: dict) -> dict:
         w = self.wbc_state
         lease = w.get("lease") or {"held": False, "holder": None}
         e = self.wbc_estop or {}
-        _, wt = self.stream.latest()
         cfg = self.cfg
+        hs = cs.get("headset") or {}
         return {
             "state": self.client_state(),
             "error": self.error,
-            "diag": self.diag.snapshot() if getattr(self, "diag", None) is not None else None,
-            "realtime": getattr(self, "realtime", None),
-            "teleop": self.teleop_info(),
-            "headset": self.monitor.snapshot(now),
-            "wbc": {**w, "stream_age": None if wt is None else round(now - wt, 4), "stream_error": self.stream.last_error},
+            "diag": cs.get("diag"),
+            "realtime": cs.get("realtime"),
+            "timing": cs.get("timing"),
+            "process": self.process_info(cs),
+            "teleop": cs.get("teleop"),
+            "headset": hs,
+            "wbc": {**w, **(cs.get("stream") or {"stream_age": None, "stream_error": None})},
             "lease": {"held": bool(lease.get("held")), "holder": lease.get("holder"),
                       "ours": self.phase == "running" and lease.get("holder") == CLIENT_NAME},
             "estop": {"latched": bool(e.get("latched")), "reason": e.get("reason"), "source": e.get("source"),
                       "t": e.get("t"), "on": "wbc"},
             "ctl": self.ctl_info(),
-            "battery_pct": self.monitor.battery()["pct"],
+            "battery_pct": ((hs.get("battery") or {}).get("pct")),
             "config": {"wbc": self.wbc_target, "arm": self.arm_target, "swerve": self.swerve_target,
                        "estop_targets": self.estop_source(), "robot": None if self.layout is None else self.layout.robot,
                        "mapping": self.mapping_info(), "base": cfg.base,

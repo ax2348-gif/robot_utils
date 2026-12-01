@@ -179,7 +179,8 @@ class SimAids:
 
     def tick(self, now: float) -> None:
         node = self.node
-        running = node.phase == "running" and node.client is not None
+        running = node.teleop_running() if hasattr(node, "teleop_running") else \
+            node.phase == "running" and node.client is not None
         if self.cfg.ghost and running:
             self._ghost()
         if not self.cfg.auto_pause or not running or node.episodes.state == "resetting":
@@ -201,6 +202,8 @@ class SimAids:
 
     def _active(self) -> bool:
         """Clutched, or a stick out of its dead zone (a missing frame counts as active: never pause blind)."""
+        if hasattr(self.node, "operator_input_active"):      # the node's (proc_node.py: the control process's)
+            return self.node.operator_input_active()
         from .client import sticks_neutral
         c = self.node.client
         if c is not None and c.core.status.state == "engaged":

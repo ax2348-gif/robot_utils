@@ -1,0 +1,217 @@
+"""The quest_teleop node with its teleop in its own process (``--control process``; proc_node.py, control_proc.py):
+the same fakes as test_quest_teleop_node.py (the fake WBC with its unix datagram socket, the fake headset), the
+control process spawned for real. Its contract: the HTTP API and /state as in-process, the events and the operator
+stream in order, the e-stop with the control process gone, a lost control process stopping teleop (the WBC let go)
+and restarted. Real sockets, real time (seconds)."""
+import json
+import os
+import threading
+import time
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from helpers import serve, stop, wait_for
+from quest_teleop_fakes import FakeWbc
+from robot_utils.nodes.common.client import NodeClient
+from robot_utils.nodes.common.protocol import RecordReader
+from robot_utils.nodes.quest_teleop.node import CLIENT_NAME, FIELDS, QuestTeleopNode
+from robot_utils.nodes.quest_teleop.proc_node import ProcQuestTeleopNode, make_node
+from robot_utils.nodes.quest_teleop.server import create_app
+
+from quest_teleop.fake_headset import FakeHeadsetServer, Headset, HeadsetState  # noqa: E402 (tools/, via the adapter)
+
+IDLE = HeadsetState()
+Y = replace(IDLE, left=replace(IDLE.left, secondary=True))
+GRIP = replace(IDLE, right=replace(IDLE.right, grip=1.0))
+REACH = replace(GRIP, right=replace(GRIP.right, pos=(0.45, -0.2, -0.30), trigger=0.8))
+
+
+@pytest.fixture
+def env(tmp_path, tmp_sock_dir):
+    fake = FakeWbc(unix_path=os.path.join(tmp_sock_dir, "wbc.p.sock"))
+    fake.row["state"] = 2.0                                    # enabled (idle): Y arms
+    wurl, wsrv, wth = serve(fake.app)
+    headset = FakeHeadsetServer()
+    node = ProcQuestTeleopNode(wurl, arm=None, swerve=None, quest_host="127.0.0.1", quest_port=headset.port, ar="off",
+                               data_dir=str(tmp_path / "ev"))
+    url, srv, th = serve(create_app(node))
+    halt = threading.Event()
+    state = {"s": IDLE}
+    hs = Headset()
+
+    def play():
+        while not halt.is_set():
+            headset.send(hs.frame(state["s"], time.monotonic()))
+            time.sleep(1 / 72)
+    pt = threading.Thread(target=play, daemon=True)
+    pt.start()
+    http = httpx.Client(base_url=url, timeout=10)
+    wait_for(lambda: (http.get("/state").json()["headset"] or {}).get("frames", 0) > 5, 10)
+    yield {"fake": fake, "node": node, "url": url, "http": http, "state": state}
+    halt.set()
+    pt.join(1)
+    http.close()
+    stop((srv, th), (wsrv, wth))
+    headset.close()
+    fake.close()
+
+
+def arm(env):
+    http, state = env["http"], env["state"]
+    time.sleep(0.8)              # past the gate's first full rate window: input fresh, Y can arm
+    state["s"] = Y
+    wait_for(lambda: http.get("/state").json()["teleop"]["armed"], 5)
+    state["s"] = IDLE
+    time.sleep(0.2)
+
+
+def read_records(url, out, halt):
+    with httpx.Client(base_url=url, timeout=10) as c:
+        with c.stream("GET", "/oplog/stream") as r:
+            rd = RecordReader()
+            for chunk in r.iter_raw():
+                for h, _ in rd.feed(chunk):
+                    out.append(h)
+                if halt.is_set():
+                    return
+
+
+def test_make_node_picks_the_mode():
+    n = make_node("thread", wbc="http://127.0.0.1:9", quest_host="127.0.0.1", quest_port=9, log_level=10)
+    assert type(n) is QuestTeleopNode
+    p = make_node("process", wbc="http://127.0.0.1:9", quest_host="127.0.0.1", quest_port=9)
+    assert type(p) is ProcQuestTeleopNode
+    with pytest.raises(ValueError):
+        make_node("fiber", wbc="x")
+
+
+def test_state_and_rows_from_the_control_process(env):
+    http, node = env["http"], env["node"]
+    s = http.get("/state").json()
+    assert s["state"] == "stopped" and s["error"] is None
+    pr = s["process"]
+    assert pr["mode"] == "process" and pr["control"]["alive"] and pr["control"]["pid"] not in (None, os.getpid())
+    assert pr["server"]["pid"] == os.getpid() and pr["control"]["heartbeat_age"] < 0.5
+    wait_for(lambda: http.get("/state").json()["headset"]["rate_hz"] > 30, 5)
+    s = http.get("/state").json()
+    assert s["headset"]["connected"]
+    assert set(s["config"]) >= {"mode", "mirror", "hint_source", "max_speed", "resume"}
+    assert {t["name"] for t in s["diag"]["threads"]} >= {"quest-reader", "wbc-stream", "quest-teleop"}
+    assert "quest-reader" not in {t.name for t in threading.enumerate()}       # not in this process
+    assert http.get("/fields").json()["fields"] == FIELDS
+    rows = []
+    with NodeClient(env["url"]) as c:
+        for _, r in c.rows("/stream"):
+            rows.append(r)
+            if len(rows) >= 3:
+                break
+    assert rows[-1].dtype.names == tuple(FIELDS) and rows[-1]["quest_connected"][-1] == 1.0
+    wait_for(lambda: node.latest is not None and node.latest["quest_rate"])
+
+
+def test_start_arm_engage_stop_with_events_and_timing(env):
+    fake, http, node, state = env["fake"], env["http"], env["node"], env["state"]
+    r = http.post("/start")
+    assert r.status_code == 200, r.text
+    assert r.json()["phase"] == "running" and fake.lease_client == CLIENT_NAME
+    arm(env)
+    state["s"] = GRIP
+    wait_for(lambda: http.get("/state").json()["teleop"]["engagements"] >= 1, 5)
+    state["s"] = REACH
+    time.sleep(0.4)
+    state["s"] = IDLE
+    time.sleep(0.2)
+    s = http.get("/state").json()
+    assert s["lease"]["ours"] and s["teleop"]["transport"].startswith("unix ")
+    tm = s["timing"]
+    assert tm["steps"] > 50 and tm["recent"]["frames"] > 50 and tm["recent"]["age_max_ms"] < 1000
+    assert s["process"]["control"]["ipc"]["iterations"] > 50
+    r = http.post("/stop")
+    assert r.status_code == 200 and r.json()["stopped"] and r.json()["engagements"] >= 1
+    s = http.get("/state").json()
+    assert s["state"] == "stopped" and s["teleop"]["stop_reason"] == "requested"
+    assert fake.names() == ["lease", "config", "hints", "enable", "session", "disable", "config", "release"]
+    targets = [m for _, m in fake.datagrams if m["type"] == "target"]
+    assert targets and all(m["armed"] for m in targets) and fake.via["udp"] == 0
+    kinds = [json.loads(ln)["kind"] for ln in node.eventlog.since(0)]
+    for k in ("teleop_start", "enabled", "button", "armed", "teleop_stop", "disabled"):
+        assert k in kinds, kinds
+    assert kinds.index("teleop_start") < kinds.index("armed") < kinds.index("teleop_stop")
+    lines = [json.loads(ln) for ln in node.eventlog.since(0)]
+    t = [ln["t"] for ln in lines if ln["kind"] == "button"]
+    assert t == sorted(t)                                   # the control process's own times
+
+
+def test_settings_are_commands(env):
+    http = env["http"]
+    assert http.post("/mode/first").json() == {"mode": "first"}
+    assert http.post("/mode/sideways").status_code == 400
+    assert http.post("/hint_source/chest").json() == {"hint_source": "chest"}
+    assert http.post("/elbow_hint/off").json()["elbow_hint"] is False
+    assert http.post("/tether/on").json() == {"tether": True}
+    assert http.post("/headless/off").json() == {"headless": False}
+    assert http.post("/mirror/straight").json()["configured"] == "straight"
+    assert http.post("/mirror/sideways").status_code == 400
+    assert http.post("/resume", json={"grace_s": 1.5}).json()["grace_s"] == 1.5
+    assert http.post("/resume", json={"grace_s": 99}).status_code == 400
+    assert http.post("/top_speed", json={"max_speed": 0.5}).json()["max_speed"] == 0.5
+    assert http.post("/top_speed", json={"max_speed": 99}).status_code == 400
+    c = http.get("/state").json()["config"]
+    assert (c["mode"], c["hint_source"], c["elbow_hint"], c["tether"], c["headless"], c["max_speed"]) == \
+        ("first", "chest", False, True, False, 0.5)
+    assert c["resume"]["grace_s"] == 1.5 and c["mapping"]["mirror_configured"] == "straight"
+
+
+def test_operator_stream_in_order_from_the_control_process(env):
+    fake, http, node, url = env["fake"], env["http"], env["node"], env["url"]
+    got, halt = [], threading.Event()
+    th = threading.Thread(target=read_records, args=(url, got, halt), daemon=True)
+    th.start()
+    wait_for(lambda: node.oplog.subscribers == 1)
+    wait_for(lambda: node._want_frames)
+    assert http.post("/start").status_code == 200
+    arm(env)
+    time.sleep(0.3)
+    assert http.post("/stop").status_code == 200
+    time.sleep(0.3)
+    halt.set()
+    node.oplog.headset(0.0, {})
+    th.join(5)
+    recs = [h for h in got if h["type"] != "ping"]
+    assert not any("dropped" in h for h in recs)
+    kinds = [h["kind"] for h in recs if h["type"] == "event"]
+    assert kinds.index("teleop_start") < kinds.index("armed") < kinds.index("teleop_stop")
+    sent = [h["datagram"] for h in recs if h["type"] == "sent"]
+    assert sent == [d for _, d in fake.datagrams] and sent                  # exactly what the WBC got
+    fs = [h["frame"]["frame_seq"] for h in recs if h["type"] == "headset" and h["frame"]]
+    assert len(fs) > 50 and fs == list(range(fs[0], fs[0] + len(fs)))        # every frame, in order
+    i_armed = next(i for i, h in enumerate(recs) if h["type"] == "event" and h["kind"] == "armed")
+    i_first_armed = next(i for i, h in enumerate(recs) if h["type"] == "sent" and h["datagram"]["armed"])
+    assert i_armed < i_first_armed and any(h["type"] == "headset" for h in recs[:i_armed])
+    wait_for(lambda: not node._want_frames)                 # nobody listens: nothing forwarded
+
+
+def test_estop_and_a_lost_control_process(env):
+    fake, http, node = env["fake"], env["http"], env["node"]
+    assert http.post("/start").status_code == 200
+    arm(env)
+    pid = node.ready["pid"]
+    os.kill(pid, 9)                                         # the control process dies while teleop runs
+    wait_for(lambda: http.get("/state").json()["state"] == "stopped", 5)
+    s = http.get("/state").json()
+    assert "control process lost" in s["teleop"]["stop_reason"]
+    wait_for(lambda: fake.names()[-2:] == ["disable", "release"], 5)    # the failsafe: its lease let go
+    # the e-stop needs no control process
+    r = http.post("/estop", json={"reason": "t", "source": "pytest"})
+    assert r.status_code == 200 and r.json()["latched"] and fake.estops
+    fake.estops.clear()
+    wait_for(lambda: node.ready.get("pid") not in (None, pid), 15)       # restarted
+    s = http.get("/state").json()
+    assert s["process"]["control"]["restarts"] == 1 and s["process"]["control"]["alive"]
+    kinds = [json.loads(ln)["kind"] for ln in node.eventlog.since(0)]
+    assert "teleop_stop" in kinds
+    wait_for(lambda: (http.get("/state").json()["headset"] or {}).get("connected"), 10)
+    assert http.post("/start").status_code == 200, "Start works again"
+    assert http.post("/stop").status_code == 200
