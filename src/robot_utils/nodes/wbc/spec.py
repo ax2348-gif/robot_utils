@@ -229,6 +229,22 @@ def fit(v, n: int) -> np.ndarray:
     return v[:n] if len(v) >= n else np.concatenate([v, np.full(n - len(v), v[-1])])
 
 
+def check_startup_lead_torque(lead_torque, robot=None) -> Optional[str]:
+    """The start-up check of ``lead_torque`` against the default gains: for the reBot (its default profile is the gains
+    it runs) a ValueError; for a robot with another arm type (the OpenArm) those defaults are the reBot's, not its
+    arms': only a warning text (the arms' own gains arrive at enable, and the lead is clamped at the arm's max_lead
+    anyway). None: fine."""
+    kp0, ml0, _ = default_arm_gains()
+    try:
+        check_lead_torque(lead_torque, kp0, ml0)
+    except ValueError as e:
+        from ...robots import load
+        if any(getattr(a, "type", "rebot") not in (None, "rebot") for a in load(robot).arms):
+            return f"{e} (the reBot's default gains: this robot's arms report theirs at enable)"
+        raise
+    return None
+
+
 def check_lead_torque(lead_torque, kp, max_lead: float) -> None:
     """The hard ceiling: lead_torque_i <= kp_i x max_lead (beyond it the arm drops the goals)."""
     ceil = np.asarray(kp, float) * float(max_lead)

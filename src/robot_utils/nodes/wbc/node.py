@@ -62,7 +62,7 @@ from .model import WbcModel, ee_specs, fetch_urdf
 from .receiver import Inbox, Receiver
 from .slots import BASE, Slots, arm_instances_here, check_dof
 from .swivel_geom import HintInput
-from .spec import (MODES, Config, Hints, check_lead_torque, default_arm_gains, hints_public, make_config, merge,
+from .spec import (MODES, Config, Hints, check_lead_torque, check_startup_lead_torque, default_arm_gains, hints_public, make_config, merge,
                    parse_base, parse_hints)
 from .targets import R_to_quat, TargetBuffer, quat_to_R
 
@@ -269,8 +269,9 @@ class WbcNode:
         (default: the given model's, else the robot profile's); ``slots``: the slot state as is (the control
         process)."""
         self.cfg: Config = make_config({**robot_wbc_defaults(robot), **(config or {})})
-        kp0, ml0, _ = default_arm_gains()
-        check_lead_torque(self.cfg.lead_torque, kp0, ml0)
+        warn = check_startup_lead_torque(self.cfg.lead_torque, robot)
+        if warn:
+            log.warning("lead_torque: %s", warn)
         self.lead_binds = 0                 # ticks the lead bound bound (any joint; since start)
         self._posture_status: dict = {}       # EE -> the elbow's last limit-aware status (events on change)
         self.swivel_hints: dict = {}          # EE -> (seq, dpsi, elbow, conf, t received): the operator's swivel hint

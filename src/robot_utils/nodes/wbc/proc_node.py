@@ -36,7 +36,7 @@ from .node import (POSTURES, STRUCTURAL, _Discard, config_doc, estop_fanout, fit
                    model_doc, open_peers, robot_name, refuse_while_enabled, release_peers, setup_slots, state_document,
                    stream_fields, validate_config)
 from .slots import BASE, Slots, arm_instances_here
-from .spec import check_lead_torque, default_arm_gains, make_config, parse_hints
+from .spec import check_lead_torque, check_startup_lead_torque, default_arm_gains, make_config, parse_hints
 
 log = logging.getLogger("wbc")
 
@@ -81,8 +81,9 @@ class ProcNode:
         from .node import robot_wbc_defaults
         self.config_in = {**robot_wbc_defaults(robot), **(config or {})}     # the robot profile's, overridden
         self.cfg = make_config(self.config_in)
-        kp0, ml0, _ = default_arm_gains()
-        check_lead_torque(self.cfg.lead_torque, kp0, ml0)
+        warn = check_startup_lead_torque(self.cfg.lead_torque, robot)
+        if warn:
+            log.warning("lead_torque: %s", warn)
         self.clock = time.monotonic                 # one clock for both processes
         self.name = name
         self.robot = robot
