@@ -151,9 +151,12 @@ stack:
 wbc:
   # the base's linear acceleration cap (m/s²; the default 2.0): the tall human-scale torso tips at 2 (the owner, 2026-11-25)
   max_accel: 1.0
-  # the lead bound's torque per arm joint (Nm; the default is the reBot's 6 joints: three big, three wrist, so a 7-joint
-  # arm got the wrist 1.5 on J4): the OpenArm's big joints J1-J4 (DM8009 / DM4340) 6, its wrist J5-J7 (DM4310) 1.5
-  lead_torque: [6.0, 6.0, 6.0, 6.0, 1.5, 1.5, 1.5]
+  # the lead bound's torque per arm joint (Nm): how hard the servo may push in contact beyond the gravity feedforward.
+  # Raised 2026-12-01 (the owner): 6 / 1.5 let the hand push only 7-12 N in most directions (the wrist: 1.5 Nm over
+  # the 0.2 m to the fingertips), too weak to hold a door with a stopper; 12 / 4.5 gives ~20-30 N (the ceilings:
+  # kp x the arm's max lead 0.349 rad = 14 / 6.3 Nm). The jam bands (arm_type.yaml) sit below, so a real jam is caught
+  # first
+  lead_torque: [12.0, 12.0, 12.0, 12.0, 4.5, 4.5, 4.5]
   # the swivel model's head and torso points (base_link), at the human scale above (H = 1.313 m; Winter): the eyes
   # at 0.936 H = 1.229 m, the torso's centre (mid-chest, between the shoulders 0.818 H and the hips 0.530 H) ~0.95 m
   swivel_head: [0.12, 0.0, 1.229]

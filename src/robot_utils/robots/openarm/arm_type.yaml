@@ -29,7 +29,8 @@ joint_vel: [2.0, 2.0, 2.0, 2.0, 6.0, 6.0, 6.0]
 joint_acc: [20.0, 20.0, 20.0, 20.0, 60.0, 60.0, 60.0]
 # the arm node's jam detection: |measured torque - gravity model| bands (N m per joint): ESTIMATES, scaled from the
 # reBot's draft bands (1.0-4.0 N m on its DM4340 joints, 0.6-0.8 on its DM4310s) by the motors' torque
-jam_bands: [6.0, 6.0, 4.0, 4.0, 0.8, 0.8, 0.6]
+jam_bands: [12.0, 12.0, 8.0, 8.0, 3.0, 3.0, 3.0]   # raised 2026-12-01 with the WBC's lead_torque (12 / 4.5 Nm), below it
+# (were 6 / 6 / 4 / 4 / 0.8 / 0.8 / 0.6: the hand held a stoppered door with 3-6 N before a jam fired)
 # the arm page's view centre (m, the arm's base_link): the arm hangs from its shoulder, its workspace below and ahead
 # (the reBot's, standing on its plate: 0.12, 0, 0.2)
 view_centre: [0.2, 0.0, -0.3]
