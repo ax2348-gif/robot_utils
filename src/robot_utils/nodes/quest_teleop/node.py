@@ -14,8 +14,11 @@ Threads:
 from __future__ import annotations
 
 import dataclasses
+import faulthandler
+import gc
 import logging
 import math
+import sys
 import threading
 import time
 from collections import deque
@@ -43,6 +46,56 @@ from .wrist_calib import Calibration
 log = logging.getLogger("quest_teleop")
 
 ROW_PERIOD = 0.05            # 20 Hz rows
+STALL_DUMP_S = 0.25          # the loop silent this long: faulthandler dumps every thread's stack to stderr (the journal)
+GC_SLOW_S = 0.05             # a garbage collection this long is logged
+
+
+class StallDiag:
+    """Self-diagnosis of process stalls (2026-12-01: headset frames waited 250-380 ms in the socket every few seconds
+    while an independent reader saw none): garbage collections slower than ``GC_SLOW_S`` are counted and logged, and a
+    C-level watchdog (``faulthandler.dump_traceback_later``, re-armed every loop iteration; it needs no GIL) dumps all
+    threads' stacks when the loop is silent for ``STALL_DUMP_S``."""
+
+    def __init__(self):
+        self.gc_t0 = None
+        self.gc_slow = 0
+        self.gc_max_s = 0.0
+        self.gc_last = None
+        gc.callbacks.append(self._gc)
+
+    def _gc(self, phase, info):
+        if phase == "start":
+            self.gc_t0 = time.perf_counter()
+            return
+        if self.gc_t0 is None:
+            return
+        dt = time.perf_counter() - self.gc_t0
+        self.gc_t0 = None
+        self.gc_max_s = max(self.gc_max_s, dt)
+        if dt >= GC_SLOW_S:
+            self.gc_slow += 1
+            self.gc_last = {"ms": round(dt * 1e3, 1), "generation": info.get("generation"),
+                            "collected": info.get("collected")}
+            log.warning("slow garbage collection: %.0f ms (generation %s, collected %s)", dt * 1e3,
+                        info.get("generation"), info.get("collected"))
+
+    @staticmethod
+    def arm():
+        try:
+            faulthandler.dump_traceback_later(STALL_DUMP_S, repeat=False, file=sys.stderr, exit=False)
+        except (RuntimeError, ValueError, OSError):
+            pass
+
+    @staticmethod
+    def disarm():
+        try:
+            faulthandler.cancel_dump_traceback_later()
+        except (RuntimeError, OSError):
+            pass
+
+    def snapshot(self) -> dict:
+        return {"gc_slow": self.gc_slow, "gc_max_ms": round(self.gc_max_s * 1e3, 1), "gc_last": self.gc_last,
+                "gc_counts": list(gc.get_count())}
 CLIENT_NAME = "quest_teleop node"   # the WBC lease holder (distinct from the CLI's "quest_teleop")
 CLIENT_STATES = ["stopped", "starting", "waiting", "released", "engaged", "needs_release", "stale", "refused",
                  "stopping"]
@@ -374,6 +427,7 @@ class QuestTeleopNode:
         self._stop.set()
         for t in self._threads:
             t.join(2)
+        StallDiag.disarm()
         self.haptics.close()
         self.reader.close()
         self.stream.close()
@@ -1007,7 +1061,9 @@ class QuestTeleopNode:
 
     def _loop(self) -> None:
         next_row = 0.0
+        self.diag = getattr(self, "diag", None) or StallDiag()
         while not self._stop.is_set():
+            self.diag.arm()
             client = self.client
             if client is not None:
                 with self.step_lock:
@@ -1251,6 +1307,7 @@ class QuestTeleopNode:
         return {
             "state": self.client_state(),
             "error": self.error,
+            "diag": self.diag.snapshot() if getattr(self, "diag", None) is not None else None,
             "teleop": self.teleop_info(),
             "headset": self.monitor.snapshot(now),
             "wbc": {**w, "stream_age": None if wt is None else round(now - wt, 4), "stream_error": self.stream.last_error},
