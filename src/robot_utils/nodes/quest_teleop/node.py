@@ -77,9 +77,26 @@ class StallDiag:
             log.warning("slow garbage collection: %.0f ms (generation %s, collected %s)", dt * 1e3,
                         info.get("generation"), info.get("collected"))
 
+    @staticmethod
+    def threads() -> list:
+        """Each thread of this process: its Python name, OS id and CPU time so far (Linux schedstat: run ms, ms
+        waiting for a CPU), busiest first. Which thread holds the interpreter up (stall diagnosis, 2026-12-01)."""
+        out = []
+        for t in threading.enumerate():
+            tid = getattr(t, "native_id", None)
+            run = wait = None
+            try:
+                with open(f"/proc/self/task/{tid}/schedstat") as f:
+                    a = f.read().split()
+                run, wait = round(int(a[0]) / 1e6), round(int(a[1]) / 1e6)
+            except (OSError, ValueError, IndexError, TypeError):
+                pass
+            out.append({"name": t.name, "tid": tid, "run_ms": run, "wait_ms": wait})
+        return sorted(out, key=lambda d: -(d["run_ms"] or 0))
+
     def snapshot(self) -> dict:
         return {"gc_slow": self.gc_slow, "gc_max_ms": round(self.gc_max_s * 1e3, 1), "gc_last": self.gc_last,
-                "gc_counts": list(gc.get_count())}
+                "gc_counts": list(gc.get_count()), "threads": self.threads()}
 CLIENT_NAME = "quest_teleop node"   # the WBC lease holder (distinct from the CLI's "quest_teleop")
 CLIENT_STATES = ["stopped", "starting", "waiting", "released", "engaged", "needs_release", "stale", "refused",
                  "stopping"]
