@@ -62,7 +62,7 @@ def _rebot() -> GripperType:
     return GripperType(
         name=REBOT, boxes=tuple(tuple(b) for b, _ in sel), box_names=tuple(n for _, n in sel),
         travel=0.0285, pitch_radius=0.008, open_rad=-3.1, default_max_force=50.0, hard_max_force=120.0,
-        motor_torque_max=7.0, g_kp=1.0, g_kd=0.05, length=0.1603, tcp=(-0.2026, 0.0, 0.0),
+        motor_torque_max=7.0, g_kp=1.0, g_kd=0.05, length=0.1603, tcp=(-0.15, 0.0, 0.0),
         jaw_height_root=0.033, jaw_height_tip=0.008, end_mass=0.5, end_com=(-0.0738, 0.0, 0.0),
         end_inertia=(0.00037354, 0.00015830, 0.00045353), finger_mass=0.03, finger_effort=8.0, finger_velocity=0.08,
         doc="the reBot arm's gripper (rebot_ctl): 49.6 mm of gap at the calibrated open angle, 57 mm finger travel")
