@@ -334,7 +334,7 @@ RU.sse("events", s => {
   }
   const age = H.age === null ? "–" : (H.age < 1 ? (H.age * 1e3).toFixed(0) + " ms" : H.age.toFixed(1) + " s");
   const link = [
-    ["stream", `${esc(s.config.quest_host)}:${s.config.quest_port} · ${H.connected ? "connected" : "not connected"}`],
+    ["stream", `${esc(s.config.quest_host)}:${s.config.quest_port}${s.ctl && s.ctl.route ? " (" + esc(s.ctl.route.path) + ")" : ""} · ${H.connected ? "connected" : "not connected"}`],
     ["rate", `${f(H.rate_hz, 0)} frames/s · age ${age}`],
     ["latency", T.input ? `${T.input.latency_ms === null ? "–" : f(T.input.latency_ms, 0) + " ms"} · ${f(T.input.rate_hz, 0)} Hz (0.5 s)${T.input.fresh ? "" : " · stale: " + esc(T.input.why)}` : "–"],
     ["focus", H.focused === null ? "–" : (H.focused ? "focused" : "not focused")],

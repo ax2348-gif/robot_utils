@@ -351,7 +351,7 @@ quest` in `~/.ssh/config`, the quest-dev-runtime SSH server): `sh "$QUEST_ENV_RO
 headset side.
 
 - `quest_up [--scheme body-frozen|standard] [--demo] [--ar [URL|:PORT]] [--body off|core|all] [--restart] [--wait 30]`: SSH reachability (a clear message if
-  the headset is asleep or offline); `git fetch` and compare with the upstream, `quest pull` only when behind and
+  the headset is asleep or offline); `git fetch` (bounded to 10 s on the headset: offline it only skips the update) and compare with the upstream, `quest pull` only when behind and
   never over a dirty tree (reported, not forced); `quest run --no-viewer --scheme=…` (`-s` with `--demo`), skipped
   when the stream already answers in the wanted mode and nothing was pulled; waits for port 9391; prints session,
   rate, focus, scheme and battery. The scheme works without `-s`: the script writes `off body-frozen` to
@@ -370,7 +370,17 @@ headset side.
   on the headset itself) until the headset is worn; `quest_up` then fails with "XR session: IDLE (headset not
   worn?)". The battery is not readable from the runtime's sandbox (sysfs permission denied, no `battery` service):
   it prints "unknown".
-- `--ssh-host`, `--stream-host` (default: `ssh -G`'s HostName for the ssh host), `--port`.
+- **The path** (`select_route`, before each command; printed as `headset path: …`): the ssh host's HostName
+  (`ssh -G`; Tailscale) first, then the headset's LAN address: the last recorded one
+  (`~/.local/state/quest_teleop/lan-<alias>.json`), then mDNS (`avahi-browse -rpt _ssh._tcp` if installed, else a
+  built-in one-shot query, legacy unicast and multicast). Each is tried by a TCP connect to port 8022 (1 s). A LAN
+  path runs `ssh -o HostName=<address> -o HostKeyAlias=<entry> <alias>`: user, key and port from the alias, the host
+  key checked against the alias's own known_hosts entry (`HostKeyAlias` in the config, else `[HostName]:Port`). The
+  stream and bare `--ar` follow the chosen address. Every reachability check also reads the runtime's status
+  (`$HOME/../status.txt`) and records its `LAN:` line (runtime 1.7.2 with its LAN listener on: `quest_setup.py
+  --lan`; quest_dev AGENTS.md "LAN listening"). Nothing answering: the HostName, as before.
+- `--ssh-host`, `--stream-host` (default: the chosen path's address; given, the path is the ssh host's HostName),
+  `--no-lan` (no LAN fallback), `--port`.
 
 Nothing destructive is ever sent (read-only queries, `fetch`, `pull --ff-only` through the script, `run`, `stop`).
 
@@ -407,7 +417,9 @@ estimator reset); the commanded anchor; released targets riding with a stick-dri
 offset restart, the release/re-engage rule across operator motions, `est_reset`, gripper.
 `test_quest_teleop_e2e.py`: the client against the fake headset and a fake WBC peer (`tests/quest_teleop_fakes.py`:
 HTTP, a rows stream, UDP) through engagement, stick, release, a network outage and a reconnect (about 5 s).
-`test_quest_ctl.py`: `quest_up/down/status` against a fake SSH runner and the fake headset stream.
+`test_quest_ctl.py`: `quest_up/down/status` against a fake SSH runner and the fake headset stream; the path
+selection (Tailscale, the recorded LAN address, mDNS), the `LAN:` line recorded, the mDNS parser and a query against a
+loopback responder, `avahi-browse` output, the stream reader moving to another address.
 `test_quest_buttons.py` (Y / X, every client disarm trigger, no recovery re-arms, the gates after arming) and
 `test_quest_latency.py` (late, slow, recovery), pure on `tests/quest_latch_fakes.py`; `test_quest_stick_offset.py`
 (untethered: the target and the hint share this frame's stick offset); `test_quest_stick_tether.py` (a stand-in base

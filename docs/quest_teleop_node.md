@@ -15,8 +15,8 @@ Options: `--wbc` (instance name or URL; default `wbc`), `--arm`, `--swerve` (ins
 the e-stop goes to them directly; default: from the WBC's slots, "Hands and arms"), `--max-latency-ms` (150),
 `--min-rate` (30 Hz),
 `--ssh-host` (default `quest`: this machine's
-`~/.ssh/config`), `--quest` / `--quest-port` (the headset's stream; default: the ssh host's `HostName` from
-`ssh -G`, port 9391), `--ar` (below), `--scheme` (default `body-frozen`), `--hand`, `--ee`, `--hands` (overrides,
+`~/.ssh/config`), `--quest` / `--quest-port` (the headset's stream; default: the chosen path's address, "Headset
+path", port 9391; `--quest` given fixes it, no LAN fallback), `--ar` (below), `--scheme` (default `body-frozen`), `--hand`, `--ee`, `--hands` (overrides,
 "Hands and arms"), `--no-head-walk`,
 `--no-gripper`, `--tether` (below), `--stale-ms` (as `teleop.py`), `--ctl-timeout` (overall limit of one quest
 up / down, default 240 s), `--wait` (quest up waits this long for the stream, default 30 s), `--data-dir` (the event log, default
@@ -140,6 +140,17 @@ this node's page). Starting the node moves nothing.
   connection, frames/s, age, the latency (over the session's best) and the 0.5 s rate (stale and why), focus, the
   **headset battery** (`87%, plugged, 35 C` from the telemetry's `device` block; "not reported" on older headset
   builds), XR session state, session id and scheme, a 30 s rate plot.
+- **Headset path** (without `--quest`): before each quest up / down, `quest_ctl.select_route`: the ssh host's
+  `HostName` (Tailscale) first, else the headset's LAN address (recorded at every quest up / down from the
+  runtime's `LAN:` status line, then mDNS), each by a 1 s TCP connect to port 8022; ssh over a LAN path keeps the
+  alias's user, key, port and host-key entry (tools/quest_teleop/README.md, "The path"). The stream reader and the AR
+  view follow the chosen address (an event; `warn` for a LAN path). The stream not connected for 10 s
+  (`ROUTE_RETRY_S`) and no quest command running: the 1 Hz poll looks again, every 10 s while it stays down, so a
+  Tailscale outage moves the stream to the LAN without a quest up (the AR view's URL moves at the next quest up).
+  `/state` `ctl.route` (`path`: tailscale / configured / lan, `address`, `via`, `reachable`, `hostkey_alias`,
+  `tried`) and `ctl.lan` (the recorded LAN address and mDNS name); the page's stream row names the path. In process
+  mode the control process's reader is moved by a command (`stream_host`); a restart keeps the address. Needs the
+  runtime's LAN listener (quest_dev 1.7.2, `quest_setup.py --lan`; docs/quest_setup.md "Without internet").
 - **E-STOP** (the shared button, `POST /estop`): posted to the **arm's, the swerve's and the WBC's** `/estop`
   directly and **in parallel** (one thread each: a slow or dead one never delays the others; each latches and
   coasts), then teleop stops. `latched` in the reply = any latched; `targets` per node. Clear the latches on the
@@ -357,7 +368,7 @@ body_frozen.py "Mirror pairing".
 Quest up passes `--ar=<URL>` so the headset's robot AR view opens the frontend that serves this node's robot.
 `:PORT` (the default form) means this machine's address **on the route to the headset** at that port
 (`quest_ctl.resolve_ar`: a UDP connect toward the headset picks the source address; nothing is sent): the Tailscale
-address when the headset is reached over Tailscale, the LAN address on a shared LAN. Defaults per environment come
+address when the headset is reached over Tailscale, the LAN address on a LAN path ("Headset path"). Defaults per environment come
 from the registry: `:80` on the robot (its nginx frontend), `:8080` in the sim stack (its landing page; start the
 stack with `--host 0.0.0.0`, or the headset cannot reach it). `host[:port]` or a full URL is used as given; `off`
 passes none. With no route to the headset the AR view is left off (said in the output).

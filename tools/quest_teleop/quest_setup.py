@@ -18,7 +18,10 @@ sets up (the checklist of what to have ready is in docs/quest_setup.md):
    Tailscale address, and a ``Host quest`` entry in ``~/.ssh/config`` (a managed block at the top).
 6. quest_env (the headset app; github.com/ax2348-gif/quest_env) at the pinned version in the headset's workspace,
    unless the headset already has its own Git clone there.
-7. Optionally: telemetry started once and the stream checked (``quest_up``), then stopped.
+7. With ``--lan``: the runtime's LAN listener (runtime 1.7.2: SSH also on the headset's Wi-Fi address, advertised
+   over mDNS) and the host key for it: quest_up and the teleop node fall back to the LAN when Tailscale does not
+   answer (a LAN without internet). Off unless asked.
+8. Optionally: telemetry started once and the stream checked (``quest_up``), then stopped.
 
 After that the headset needs no cable: ``tools/quest_teleop/quest_up`` (or **Quest up** on the quest_teleop node's
 page) reaches it over Tailscale wherever both are online. Standard library only; macOS and Linux.
@@ -43,7 +46,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from quest_ctl import QuestCtl, SshRunner  # noqa: E402
+from quest_ctl import LanCache, QuestCtl, SshRunner, hostkey_alias, parse_lan_status  # noqa: E402
 
 # -- pins: what a collaborator gets (bump together with the tags) ----------------------------------------------
 RUNTIME_PACKAGE = "dev.quest.runtime"
@@ -56,6 +59,7 @@ QUEST_ENV_URL = f"https://codeload.github.com/ax2348-gif/quest_env/tar.gz/refs/t
 TAILSCALE_PACKAGE = "com.tailscale.ipn"
 TAILSCALE_APK_URL = "https://pkgs.tailscale.com/stable/tailscale-android-universal-latest.apk"
 
+LAN_VERSION = "1.7.2"           # the first runtime with the LAN listener (--lan)
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
 SSH_PORT = 8022
 PROVIDER = f"content://{RUNTIME_PACKAGE}.files"
@@ -762,6 +766,87 @@ class Wizard:
         if not ok:
             raise Abort(f"ssh {self.a.alias} still fails: {out[-200:]}")
 
+    # 7. the LAN listener (--lan)
+    def host_key(self) -> Optional[list[str]]:
+        """The runtime's host key [type, blob], read over USB (a trusted channel)."""
+        _, out = self.adb_cmd("shell", "content", "read", "--uri", f"{PROVIDER}/host_public_key", timeout=20)
+        return next((l.split()[:2] for l in out.splitlines() if l.startswith("ssh-")), None)
+
+    def known_entry(self, name: str, kh: Path) -> list[str]:
+        """The key blobs recorded for ``name`` in ``kh`` (``ssh-keygen -F``: hashed entries too)."""
+        if not kh.exists():
+            return []
+        p = self.run(["ssh-keygen", "-F", name, "-f", str(kh)], 10)
+        return [l.split()[2] for l in p.stdout.decode(errors="replace").splitlines()
+                if l.strip() and not l.startswith("#") and len(l.split()) >= 3]
+
+    def ensure_host_key_alias(self) -> tuple[bool, str]:
+        """A LAN connect checks the host key under the alias's own known_hosts name (quest_ctl.hostkey_alias: the
+        config's HostKeyAlias, else [HostName]:Port): make sure that entry holds the runtime's key (from USB)."""
+        conf = {}
+        p = self.run(["ssh", "-G", self.a.alias], 10)
+        for line in p.stdout.decode(errors="replace").splitlines():
+            k, _, v = line.partition(" ")
+            conf.setdefault(k.lower(), v.strip())
+        name = hostkey_alias(conf)
+        kh = Path((conf.get("userknownhostsfile") or str(self.known_hosts)).split()[0]).expanduser()
+        key = self.host_key()
+        if not name or not key:
+            return False, "the runtime's host key is unavailable over USB"
+        have = self.known_entry(name, kh)
+        if key[1] in have:
+            return True, f"{name} in {tilde(kh)}"
+        if have:
+            return False, (f"{tilde(kh)} has another key for {name}: rerun without --lan first (step 5 replaces "
+                           "a changed key)")
+        if self.check_only:
+            return False, f"no {name} entry in {tilde(kh)}"
+        kh.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(kh, "a") as f:
+            f.write(f"{name} {' '.join(key)}\n")
+        self.say(f"   recorded the headset's host key (read over USB) as {name} in {tilde(kh)}")
+        return True, f"{name} in {tilde(kh)}"
+
+    def lan_ssh_ok(self, address: str, alias_name: str) -> bool:
+        p = self.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", f"HostName={address}",
+                      "-o", f"HostKeyAlias={alias_name}", "-o", "StrictHostKeyChecking=yes", *self.key_opts(),
+                      self.a.alias, "echo quest-ok"], 20)
+        return p.returncode == 0 and b"quest-ok" in p.stdout
+
+    def step_lan(self) -> bool:
+        self.step("7. LAN listener (--lan): SSH on the headset's Wi-Fi address too, for a LAN without internet")
+        if not any(n == f"ssh {self.a.alias}" and ok for n, ok, _ in self.results):
+            return self.record("LAN listener", False, f"needs a working `ssh {self.a.alias}` (step 5)")
+        have = self.runtime_version()
+        if not have or version_tuple(have) < version_tuple(LAN_VERSION):
+            return self.record("LAN listener", False, f"needs runtime {LAN_VERSION} or later (installed: {have}); "
+                               "install it (--apk FILE --reinstall-runtime) and rerun with --lan")
+        status = self.runtime_status()
+        if "LAN: " not in status or "LAN: off" in status:
+            if self.check_only:
+                return self.record("LAN listener", False, "off")
+            self.say("   turning the runtime's LAN listener on (key-only SSH on the headset's Wi-Fi address, port "
+                     f"{SSH_PORT}, advertised over mDNS)")
+            self.write_runtime("lan", b"1\n")
+            self.adb_cmd("shell", "content", "call", "--uri", PROVIDER, "--method", "start", timeout=30)
+            self.wait_for("the LAN listener", lambda: "LAN: off" not in self.runtime_status(), 20, 2.0)
+            status = self.runtime_status()
+        address, name = parse_lan_status(status)
+        if not address:
+            line = next((l for l in status.splitlines() if l.startswith("LAN:")), "no LAN line")
+            return self.record("LAN listener", False, f"{line.strip()}: connect the headset to the robot's Wi-Fi "
+                               "and rerun")
+        ok, detail = self.ensure_host_key_alias()
+        if not ok:
+            return self.record("LAN listener", False, detail)
+        if LanCache(self.a.alias).save(address, name):
+            self.say(f"   recorded the headset's LAN address for quest_up here: {address}")
+        alias_name = detail.split(" in ")[0]
+        here = self.lan_ssh_ok(address, alias_name)
+        return self.record("LAN listener", True, f"{address}:{SSH_PORT}" + (f", mDNS {name}" if name else "")
+                           + ("; ssh over it works from here" if here else "; not reachable from this computer "
+                              "(another network?): a computer on the headset's LAN uses it"))
+
     # 6. quest_env
     def quest_env_source(self) -> Path:
         if self.a.quest_env:
@@ -830,9 +915,9 @@ class Wizard:
             raise Abort(f"quest_env on the headset does not verify: {out.strip()[-300:]}")
         return self.record("quest_env on the headset", True, "verified")
 
-    # 7. telemetry
+    # 8. telemetry
     def step_telemetry(self) -> bool:
-        self.step("7. Telemetry check (optional)")
+        self.step("8. Telemetry check (optional)")
         if self.check_only or self.a.skip_telemetry:
             return True
         if not any(n == f"ssh {self.a.alias}" and ok for n, ok, _ in self.results):
@@ -857,7 +942,7 @@ class Wizard:
         self.say("Quest setup: " + ("check only, nothing changes" if self.check_only else
                                     "each step checks first and only fixes what is missing; rerun at any time"))
         steps = [self.step_adb, self.step_local_tailscale, self.step_headset_tailscale, self.step_runtime,
-                 self.step_ssh, self.step_quest_env, self.step_telemetry]
+                 self.step_ssh, self.step_quest_env, *([self.step_lan] if self.a.lan else []), self.step_telemetry]
         try:
             for s in steps:
                 # check only: a later step cannot be judged without its predecessors (no adb, no ssh)
@@ -875,7 +960,8 @@ class Wizard:
             self.say(f"   [{'x' if ok else ' '}] {name}" + (f": {detail}" if detail else ""))
         if not bad and not self.check_only:
             self.say(f"""
-Done: the headset is reachable as `ssh {self.a.alias}` over Tailscale; the cable can go.
+Done: the headset is reachable as `ssh {self.a.alias}` over Tailscale{" (and its LAN when Tailscale does not answer)"
+ if self.a.lan else ""}; the cable can go.
 Other machines that reach the headset (pass their public keys with --extra-keys) record its host key with:
   {self.known_hosts_line()}
 Next (docs/quest_setup.md, "Try it in the simulator"):
@@ -901,6 +987,10 @@ def main(argv=None) -> int:
     ap.add_argument("--quest-env", help="copy this local quest_env checkout instead of the pinned version")
     ap.add_argument("--quest-env-branch", default="collab",
                     help="the quest_env branch the headset's clone tracks (default %(default)s)")
+    ap.add_argument("--lan", action="store_true",
+                    help=f"also turn on the runtime's LAN listener (runtime {LAN_VERSION}+): SSH on the headset's "
+                         "Wi-Fi address and mDNS, so quest_up and the teleop node work over a LAN without internet "
+                         "when Tailscale cannot connect; and record the host key for it. Off unless given")
     ap.add_argument("--skip-telemetry", action="store_true", help="skip the final telemetry check")
     ap.add_argument("--cache", default="~/.cache/robot_utils/quest", help="downloads (default %(default)s)")
     ap.add_argument("--backup-dir", default="~/quest-backups",

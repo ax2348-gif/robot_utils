@@ -82,13 +82,20 @@ class FakeHeadset:
         self.uninstalls = 0
         self.provider_down = 0                # reads that fail before the provider answers (just installed)
         self.owner_entry = False
+        self.lan = False                      # the runtime's LAN listener setting (runtime 1.7.2)
+        self.wifi = "192.168.1.23"            # the headset's Wi-Fi address (None: not on Wi-Fi)
+        self.lan_reachable = True             # the LAN route from the computer
 
     def status(self):
         if not self.keys:
             return "Provision authorized_keys before starting SSH."
         if self.tailnet_ip != self.ip:
             return "Waiting for the configured Tailscale address."
-        return f"SSH running: quest@{self.ip}, 127.0.0.1 port 8022"
+        out = f"SSH running: quest@{self.ip}, 127.0.0.1 port 8022"
+        if self.runtime and Q.version_tuple(self.runtime) >= (1, 7, 2):
+            out += "\n" + ("LAN: off" if not self.lan else "LAN: on, no Wi-Fi IPv4 address" if not self.wifi else
+                           f"LAN: {self.wifi} port 8022, mDNS quest-1a2b3c4d._ssh._tcp")
+        return out
 
     def adb(self, *args, data=None):
         a = list(args)
@@ -110,6 +117,8 @@ class FakeHeadset:
             self.writes.append(name)
             if name == "authorized_keys":
                 self.keys = data.decode()
+            elif name == "lan":
+                self.lan = data.decode().strip() == "1"
             else:
                 self.tailnet_ip = data.decode().strip()
             return 0, ""
@@ -156,7 +165,7 @@ class FakeHeadset:
         if command.startswith("cat >> ~/.ssh/authorized_keys"):
             self.keys += data.decode()
             return 0, "added\n"
-        if "install-profile" in command:
+        if "install-profile" in command or command.endswith('"$R/quest" verify'):   # (--check: no profile)
             return 0, "telemetry OK\n"
         raise AssertionError(f"unexpected ssh {command}")
 
@@ -165,7 +174,7 @@ def wizard(tmp_path, monkeypatch, hs, answers=(), **over):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     args = dict(check=False, yes=False, serial=None, alias="quest", key=str(tmp_path / ".ssh/quest_ed25519"),
                 extra_keys=[], apk=str(tmp_path / "rt.apk"), reinstall_runtime=False, quest_env=None, quest_env_branch="collab",
-                skip_telemetry=True, cache=str(tmp_path / "cache"),
+                skip_telemetry=True, cache=str(tmp_path / "cache"), lan=False,
                 backup_dir=str(tmp_path / "backups"))
     args.update(over)
     w = Q.Wizard(argparse.Namespace(**args))
@@ -183,6 +192,10 @@ def wizard(tmp_path, monkeypatch, hs, answers=(), **over):
         import subprocess
         if argv[1:] == ["devices"]:
             return subprocess.CompletedProcess(argv, 0, b"List of devices attached\n1WMHH0000\tdevice\n", b"")
+        if argv[:2] == ["ssh-keygen", "-F"]:                   # the entries for a name (unhashed here)
+            kh = Path(argv[-1])
+            lines = [l for l in kh.read_text().splitlines() if l.split()[:1] == [argv[2]]] if kh.exists() else []
+            return subprocess.CompletedProcess(argv, 0 if lines else 1, "".join(l + "\n" for l in lines).encode(), b"")
         if argv[0] == "ssh-keygen":
             key = Path(argv[-1])
             key.parent.mkdir(parents=True, exist_ok=True)
@@ -191,6 +204,10 @@ def wizard(tmp_path, monkeypatch, hs, answers=(), **over):
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         if argv[:2] == ["ssh", "-G"]:
             return subprocess.CompletedProcess(argv, 0, b"hostname 100.101.102.103\nport 8022\n", b"")
+        if argv[0] == "ssh" and any(a.startswith("HostName=") for a in argv):   # ssh over the LAN address
+            ok = hs.lan and hs.lan_reachable and f"HostName={hs.wifi}" in argv and \
+                "HostKeyAlias=[100.101.102.103]:8022" in argv
+            return subprocess.CompletedProcess(argv, 0 if ok else 255, b"quest-ok\n" if ok else b"", b"")
         raise AssertionError(f"unexpected run {argv}")
     w.run = run
     src = tmp_path / "qe"
@@ -332,3 +349,54 @@ def test_a_copied_quest_env_becomes_a_tracking_clone_with_git(tmp_path, monkeypa
     hs.quest_env = "copy"                                       # an older wizard's plain copy, no git
     assert wizard(tmp_path, monkeypatch, hs, quest_env_branch="main").run_all() == 0
     assert hs.git_tools and hs.quest_env == "tracking"
+
+
+def test_the_lan_listener_stays_off_unless_asked(tmp_path, monkeypatch):
+    hs = FakeHeadset(runtime="1.7.2")
+    assert wizard(tmp_path, monkeypatch, hs).run_all() == 0
+    assert not hs.lan and "lan" not in hs.writes and not (tmp_path / ".local/state").exists()
+
+
+def test_lan_turns_the_listener_on_records_its_host_key_and_a_rerun_changes_nothing(tmp_path, monkeypatch):
+    hs = FakeHeadset(runtime="1.7.2")
+    w = wizard(tmp_path, monkeypatch, hs, lan=True)
+    assert w.run_all() == 0
+    assert hs.lan and hs.writes.count("lan") == 1
+    kh = tmp_path / ".ssh/known_hosts_quest"
+    # the alias's own known_hosts name ([HostName]:Port), with the key read over USB: a LAN connect checks it
+    assert "[100.101.102.103]:8022 ssh-ed25519 AAAAhost\n" in kh.read_text()
+    cache = Q.LanCache("quest").load()
+    assert (cache["address"], cache["name"]) == ("192.168.1.23", "quest-1a2b3c4d")
+    assert ("LAN listener", True, "192.168.1.23:8022, mDNS quest-1a2b3c4d; ssh over it works from here") in w.results
+    before = (list(hs.writes), kh.read_text())
+    assert wizard(tmp_path, monkeypatch, hs, lan=True).run_all() == 0
+    assert (hs.writes, kh.read_text()) == before
+    assert wizard(tmp_path, monkeypatch, hs, lan=True, check=True).run_all() == 0     # --check: all set
+
+
+def test_lan_on_an_older_runtime_says_what_is_needed(tmp_path, monkeypatch):
+    hs = FakeHeadset(runtime="1.7.1")
+    w = wizard(tmp_path, monkeypatch, hs, lan=True)
+    assert w.run_all() == 1 and "lan" not in hs.writes
+    assert any(n == "LAN listener" and not ok and "needs runtime 1.7.2" in d for n, ok, d in w.results)
+
+
+def test_lan_check_only_reports_and_changes_nothing(tmp_path, monkeypatch):
+    hs = FakeHeadset(runtime="1.7.2")
+    assert wizard(tmp_path, monkeypatch, hs).run_all() == 0          # set up without --lan
+    hs.writes = []
+    w = wizard(tmp_path, monkeypatch, hs, lan=True, check=True)
+    assert w.run_all() == 1 and hs.writes == [] and not hs.lan
+    assert ("LAN listener", False, "off") in w.results
+
+
+def test_lan_without_wifi_and_from_another_network(tmp_path, monkeypatch):
+    hs = FakeHeadset(runtime="1.7.2")
+    hs.wifi = None
+    w = wizard(tmp_path, monkeypatch, hs, lan=True)
+    assert w.run_all() == 1 and hs.lan
+    assert any(n == "LAN listener" and not ok and "no Wi-Fi IPv4 address" in d for n, ok, d in w.results)
+    hs.wifi, hs.lan_reachable = "10.1.1.5", False                  # on Wi-Fi now; this computer is elsewhere
+    w = wizard(tmp_path, monkeypatch, hs, lan=True)
+    assert w.run_all() == 0
+    assert any(n == "LAN listener" and ok and "not reachable from this computer" in d for n, ok, d in w.results)

@@ -318,3 +318,16 @@ def test_ipc_round_trip_and_event_lag(env):
           f"max {lag['max']} ms")
     assert rt < 0.05 and lag["max"] < 200
     assert http.post("/stop").status_code == 200
+
+
+def test_another_headset_path_reaches_the_control_process(env):
+    """The server's path selection (quest up, the stream watch) moves the control process's reader; a restart keeps
+    the new address."""
+    http, node = env["http"], env["node"]
+    before = http.get("/state").json()["headset"]["connects"]
+    node.set_stream_host("localhost")
+    assert wait_for(lambda: (lambda h: h["connected"] and h["connects"] > before)(http.get("/state").json()["headset"]), 10)
+    s = http.get("/state").json()
+    assert s["config"]["quest_host"] == "localhost" and node._ctl_kw["quest_host"] == "localhost"
+    f0 = s["headset"]["frames"]
+    assert wait_for(lambda: http.get("/state").json()["headset"]["frames"] > f0 + 5, 5)

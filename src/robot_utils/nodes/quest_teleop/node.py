@@ -368,6 +368,9 @@ class HeadsetMonitor:
                 "body": self.body_info(now)}
 
 
+ROUTE_RETRY_S = 10.0    # the stream not connected this long: look for another path to the headset (then this often)
+
+
 class DeadlineRunner:
     """quest_ctl's ssh runner under one overall deadline: each command's timeout is cut to what is left."""
 
@@ -396,7 +399,7 @@ class QuestTeleopNode:
                  record: Optional[RecordConfig] = None,
                  recorder_factory: Callable = SimRecorder, resume: Optional[ResumeConfig] = None,
                  operator: str = "default", operators_file=None, hands_override: Optional[dict] = None,
-                 estop_scan: bool = False):
+                 estop_scan: bool = False, route_select: Optional[Callable] = None, lan_cache=None):
         """``data_dir``: the event log's directory (``__main__``: ``~/.local/share/robot_utils/quest_teleop``; None
         keeps it in memory only); ``sim``: the sim node (instance or URL) when the stack is a sim: A resets it;
         ``record``: with ``sim``, record every teleop run (recording.py; None: off); ``operator``: the operator
@@ -405,7 +408,10 @@ class QuestTeleopNode:
         ``hands_override``: ``hands.parse_override``'s, refused at Start when it names an inactive EE); ``cfg``'s own
         mapping is for a WBC without slots. ``arm`` / ``swerve``: the e-stop's direct targets (one arm node or
         several, comma-separated / a list; "" or [] = none); None = the WBC's slots (the last read), and before any
-        read, with ``estop_scan``, the arm nodes and the swerve found on this machine (their sockets)."""
+        read, with ``estop_scan``, the arm nodes and the swerve found on this machine (their sockets).
+        ``route_select``: the path to the headset (``quest_ctl.select_route``: Tailscale, else its LAN address), before
+        each quest up / down and while the stream stays disconnected; the stream follows it. Default: on when
+        ``quest_host`` is None (derived from the ssh alias), off when it is given."""
         self.name = name
         self.wbc_target = wbc
         self.arm_override = (None if arm is None else
@@ -436,7 +442,18 @@ class QuestTeleopNode:
         self.scheme = scheme
         self.body = body            # quest up: Meta body tracking off / core / all (the hint sources, the elbow hint)
         self.ctl_timeout, self.wait = ctl_timeout, wait
-        self.runner_factory = runner_factory or (lambda host: quest_ctl.SshRunner(host))
+        self.runner_factory = runner_factory or (
+            lambda host, route=None: quest_ctl.SshRunner(host, opts=route.ssh_opts() if route else ()))
+        self.route_select = route_select if route_select is not None else (
+            quest_ctl.select_route if quest_host is None else None)
+        self.lan_cache = lan_cache if lan_cache is not None else (
+            quest_ctl.LanCache(ssh_host) if self.route_select is not None else None)
+        if self.lan_cache is not None:
+            self.lan_cache.load()
+        self.route = None                  # the last chosen path (quest_ctl.Route), /state ctl.route
+        self._route_down: Optional[float] = None
+        self._route_checked = -1e9
+        self._route_busy = False
         self.probe = probe or quest_ctl.probe_stream
         self.wbc_client_factory = wbc_client_factory
         self.clock = clock
@@ -1179,6 +1196,52 @@ class QuestTeleopNode:
             self._ctl_log(f"AR view off: no route to the headset at {self.quest_host} ({e})")
             return None
 
+    def set_stream_host(self, host: str) -> None:
+        """The headset stream from ``host`` from now on (another path)."""
+        self.quest_host = host
+        self.reader.set_address(host)
+
+    def _choose_route(self, log_to=None):
+        """The path for this command (``route_select``); the stream follows a reachable one. None: no selection."""
+        if self.route_select is None:
+            return None
+        route = self.route_select(self.ssh_host)
+        self.route = route
+        (log_to or self._ctl_log)(route.describe())
+        if route.reachable and route.address != self.quest_host:
+            old = self.quest_host
+            self.set_stream_host(route.address)
+            self.events.add(f"headset path: {route.path} {route.address} (was {old})",
+                            "info" if route.path != "lan" else "warn")
+        return route
+
+    def _stream_connected(self) -> bool:
+        return bool(self.monitor.snapshot(self.clock()).get("connected"))
+
+    def _watch_route(self) -> None:
+        """The 1 Hz poll: the stream not connected for ``ROUTE_RETRY_S`` (and no quest command running): look for
+        another path in the background, every ``ROUTE_RETRY_S`` while it stays down."""
+        if self.route_select is None or self.ctl["busy"] or self._route_busy:
+            return
+        now = self.clock()
+        if self._stream_connected():
+            self._route_down = None
+            return
+        if self._route_down is None:
+            self._route_down = now
+        if now - self._route_down < ROUTE_RETRY_S or now - self._route_checked < ROUTE_RETRY_S:
+            return
+        self._route_checked, self._route_busy = now, True
+
+        def run():
+            try:
+                self._choose_route(log_to=lambda s: log.info("stream not connected; %s", s))
+            except Exception as e:  # noqa: BLE001
+                log.warning("headset path: %s", e)
+            finally:
+                self._route_busy = False
+        threading.Thread(target=run, name="quest-route", daemon=True).start()
+
     def _ctl_log(self, line: str) -> None:
         for s in str(line).splitlines() or [""]:
             self.ctl["lines"].append({"t": self.clock(), "wall": time.time(), "line": s})
@@ -1201,11 +1264,13 @@ class QuestTeleopNode:
 
     def _run_ctl(self, command: str) -> None:
         deadline = self.clock() + self.ctl_timeout
-        runner = DeadlineRunner(self.runner_factory(self.ssh_host), deadline, self.clock)
-        ctl = quest_ctl.QuestCtl(runner, self.quest_host, port=self.quest_port, probe=self.probe, log=self._ctl_log,
-                                 clock=self.clock)
         rc = None
         try:
+            route = self._choose_route()
+            inner = self.runner_factory(self.ssh_host) if route is None else self.runner_factory(self.ssh_host, route)
+            runner = DeadlineRunner(inner, deadline, self.clock)
+            ctl = quest_ctl.QuestCtl(runner, self.quest_host, port=self.quest_port, probe=self.probe,
+                                     log=self._ctl_log, clock=self.clock, lan_cache=self.lan_cache)
             if command == "up":
                 ar = self.ar_url()
                 self._ctl_log(f"robot AR: {ar or 'off'}")
@@ -1229,7 +1294,9 @@ class QuestTeleopNode:
     def ctl_info(self) -> dict:
         c = self.ctl
         return {"busy": c["busy"], "command": c["command"], "rc": c["rc"], "timed_out": c["timed_out"],
-                "started": c["started"], "finished": c["finished"], "lines": list(c["lines"])}
+                "started": c["started"], "finished": c["finished"], "lines": list(c["lines"]),
+                "route": None if self.route is None else self.route.info(),
+                "lan": None if self.lan_cache is None else (self.lan_cache.known or None)}
 
     # -- the loop --------------------------------------------------------------------------------------------
 
@@ -1400,6 +1467,10 @@ class QuestTeleopNode:
                 if lost >= 2 or (why and "e-stop" in why):
                     lost = 0
                     self._auto_stop(why)
+            try:
+                self._watch_route()
+            except Exception as ex:  # noqa: BLE001
+                log.warning("headset path watch: %s", ex)
             self.hub.state_changed()
         if c is not None:
             c.close()

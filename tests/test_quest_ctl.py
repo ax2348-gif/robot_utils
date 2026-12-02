@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -29,13 +30,14 @@ class FakeQuest:
         self.body = None                      # joints= in ~/.config/quest-env/body-tracking (None: no file)
         self.loaded = self.package = None     # sha256 of the running library / of the clone's package (None: unknown)
         self.commands: list[str] = []
+        self.status = "SSH running: quest@100.72.77.83, 127.0.0.1 port 8022\nLAN: off\n"
 
     def __call__(self, cmd, timeout=60.0):
         self.commands.append(cmd)
         if not self.reachable:
             return Result(255, "", "ssh: connect to host 100.72.77.83 port 8022: Operation timed out")
-        if cmd == "echo quest-ok":
-            return Result(0, "quest-ok\n")
+        if cmd.startswith("echo quest-ok"):          # with the runtime's status (its LAN: line)
+            return Result(0, "quest-ok\n" + self.status)
         if "rev-list" in cmd:
             return Result(0, f"behind={self.behind}\ndirty={' ' * 6}{self.dirty}\n")
         if 'quest" pull' in cmd:
@@ -309,3 +311,209 @@ def test_up_restarts_when_the_running_library_is_not_the_clones_package():
     n = len(fq.ran('quest" run'))
     assert ctl.up() == 0 and len(fq.ran('quest" run')) == n      # now the same: not restarted again
     assert_safe(fq)
+
+
+# -- the path to the headset: Tailscale, else its LAN address (recorded, then mDNS) ---------------------------
+
+TS, LAN = "100.72.77.83", "192.168.8.196"
+CONF = {"hostname": TS, "port": "8022", "user": "quest"}
+LAN_STATUS = ("SSH running: quest@100.72.77.83, 192.168.8.196, 127.0.0.1 port 8022\n"
+              "LAN: 192.168.8.196 port 8022, mDNS quest-1a2b3c4d._ssh._tcp\nWorkspace: /data/x\n")
+
+
+def test_the_runtime_lan_line_parses():
+    assert quest_ctl.parse_lan_status(LAN_STATUS) == (LAN, "quest-1a2b3c4d")
+    assert quest_ctl.parse_lan_status("LAN: 10.0.0.7 port 8022, mDNS quest-a (2)._ssh._tcp") == ("10.0.0.7", "quest-a (2)")
+    assert quest_ctl.parse_lan_status("LAN: 10.0.0.7 port 8022, mDNS pending") == ("10.0.0.7", None)
+    for off in ("LAN: off", "LAN: on, no Wi-Fi IPv4 address", "SSH running: quest@100.1.2.3 port 8022", ""):
+        assert quest_ctl.parse_lan_status(off) == (None, None)
+
+
+def test_the_host_key_alias_is_the_entry_ssh_already_uses():
+    assert quest_ctl.hostkey_alias(CONF) == "[100.72.77.83]:8022"
+    assert quest_ctl.hostkey_alias({"hostname": "h", "port": "22"}) == "h"
+    assert quest_ctl.hostkey_alias({**CONF, "hostkeyalias": "quest"}) == "quest"
+    assert quest_ctl.hostkey_alias({**CONF, "hostkeyalias": "none"}) == "[100.72.77.83]:8022"
+
+
+def route(tmp_path, up=(), mdns=(), cached=None, lan=True):
+    cache = quest_ctl.LanCache("quest", tmp_path)
+    if cached:
+        cache.save(*cached)
+    probes, browsed = [], []
+
+    def connect(host, port, timeout):
+        probes.append((host, port))
+        assert timeout <= 1.0
+        return host in up
+
+    def look(name=None):
+        browsed.append(name)
+        return list(mdns)
+    r = quest_ctl.select_route("quest", conf=CONF, cache=cache, connect=connect, mdns=look, lan=lan)
+    return r, probes, browsed
+
+
+def test_tailscale_first_and_nothing_else_when_it_answers(tmp_path):
+    r, probes, browsed = route(tmp_path, up={TS, LAN}, cached=(LAN, "quest-1a2b3c4d"))
+    assert (r.path, r.address, r.reachable) == ("tailscale", TS, True)
+    assert probes == [(TS, 8022)] and browsed == [] and r.ssh_opts() == []
+    assert r.describe() == "headset path: Tailscale 100.72.77.83:8022"
+
+
+def test_the_recorded_lan_address_when_tailscale_does_not_answer(tmp_path):
+    r, probes, browsed = route(tmp_path, up={LAN}, cached=(LAN, "quest-1a2b3c4d"))
+    assert (r.path, r.address, r.via) == ("lan", LAN, "recorded") and browsed == []
+    # user, key and port from the alias; the host key checked against the Tailscale address's own entry
+    assert r.ssh_opts() == ["-o", f"HostName={LAN}", "-o", "HostKeyAlias=[100.72.77.83]:8022"]
+    assert "LAN 192.168.8.196:8022 (recorded); not answering: tailscale 100.72.77.83" in r.describe()
+    assert r.info()["tried"][0] == {"path": "tailscale", "address": TS, "via": "ssh config", "answered": False}
+
+
+def test_mdns_when_the_recorded_address_fails_too(tmp_path):
+    new = "192.168.8.201"                                         # DHCP gave the headset another address
+    r, probes, browsed = route(tmp_path, up={new}, cached=(LAN, "quest-1a2b3c4d"),
+                               mdns=[("quest-1a2b3c4d", new, 8022)])
+    assert (r.path, r.address, r.via) == ("lan", new, "mDNS quest-1a2b3c4d")
+    assert probes == [(TS, 8022), (LAN, 8022), (new, 8022)] and browsed == ["quest-1a2b3c4d"]
+    r, _, browsed = route(tmp_path / "fresh", up={new}, mdns=[("quest-1a2b3c4d", new, 8022)])   # nothing recorded
+    assert r.path == "lan" and browsed == [None]
+
+
+def test_no_path_falls_back_to_the_hostname_unreachable(tmp_path):
+    r, probes, _ = route(tmp_path, cached=(LAN, None), mdns=[("quest-x", "192.168.8.7", 8022)])
+    assert (r.path, r.address, r.reachable) == ("tailscale", TS, False) and r.ssh_opts() == []
+    assert len(probes) == 3 and "none answers" in r.describe()
+    r, probes, browsed = route(tmp_path, cached=(LAN, None), lan=False)
+    assert probes == [(TS, 8022)] and browsed == [] and not r.reachable
+
+
+def test_the_lan_address_is_recorded_whenever_ssh_answers(tmp_path):
+    fq = FakeQuest()
+    ctl, logs = ctl_for(fq)
+    ctl.lan_cache = cache = quest_ctl.LanCache("quest", tmp_path)
+    assert ctl.status() == 0 and cache.load() == {}                  # LAN: off: nothing recorded
+    fq.status = LAN_STATUS
+    assert ctl.status() == 0
+    assert {k: cache.load()[k] for k in ("address", "name")} == {"address": LAN, "name": "quest-1a2b3c4d"}
+    assert logs.count("headset LAN address recorded: 192.168.8.196 (mDNS quest-1a2b3c4d)") == 1
+    ctl.status()
+    assert sum("recorded" in s for s in logs) == 1                   # unchanged: not rewritten, not logged
+
+
+def test_the_update_check_is_bounded_on_the_headset():
+    fq = FakeQuest()
+    ctl, _ = ctl_for(fq)
+    seen = []
+    inner = ctl.run
+    ctl.run = lambda cmd, timeout=60.0: seen.append((cmd, timeout)) or inner(cmd, timeout)
+    ctl.repo_state()
+    cmd, timeout = seen[0]
+    assert f'echo "timeout {quest_ctl.FETCH_S}"' in cmd and '$T git -C "$R" fetch' in cmd and timeout <= 30
+
+
+def test_ssh_runner_puts_the_route_options_before_the_host(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(quest_ctl.subprocess, "run",
+                        lambda argv, **kw: seen.setdefault("argv", argv) and subprocess.CompletedProcess(argv, 0, "", ""))
+    quest_ctl.SshRunner("quest", 5, opts=["-o", "HostName=10.0.0.2"])("true")
+    assert seen["argv"][6:] == ["-o", "HostName=10.0.0.2", "quest", "true"]
+
+
+def dns_name(n):
+    return b"".join(bytes([len(p)]) + p.encode() for p in n.split(".")) + b"\0"
+
+
+def mdns_answer(instance="quest-1a2b3c4d", host="Android.local", addr=LAN, port=8022, with_a=True):
+    """A responder's answer as Android's NSD sends it: PTR, then SRV and A (names compressed)."""
+    import struct
+    svc = dns_name("_ssh._tcp.local")
+    hdr = struct.pack("!6H", 0, 0x8400, 0, 1, 0, 2 if with_a else 1)
+    body = hdr
+    off_svc = len(body) + 0
+    ptr_rd = bytes([len(instance)]) + instance.encode() + b"\xc0" + bytes([off_svc])
+    body += svc + struct.pack("!HHIH", 12, 1, 120, len(ptr_rd))
+    off_inst = len(body)
+    body += ptr_rd
+    srv_rd = struct.pack("!HHH", 0, 0, port) + dns_name(host)
+    body += b"\xc0" + bytes([off_inst]) + struct.pack("!HHIH", 33, 0x8001, 120, len(srv_rd))
+    off_host = len(body) + 6
+    body += srv_rd
+    if with_a:
+        import socket as s
+        body += b"\xc0" + bytes([off_host]) + struct.pack("!HHIH", 1, 0x8001, 120, 4) + s.inet_aton(addr)
+    return body
+
+
+def test_mdns_answers_parse_with_compression():
+    recs = quest_ctl.parse_mdns(mdns_answer())
+    assert ("_ssh._tcp.local", 12, "quest-1a2b3c4d._ssh._tcp.local") in recs
+    assert ("quest-1a2b3c4d._ssh._tcp.local", 33, (8022, "Android.local")) in recs
+    assert ("Android.local", 1, LAN) in recs
+
+
+def test_mdns_query_against_a_responder(monkeypatch):
+    """The one-shot query over real sockets: a responder on loopback answers by unicast (legacy unicast; the
+    group's socket is left out: real LAN traffic would reach it)."""
+    import socket as s
+    resp = s.socket(s.AF_INET, s.SOCK_DGRAM)
+    resp.bind(("127.0.0.1", 0))
+    monkeypatch.setattr(quest_ctl, "MDNS_GROUP", resp.getsockname())
+    got = []
+
+    def serve():
+        q, peer = resp.recvfrom(9000)
+        got.append(q)
+        resp.sendto(mdns_answer(), peer)
+        resp.sendto(mdns_answer("printer", "p.local", "192.168.8.50", 22), peer)
+        resp.sendto(mdns_answer("quest-other", "o.local", with_a=False), peer)   # no A: the responder's address
+    th = threading.Thread(target=serve, daemon=True)
+    th.start()
+    try:
+        found = quest_ctl.mdns_query(0.5, multicast=False)
+    finally:
+        th.join(2)
+        resp.close()
+    assert b"\x04_ssh\x04_tcp\x05local\x00\x00\x0c\x00\x01" in got[0]          # PTR _ssh._tcp.local IN
+    assert ("quest-1a2b3c4d", LAN, 8022) in found and ("printer", "192.168.8.50", 22) in found
+    assert ("quest-other", "127.0.0.1", 8022) in found
+    monkeypatch.setattr(quest_ctl.shutil, "which", lambda name: None)
+    monkeypatch.setattr(quest_ctl, "mdns_query", lambda seconds=1.0: found)
+    assert quest_ctl.mdns_lookup("quest-1a2b3c4d") == [("quest-1a2b3c4d", LAN, 8022)]
+    assert [f[0] for f in quest_ctl.mdns_lookup()] == ["quest-1a2b3c4d", "quest-other"]
+    assert [f[0] for f in quest_ctl.mdns_lookup("quest-gone")] == ["quest-1a2b3c4d", "quest-other"]
+
+
+def test_mdns_query_on_this_network_returns_quickly():
+    """The real query (both sockets; whatever this network has): bounded, never raises."""
+    t0 = time.monotonic()
+    found = quest_ctl.mdns_query(0.3)
+    assert time.monotonic() - t0 < 1.0 and all(len(f) == 3 for f in found)
+
+
+def test_avahi_browse_output_parses(monkeypatch):
+    out = ("+;eth0;IPv4;quest-1a2b3c4d;_ssh._tcp;local\n"
+           "=;eth0;IPv4;quest-1a2b3c4d;_ssh._tcp;local;Android.local;192.168.8.196;8022;\"user=quest\"\n"
+           "=;eth0;IPv6;quest-1a2b3c4d;_ssh._tcp;local;Android.local;fe80::1;8022;\n"
+           "=;eth0;IPv4;quest-a\\032\\0402\\041;_ssh._tcp;local;b.local;192.168.8.9;8022;\n")
+    monkeypatch.setattr(quest_ctl.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, out, ""))
+    assert quest_ctl.avahi_browse() == [("quest-1a2b3c4d", LAN, 8022), ("quest-a (2)", "192.168.8.9", 8022)]
+
+
+def test_the_stream_reader_moves_to_another_address():
+    from quest_teleop.quest_stream import QuestReader
+    a, b = FakeHeadsetServer(), FakeHeadsetServer()
+    r = QuestReader("127.0.0.1", a.port, reconnect_s=0.05).start()
+    try:
+        deadline = time.monotonic() + 5
+        while a.n_clients < 1 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert a.n_clients == 1
+        r.set_address("localhost", b.port)
+        while b.n_clients < 1 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert b.n_clients == 1 and r.address == ("localhost", b.port)
+    finally:
+        r.close()
+        a.close()
+        b.close()

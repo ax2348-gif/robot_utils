@@ -28,9 +28,12 @@ computer. This file is what you need to help someone run the **simulator with Me
     library.
 
   Each has its own AGENTS.md.
-- **Network:** Tailscale.
+- **Network:** Tailscale; optionally the LAN too (no internet: Tailscale cannot reconnect).
   - The computer reaches the headset as `ssh quest` (port 8022) and reads its stream at the same address on
     port 9391.
+  - When that address does not answer, quest_ctl (`select_route`) and the teleop node fall back to the headset's
+    LAN address (recorded, then mDNS) with `ssh -o HostName=<lan> -o HostKeyAlias=<entry> quest`; needs runtime
+    1.7.2's opt-in LAN listener (`quest_setup.py --lan`). `/state` `ctl.route` names the path.
   - The headset fetches the AR view (the simulated robot) from the computer on port 8080. So the stack must serve
     on all interfaces (`--host 0.0.0.0`, implied by `--quest`), and the computer's firewall must allow it.
 
@@ -59,6 +62,7 @@ In short:
 | the teleop node | its page `/nodes/quest_teleop/`; `GET /nodes/quest_teleop/state` (`teleop`, `headset`, `ctl` = the last quest up/down with its log lines, `error`) |
 | a node that did not start | the landing page tile's **logs**, or `GET /api/nodes/<name>/logs?lines=50` |
 | Tailscale | `tailscale status`, `tailscale ping <headset address>` |
+| the LAN path | the runtime's `/status` `LAN:` line (adb, or `ssh quest 'cat "$HOME/../status.txt"'`); `python3 -c "import sys; sys.path.insert(0,'tools/quest_teleop'); import quest_ctl as q; print(q.select_route('quest').describe(), q.mdns_lookup())"` |
 
 **Common causes:**
 - **The headset is asleep:** SSH and the stream time out. Press its power button.

@@ -76,7 +76,10 @@ It goes through these steps, asking before anything that cannot be undone:
 6. **quest_env:** copies the headset app to the headset, installs Git there (quest_env's developer tools), and
    makes it a Git clone tracking branch `collab` (`--quest-env-branch` picks another), so quest up can update it.
    Then it verifies it.
-7. **Optional check:** starts the headset app once, reads its stream, then stops it.
+7. **LAN listener** (only with `--lan`; runtime 1.7.2 or later): turns on the runtime's opt-in LAN listener (SSH,
+   key-only, also on the headset's Wi-Fi address; advertised over mDNS as `quest-<id>._ssh._tcp`) and records
+   the headset's host key for it. See "Without internet" below.
+8. **Optional check:** starts the headset app once, reads its stream, then stops it.
 
 **Migrating a runtime from another build.** The wizard backs up the runtime's data over SSH into
 `~/quest-backups/runtime-<serial>-<time>.tar`: its home (workspace, dotfiles, installed tools), authorised keys, SSH
@@ -86,6 +89,19 @@ key, so every machine that knew the headset still trusts it. The backup is kept;
 works. If a restore is interrupted, rerun the wizard, or restore by hand once `ssh quest` works:
 `ssh quest 'cd "$HOME/../.." && tar -xpf - --exclude "blackbox/*"' < ~/quest-backups/<file>.tar`, then restart the
 runtime (`adb shell content call --uri content://dev.quest.runtime.files --method stop`, then `--method start`).
+
+**Without internet (LAN only).** Tailscale cannot reconnect without its coordination server. With `--lan`, quest up
+and the teleop node fall back to the headset's LAN address when its Tailscale address does not answer:
+- **the path, per connect:** the Tailscale address (`ssh quest`'s HostName) first, then the last recorded LAN
+  address, then mDNS (`avahi-browse` if installed, else a built-in query); each by a 1 s TCP connect to port 8022;
+- **SSH over it:** `ssh -o HostName=<LAN address> -o HostKeyAlias=<entry> quest`: user, key and port from
+  `Host quest`; the host key is checked against the entry `ssh quest` already uses (`[<Tailscale address>]:8022`,
+  or the config's `HostKeyAlias`). No new trust;
+- **the stream and the AR view** follow the chosen address (the AR URL is this computer's address on that route);
+- **the LAN address is recorded** in `~/.local/state/quest_teleop/lan-quest.json` whenever SSH answers (the
+  runtime's `LAN:` status line);
+- **where:** the computer and the headset on the same Wi-Fi / LAN. The path chosen shows in the teleop node's
+  `/state` (`ctl.route`) and its quest up log.
 
 **Stopped, or something failed?** Fix what it says and run it again: finished steps are skipped.
 `python3 tools/quest_teleop/quest_setup.py --check` reports the state without changing anything. Unplug the cable
@@ -131,7 +147,8 @@ No cable is needed.
 | wizard: no headset on adb | developer mode off, a charge-only cable, headset asleep | the checklist above; another cable; reboot the headset |
 | wizard: `unauthorized` | the USB debugging prompt is waiting in the headset | put it on, Allow, tick Always allow |
 | wizard waits for the headset's Tailscale address | not signed in, VPN not allowed, a different tailnet | open Tailscale in the headset (Library → Unknown sources), sign in with the computer's account |
-| `ssh quest` times out | the headset sleeps, or Tailscale is off on either side | press the power button; both Tailscale apps Connected; `tailscale ping <headset address>` |
+| `ssh quest` times out | the headset sleeps, or Tailscale is off on either side | press the power button; both Tailscale apps Connected; `tailscale ping <headset address>`; on a LAN without internet: `--lan` (above) |
+| quest up: "headset path: none answers" | asleep; or no Tailscale and no LAN path (LAN listener off, another Wi-Fi, nothing recorded yet) | wake it; `--lan`; `adb shell content read --uri content://dev.quest.runtime.files/status` shows the `LAN:` line |
 | wizard: "signed by another build" | the runtime came from another computer's build | answer yes to migrate (backup, reinstall, restore); no keeps it |
 | another machine: `Permission denied` or "host identification has changed" | its key is not authorised, or the runtime was reinstalled | rerun with `--extra-keys <its .pub>`; on it, `ssh-keygen -R "[<headset>]:8022"` and add the printed `known_hosts` line |
 | `Permission denied (publickey)` | the headset was set up by someone else's computer | rerun the wizard; it asks before replacing the headset's keys |
