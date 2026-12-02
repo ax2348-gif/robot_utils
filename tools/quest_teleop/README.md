@@ -15,7 +15,9 @@ python tools/quest_teleop/teleop.py --quest 127.0.0.1 --wbc http://localhost/nod
 tools/quest_teleop/quest_down          # stop the headset's telemetry
 ```
 
-`teleop.py` options: `--hand left|right` (the hand that drives the arm, default right), `--ee` (default `arm`),
+`teleop.py` options: the hands map to the WBC's active arms by their sides (`hands.py`, docs/quest_teleop_node.md
+"Hands and arms"); `--hand left|right`, `--ee`, `--hands left=EE,right=EE` override it (refused unless active),
+`--mirror` (forced off with one active arm),
 `--no-head-walk` (engaged: the base hint follows only the stick offset), `--stale-ms` (default 200),
 `--max-latency-ms` (default 150), `--min-rate` (default 30 Hz), `--no-gripper`, `--tether` (off by default: the ramp instead; the raw stick
 offset, below), `--udp-host`, `--max-speed` /
@@ -152,6 +154,11 @@ On each engagement of the arm's hand, seen from its start:
   (the head's LOCAL −Z mapped to operator FLU by `C = [[0,0,-1],[-1,0,0],[0,1,0]]`, projected on the floor), Z up.
   Refused when looking almost straight up or down (horizontal part < 0.15, as native). The controller's anchor
   `(p0, R0)` and every later pose are expressed in it; `dp = p − p0`, `dR = R R0ᵀ` (no 0.45 m cap).
+- **The wrist point.** "The controller's pose" is the operator's wrist, not the grip origin (inside the fist):
+  `p = p_grip + R_grip r_hand`, a fixed offset per physical hand in the grip frame (`Config.wrist`, `wrist.py`;
+  default `wrist.DEFAULT`, from body tracking: left (−43, 44, 21) mm, right (43, 44, 21) mm), so turning the wrist
+  turns the target about the TCP without translating it. Fixed per engagement; `--operator NAME` picks a profile
+  (the node's operator profiles, docs/quest_teleop_node.md "Operator profiles"), `none` = the grip origin.
 - **Robot frame** from the newest WBC stream row (younger than 0.3 s, else the engagement is refused): the upright
   platform frame `F` (`base_x`, `base_y`, `base_yaw`, world) and the **commanded** EE (`arm_cmd_*`, world) in it.
   DEMO.md says measured because a remote consumer normally lacks the command; we have it, and the measured pose

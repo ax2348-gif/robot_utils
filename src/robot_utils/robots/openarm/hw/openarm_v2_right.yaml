@@ -1,0 +1,129 @@
+# OpenArm v2 right arm (Anvil's), real hardware: the arm node's hardware file (rebot_ctl's RebotArm format, as
+# rebot_ctl/config/rebotarm_dm_*.yaml; ../README.md "Running the real arm"). The robot profile names it (
+# ../../openarm_bimanual.yaml, arms.arm_right.hw); robots/arm_types.py hw_config resolves urdf_path (a package path)
+# into a file RebotArm can read. Measured on the real left arm, 2026-11-27: Damiao motors, standard OpenArm numbering
+# (ESC_ID 0x01-0x08, MST_ID / feedback 0x11-0x18), J1-J2 DM8009, J3-J4 DM4340, J5-J7 DM4310, motor 8 = gripper DM4310;
+# PMAX 12.5 rad and the models' VMAX / TMAX (the arm node checks them on connect: verify_mapping); CAN TIMEOUT 2000
+# (100 ms) on all 8 (= rebot_ctl CAN_TIMEOUT_MS, checked on connect); every joint within +-3 deg of 0 with the arm hanging
+# straight down = the URDF's q = 0. Gripper: 0 rad closed, negative opens (fully open by hand -2.783 rad).
+#
+# Model strings: motorbridge's Damiao table (motorbridge_2ec motor_vendors/damiao/src/motor.rs DAMIAO_MODELS, PMAX /
+# VMAX / TMAX): "8009" 12.5 / 45 / 54, "4340" 12.5 / 10 / 28 ("4340P" is the same mapping), "4310" 12.5 / 30 / 10
+# ("4310P": VMAX 50). The MIT frames are scaled by them, so they must match the motors' registers.
+#
+# Gains: the "safe" profile (the hardware default for the OpenArm; the sim keeps arm_type.yaml's), mapped by role from
+# reBot's safe profile (rebot_ctl/config/rebotarm_dm_safe.yaml): kp its shoulder / elbow joints' 12 -> OpenArm J1-J4
+# (DM8009 / DM4340), its wrist joints' 18 -> J5-J7 (DM4310); kd Anvil's homing values [2.75, 2.5, 0.7, 0.4, 0.7,
+# 0.6, 0.5] (anvil-loader; arm_type.yaml notes): the reBot's kd 8 / 2 chattered (8 is beyond the Damiao MIT kd range
+# 0..5: clipped to 5) (2026-11-28); its gripper kp 0.5 kd 1.0
+# x (17.50 / 8)^2 = 4.785 (robots/grippers.py anvil: the same squeeze per mm of gap error on Anvil's 17.5 mm equivalent
+# pinion) -> kp 2.39; kd 0.1, Anvil's homing gripper kd (anvil-loader; arm_type.yaml notes): the scaled 4.78 buzzed
+# hard on the real gripper (2026-11-28: kd on the noisy velocity estimate at standstill).
+name: openarm_v2_right
+urdf_path: "robot_utils:robots/openarm/urdf/openarm_v2_right_arm.urdf"   # its limits are the setpoint limits (J1: Enactic's window)
+end_effector_frame: "end_link"
+arm_control_mode: "mit"
+# SocketCAN interface (a bare name: RebotArm opens SocketCAN; a /dev/ path would be the Damiao serial bridge). The CANable2
+# (gs_usb) on the Pi, classic CAN 1 Mbit/s, named and brought up by tools/can_setup/can_setup.py (--assign arm_r).
+# ASSUMED: the same motor IDs on its own bus (not connected yet). --channel overrides it.
+channel: can_arm_r
+rate: 200
+# robot_utils only (RebotArm ignores these keys; nodes/arm/bus.py HardwareBus reads them):
+# - position_source: where the arm node's joint positions come from: feedback = the MIT feedback frames' position
+#   (OpenArm's own driver, openarm_can, uses it); output = the output encoder register (xout, 81, as on the reBot): not
+#   yet checked on these motors (DM8009 / DM4340 firmware may lack it), so feedback is the default here
+# - verify_mapping: on connect, read every motor's PMAX / VMAX / TMAX (registers 21-23, read only) and refuse to go on
+#   unless they match the model's (a wrong model string scales every MIT frame wrongly)
+position_source: feedback
+verify_mapping: true
+
+groups:
+  arm:
+    joints: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
+  gripper:
+    joints: [gripper]
+
+joints:
+  - name: joint1
+    motor_id: 0x01
+    feedback_id: 0x11
+    model: "8009"
+    vendor: "damiao"
+    MIT:
+      kp: 12.0
+      kd: 2.75
+  - name: joint2
+    motor_id: 0x02
+    feedback_id: 0x12
+    model: "8009"
+    vendor: "damiao"
+    MIT:
+      kp: 12.0
+      kd: 2.5
+  - name: joint3
+    motor_id: 0x03
+    feedback_id: 0x13
+    model: "4340"
+    vendor: "damiao"
+    MIT:
+      kp: 12.0
+      kd: 0.7
+  - name: joint4
+    motor_id: 0x04
+    feedback_id: 0x14
+    model: "4340"
+    vendor: "damiao"
+    MIT:
+      kp: 12.0
+      kd: 0.4
+  - name: joint5
+    motor_id: 0x05
+    feedback_id: 0x15
+    model: "4310"
+    vendor: "damiao"
+    MIT:
+      kp: 18.0
+      kd: 0.7
+  - name: joint6
+    motor_id: 0x06
+    feedback_id: 0x16
+    model: "4310"
+    vendor: "damiao"
+    MIT:
+      kp: 18.0
+      kd: 0.6
+  - name: joint7
+    motor_id: 0x07
+    feedback_id: 0x17
+    model: "4310"
+    vendor: "damiao"
+    MIT:
+      kp: 18.0
+      kd: 0.5
+  - name: gripper
+    motor_id: 0x08
+    feedback_id: 0x18
+    model: "4310"
+    vendor: "damiao"
+    MIT:
+      kp: 2.39
+      kd: 0.1
+
+gravity_compensation:
+  # the arm node's gravity feedforward scale per joint (nodes/arm/config.py Profile.tau_scale): 0.85 on every joint,
+  # the owner's estimate on the real left arm (2026-11-28: the model's full torque overcompensated); not yet measured per
+  # joint (the reBot's was: 0.84 on two joints). The sim keeps 1.0 (its physics has the model's masses).
+  tau_scale: [0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85]
+
+# Gain profiles besides "safe" (this file's own MIT gains above): per-joint kp / kd overrides, resolved by
+# robots/arm_types.py hw_config into a file of their own. "soft" is production and the arm node's default on hardware
+# (the owner, 2026-12-01): J1-J4 kp 40 with Anvil's teleop kd 3.0 (anvil-loader; arm_type.yaml notes), J5-J7 as safe,
+# the gripper the sim's tune (robots/grippers.py anvil: kp 4.78) with kd 0.04 (Anvil's teleop gripper kd). The gravity
+# scale is the file's (0.85) in every profile.
+profiles:
+  soft:
+    joint1: {kp: 40.0, kd: 3.0}
+    joint2: {kp: 40.0, kd: 3.0}
+    joint3: {kp: 40.0, kd: 3.0}
+    joint4: {kp: 40.0, kd: 3.0}
+    gripper: {kp: 4.78, kd: 0.04}

@@ -221,7 +221,8 @@ class DescriptionOut(BaseModel):
     robot: RobotGeometry
     profile: Optional[str] = Field(None, description="The robot profile the description node runs (--robot).")
     arms: list[dict] = Field(default_factory=list, description="The robot's arms: {name (its arm node instance), frame "
-                                                              "(its description frame), mirror}.")
+                                                              "(its description frame), mirror, boxes (another arm type's: its "
+                                                              "arm node's GET links boxes; null for the reBot)}.")
     cameras: dict[str, CameraOut] = Field(description="Each camera of the description by name.")
     conventions: Conventions
 
@@ -710,6 +711,8 @@ class ModelArm(BaseModel):
                                                   "two-hand teleop); null with one arm.")
     type: str = Field("rebot", description="The arm type (robots/arm_types.py): rebot, openarm_v2, ...")
     posture: Optional[list[float]] = Field(None, description="The nominal posture (rad; the WBC's null-space posture).")
+    hw: Optional[str] = Field(None, description="Its hardware file for the arm node on the real arm (<package>:<path>, "
+                                                "rebot_ctl's format); null: the reBot's own, or none.")
 
 
 class ModelOut(BaseModel):

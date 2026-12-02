@@ -3,6 +3,68 @@
 What changed for the simulator + Quest teleop path in each `collab-vN` release, and how to update. The setup itself
 is in [quest_setup.md](quest_setup.md); the pinned versions are at the top of `tools/quest_teleop/quest_setup.py`.
 
+## collab-v5 (2026-12-01)
+
+### Updating from collab-v4
+
+1. **robot_utils:** `git pull` on branch `collab` (or `git checkout collab-v5`), then
+   `source .venv/bin/activate && pip install -e '.[sim]'` (new package data: the OpenArm's hardware files).
+2. **Headset:** nothing to do. The runtime stays 1.7.0 (quest_dev `collab-v4`) and quest_env `collab-v4`; the
+   wizard's pins are unchanged.
+3. Restart the stack (`python -m robot_utils.nodes.sim.stack --quest --no-pull`).
+
+### What's new
+
+**The wrist point and operator profiles.** Each controller is now read at your **wrist**, not at the grip's origin
+inside the fist (a fixed offset per hand in the grip frame), and the robot's TCP sits at its wrist centre: turning
+your wrist turns the robot's hand in place, only its wrist joints move. The `default` profile (left (−43, 44, 21) mm,
+right (43, 44, 21) mm) fits most hands; `none` is the old mapping. Your own: the teleop page's **Operator** card
+(Calibrate: `pivot`, rest the elbow and turn the wrist ~10 s; or `body`, from body tracking), saved by name to
+`~/.config/robot_utils/quest_operators.yaml`, selected there or with `--operator NAME`; applies at the next Start
+and is recorded. Offline from a recording: `python -m robot_utils.nodes.quest_teleop.wrist_calib`.
+`docs/quest_teleop_node.md`, "Operator profiles".
+
+**The OpenArm's TCP at the wrist centre** (0.2026 m behind the fingertips, where J5-J7
+meet; was 22.5 mm behind them). Grasping: the fingertips are 20 cm ahead of the point you steer.
+
+**Hands from the WBC.** The teleop maps the hands from the WBC's arm slots (their sides), not from a robot profile:
+one arm = the hand on its side, two = two-hand teleop. `--robot` for quest_teleop is a no-op (a warning). The WBC's
+slots (each arm and the base) can be emptied at runtime (`POST /slots`, the WBC page, `--empty`): an empty arm is out
+of the QP and its hand does nothing; an empty base turns the sticks off.
+
+**Body tracking and the elbow hint are the defaults** (`--no-elbow-hint` turns the hint off); quest up retries
+without `--body` on a quest_env without body tracking.
+
+**WBC:**
+- The model's posture terms (swivel model, effort, centering) at 10 Hz (`posture_rate_hz`), and not at all for an
+  arm while it has your elbow hint (`swivel_hint_exclusive`): the hint alone drives that elbow. The hint and the
+  joint-limit repulsion still run every tick. The control step about halves (1.55 -> 0.73 ms on a Mac, two arms).
+- The OpenArm's arm-proximity cost is off (it served no purpose in practice).
+- OpenArm contact force: `lead_torque` 12 / 4.5 N m (was 6 / 1.5: the hand pushed only 7-12 N, too weak to hold a
+  stoppered door), the arm's jam bands raised to sit below it.
+
+**quest_teleop in two processes** (`--control process`, the default): the headset reader, the WBC stream and the
+loop in their own process, HTTP, events, recording, haptics and calibration in the other; a lost control process
+stops teleop, lets the WBC go and is restarted. `--control thread` keeps one process. `/state` shows the loop's
+timing and each process's CPU.
+
+**Stall fixes:** single-threaded BLAS in every process (numpy's worker threads stalled the teleop 250-380 ms every
+few seconds); the headset reader logs gaps over 150 ms, a teleop step over 80 ms is logged with its phases.
+
+**Gripper:** the OpenArm's commanded opening 95 mm (was the full 100 mm stroke: a margin at the end stop).
+
+**Fixes:** the landing page's robot view drew the reBot's arm boxes on the OpenArm's frames; without an estimator
+(the WBC's base slot empty) every engagement was dropped as an "estimator reset".
+
+**Real OpenArm hardware** (the maintainer's setup; nothing the simulator needs): the arm node drives real OpenArm
+arms over SocketCAN from per-arm hardware files (`robots/openarm/hw/`, `tools/can_setup/`,
+`robots/openarm/README.md` "Running the real arm"). The OpenArm profile is therefore no longer `sim_only`.
+
+### Known issues
+
+As collab-v4 (a released arm near a singularity blocks the base; load on the Mac; body tracking needs the headset
+worn or around the neck).
+
 ## collab-v4 (2026-11-26)
 
 ### Updating from collab-v3

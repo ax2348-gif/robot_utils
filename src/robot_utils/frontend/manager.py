@@ -107,6 +107,15 @@ async def _run(*argv: str, timeout: float = 15.0) -> tuple[int, str, str]:
     return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
 
 
+FORWARDED_ENV = ("PYTHONPATH",)   # the frontend's code path: the nodes it starts run the same code as it does
+
+
+def forwarded_env() -> list[str]:
+    """``--setenv`` for the frontend's own ``FORWARDED_ENV`` (transient units otherwise get the user manager's
+    environment): a frontend run from another checkout (``PYTHONPATH``) starts that checkout's nodes."""
+    return [f"--setenv={k}={os.environ[k]}" for k in FORWARDED_ENV if os.environ.get(k)]
+
+
 class SystemdRunner:
     """Transient systemd user units (``systemd-run --user``)."""
 
@@ -163,7 +172,7 @@ class SystemdRunner:
         code, out, err = await self._run(
             "systemd-run", "--user", f"--unit={unit}",
             f"--description=robot_utils node {node.name} (started by the landing page)",
-            f"--working-directory={cwd}", "--setenv=PYTHONUNBUFFERED=1",
+            f"--working-directory={cwd}", "--setenv=PYTHONUNBUFFERED=1", *forwarded_env(),
             f"--property=TimeoutStopSec={STOP_TIMEOUT_S}", "--property=KillMode=mixed",
             "--", *argv)
         if code != 0:

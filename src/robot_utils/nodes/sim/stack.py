@@ -9,7 +9,7 @@ estimator, pose_servo, wbc (``--nodes`` changes the list). So the landing page w
 Start / Stop. Open http://localhost:8080/ (the frontend's own /nodes/ proxy; no nginx needed).
 
 Robot: ``--robot NAME`` (robots/; default $ROBOT_UTILS_ROBOT, else rebot) runs that robot: the registry is the
-packaged one with the nodes that read the robot profile (description, sim, wbc, quest_teleop, agent_interface)
+packaged one with the nodes that read the robot profile (description, sim, wbc, agent_interface)
 given ``--robot NAME``, the ``arm`` instance replaced by one arm node instance per arm of the robot (``arm_left``,
 ``arm_right``, ...), and the instances the robot cannot run (its profile's ``stack.without``) left out
 (``robot_registry``; written to <runtime dir>/robot/). The default robot keeps the packaged registry as is.
@@ -49,7 +49,8 @@ def registry_path() -> str:
     return str(resources.files(__package__).joinpath("stack_nodes.yaml"))
 
 
-ROBOT_KINDS = ("description", "sim", "wbc", "quest_teleop", "agent_interface")   # their nodes take --robot
+# their nodes take --robot (quest_teleop does not: it takes the robot from the WBC, docs/quest_teleop_node.md)
+ROBOT_KINDS = ("description", "sim", "wbc", "agent_interface")
 
 
 def _set_arg(args: list, flag: str, value: str) -> list:
@@ -77,8 +78,8 @@ def robot_registry(cfg: str, robot, out_dir, *, port: Optional[int] = None, wbc_
         if n["name"] in without:
             continue
         start = n.get("start")
-        if n.get("kind") in ROBOT_KINDS and start:
-            args = list(start.get("args") or []) + ["--robot", robot.name]
+        if n.get("kind") in ROBOT_KINDS + ("quest_teleop",) and start:
+            args = list(start.get("args") or []) + (["--robot", robot.name] if n.get("kind") in ROBOT_KINDS else [])
             if n.get("kind") == "wbc" and wbc_udp_port:
                 args = _set_arg(args, "--udp-port", str(wbc_udp_port))
             if n.get("kind") == "quest_teleop":

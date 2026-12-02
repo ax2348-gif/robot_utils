@@ -7,7 +7,8 @@ A profile is ``robots/<name>.yaml``:
   profile's description (a ``null`` value deletes the key).
 - ``sim``: merged over the sim world's default_sim.yaml (cameras, per-arm start poses, ...).
 - ``stack``: the sim stack's node set: ``without`` (registry instances this robot cannot run yet).
-- ``sim_only``: true for a robot that exists only in simulation (nodes refuse hardware).
+- ``sim_only``: true for a robot that exists only in simulation (nodes refuse hardware). An arm runs on hardware when
+  it is the reBot (rebot_ctl's files) or names its hardware file (its ``hw:``, e.g. the OpenArm's), and is not mirrored.
 
 The arms are part of the description (its ``arms:`` map, ``arms_of``), so they travel with the model: the
 description node publishes them in GET /model (``arms``), the sim world reads them from the bundle. A description
@@ -93,6 +94,9 @@ class ArmSpec:
     side: Optional[str] = None        # left | right: which side of the robot (the teleop's hand mapping); None: one arm
     type: str = "rebot"                # the arm type (robots/arm_types.py): rebot, or e.g. openarm_v2
     posture: Optional[tuple] = None   # the nominal posture (rad, the WBC's null-space posture; None: the WBC's own)
+    # the arm's hardware file for the arm node on the real arm (rebot_ctl's RebotArm format, ``<package>:<path>``;
+    # robots/arm_types.py hw_config); None: the reBot's own (rebot_ctl's gain profile files), or no hardware driver
+    hw: Optional[str] = None
 
     @property
     def dof(self) -> int:
@@ -151,7 +155,7 @@ class ArmSpec:
                 "mirror": self.mirror, "frame": self.frame, "joints": self.model_joints,
                 "ee_link": self.model_ee_link, "base_link": self.model_base_link, "gripper": self.model_gripper,
                 "tcp": list(self.tcp), "side": self.side, "type": self.type,
-                "posture": None if self.posture is None else list(self.posture)}
+                "posture": None if self.posture is None else list(self.posture), "hw": self.hw}
 
 
 def arms_of(description: dict) -> list[ArmSpec]:
@@ -175,7 +179,8 @@ def arms_of(description: dict) -> list[ArmSpec]:
                            gripper=a.get("gripper", REBOT_GRIPPER), tcp=tuple(a.get("tcp") or REBOT_TCP),
                            base_link=a.get("base_link", "base_link"), side=_side(name, a.get("side")),
                            type=str(a.get("type", "rebot")),
-                           posture=None if a.get("posture") is None else tuple(float(v) for v in a["posture"])))
+                           posture=None if a.get("posture") is None else tuple(float(v) for v in a["posture"]),
+                           hw=a.get("hw")))
     return out
 
 

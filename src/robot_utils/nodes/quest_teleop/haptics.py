@@ -239,35 +239,35 @@ class Sources:
 
 
 class NodeSources(Sources):
+    """The node's view: its ``teleop_running`` / ``teleop_armed`` / ``engaged_hands`` (in the control process with
+    ``--control process``: then from its live state), its pairing, the WBC row and its arm nodes."""
+
     def __init__(self, node):
         self.node = node
 
     def running(self) -> bool:
-        return self.node.phase == "running" and self.node.client is not None
+        return self.node.teleop_running()
 
     def armed(self) -> bool:
-        c = self.node.client
-        return bool(c is not None and c.latch.armed)
+        return self.node.teleop_armed()
 
     def pairing(self) -> dict:
+        """{hand: ee} in force, the EEs of empty WBC slots left out (their hands get no arm cues)."""
         p = self.node.pairing_info()
-        if p is not None:
-            return dict(p["hands"])
-        return {self.node.cfg.hand: self.node.cfg.ee}
+        pair = dict(p["hands"]) if p is not None else {self.node.cfg.hand: self.node.cfg.ee}
+        act = getattr(self.node.cfg, "active", None)
+        return pair if act is None else {h: e for h, e in pair.items() if e in act}
 
     def engaged(self) -> dict:
-        c = self.node.client
-        core = c.core if c is not None else None
-        if core is None:
-            return {}
-        if hasattr(core, "cores"):
-            return {h: cc.status.state == "engaged" for h, cc in core.cores.items()}
-        return {self.node.cfg.hand: core.status.state == "engaged"}
+        return self.node.engaged_hands()
 
     def wbc_row(self) -> tuple:
         return self.node.stream.latest()
 
     def arm_target(self, ee: str) -> Optional[str]:
+        lay = getattr(self.node, "layout", None)
+        if lay is not None and ee in lay.ee_nodes:        # the WBC's slot for this EE: its arm node
+            return lay.ee_nodes[ee]
         arms = self.node.arm_targets
         if ee in arms:
             return ee

@@ -48,6 +48,12 @@ class ArmType:
     view_centre: tuple = (0.12, 0.0, 0.2)   # m, arm frame: where the arm page's view centres (its workspace)
     gripper: str = "rebot"      # robots/grippers.py
     gripper_spec: Optional[dict] = None     # its GripperType.public() (the arm node reads it from the environment)
+    # the arm's hardware file, resolved (hw_config): set by the arm node's __main__ on hardware only; then arm/config.py
+    # takes the gain profile ("safe") and the motor models from it. None: a simulated arm (the gains above)
+    hw_yaml: Optional[str] = None
+    # its gain profiles on hardware, each a resolved file (hw_config(ref, profile)): "safe" (the file's own gains) and
+    # the file's ``profiles:`` (e.g. "soft", production)
+    hw_profiles: Optional[dict] = None
 
     def public(self) -> dict:
         return asdict(self)
@@ -87,6 +93,58 @@ def current() -> Optional[dict]:
     return json.loads(s) if s else None
 
 
+def hw_profile_names(ref: str) -> list:
+    """The gain profiles of an arm's hardware file: "safe" (its own MIT gains) and its ``profiles:`` keys."""
+    from ..nodes.description.model import resolve_file
+    raw = yaml.safe_load(resolve_file(ref).read_text()) or {}
+    return ["safe", *[str(k) for k in (raw.get("profiles") or {}) if str(k) != "safe"]]
+
+
+def hw_config(ref: str, profile: str = "safe") -> str:
+    """An arm's hardware file (rebot_ctl's RebotArm format; ``<package>:<path>`` or a path, e.g.
+    ``robot_utils:robots/openarm/hw/openarm_v2_left.yaml``) as a file RebotArm can read, for one gain profile: its
+    ``urdf_path``, a package path, made absolute (RebotArm resolves a relative one against rebot_ctl's root); its
+    ``profiles:`` block removed, and for a profile other than "safe" (the file's own gains) that block's per-joint MIT
+    overrides (``{joint: {kp, kd}}``) applied. Written to a cache file named by its content; the file itself when there
+    is nothing to change."""
+    import hashlib
+    import tempfile
+    from pathlib import Path
+
+    from ..nodes.description.model import resolve_file
+    src = resolve_file(ref)
+    raw = yaml.safe_load(src.read_text()) or {}
+    profiles = raw.pop("profiles", None) or {}
+    urdf = raw.get("urdf_path")
+    if profile != "safe":
+        if profile not in profiles:
+            raise ValueError(f"{ref}: no gain profile {profile!r} (have safe, {', '.join(map(str, profiles))})")
+        over = profiles[profile] or {}
+        joints = {j.get("name"): j for j in raw.get("joints") or []}
+        for name, g in over.items():
+            if name not in joints:
+                raise ValueError(f"{ref}: profile {profile!r} names an unknown joint {name!r}")
+            mit = joints[name].setdefault("MIT", {})
+            for k, v in (g or {}).items():
+                if k not in ("kp", "kd"):
+                    raise ValueError(f"{ref}: profile {profile!r} joint {name!r}: only kp / kd, not {k!r}")
+                mit[k] = float(v)
+    elif (not urdf or Path(str(urdf)).is_absolute()) and not profiles:
+        return str(src)
+    if urdf and not Path(str(urdf)).is_absolute():
+        raw["urdf_path"] = str(resolve_file(str(urdf)))
+    text = (f"# generated from {src} by robots/arm_types.py hw_config: profile {profile}, urdf_path resolved\n"
+            + yaml.safe_dump(raw, sort_keys=False))
+    d = Path(tempfile.gettempdir()) / "robot_utils-hw"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / f"{src.stem}-{hashlib.sha256(text.encode()).hexdigest()[:12]}.yaml"
+    if not p.exists():
+        tmp = p.with_suffix(f".tmp{os.getpid()}")
+        tmp.write_text(text)
+        os.replace(tmp, p)
+    return str(p)
+
+
 def joint_limits(urdf: str, joints) -> dict:
     """{joint: (lower, upper)} from a URDF (the arm's joints, unprefixed)."""
     import xml.etree.ElementTree as ET
@@ -98,14 +156,19 @@ def joint_limits(urdf: str, joints) -> dict:
     return out
 
 
-@lru_cache(maxsize=None)
 def arm_boxes(urdf: str, gripper: Optional[str] = "rebot") -> tuple[list, list]:
     """(boxes, names) of an arm type's arm drawn as boxes, in arm/geometry.py's ARM_BOXES format ``[frame, cx, cy,
     cz, sx, sy, sz]`` (mm, axis-aligned in the frame): ``base`` and ``link1``..``linkN`` each the bounding box of
     that link's collision meshes and boxes in its frame (the URDF's collision origins applied; the OpenArm's link7:
     its flange adapter box; a link without geometry has none), then the gripper's ``end`` and ``finger`` boxes (robots/grippers.py: the
     gripper the arm carries). The frames are the arm node's GET links frames: link i's is joint i's (a URDF joint's frame is its
-    child link's), ``end`` = end_link."""
+    child link's), ``end`` = end_link. Cached per (urdf, gripper): fresh lists every call."""
+    boxes, names = _arm_boxes(str(urdf), gripper)
+    return [list(b) for b in boxes], list(names)
+
+
+@lru_cache(maxsize=None)
+def _arm_boxes(urdf: str, gripper: Optional[str]) -> tuple[tuple, tuple]:
     import math
     import xml.etree.ElementTree as ET
     from pathlib import Path
@@ -150,4 +213,4 @@ def arm_boxes(urdf: str, gripper: Optional[str] = "rebot") -> tuple[list, list]:
     for b, n in zip(g.boxes, g.box_names):
         boxes.append(list(b))
         names.append(n)
-    return boxes, names
+    return tuple(tuple(b) for b in boxes), tuple(names)

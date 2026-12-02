@@ -259,13 +259,15 @@ def test_j6_wider_side_tilts_the_fingertips_toward_the_wrist_camera():
 
 def test_gripper_is_anvils_stroke_and_end_link_at_the_fingertips():
     """Anvil's gripper (gripper/, from Anvil's URDF): each finger 0..0.05 m (100 mm of gap; Anvil's docs say 110), the motor law's
-    gap_max matching it; end_link at the fine tips' far end (joint-7 axis to fingertips 0.2026 m), the TCP Anvil's
-    hand_tcp; the hand's 0.7 kg and the fingers' 0.036 kg; the finger links' frames are end_link's at q = 0."""
+    gap_max 95 mm (a margin, short of the stroke); end_link at the fine tips' far end (joint-7 axis to fingertips
+    0.2026 m), the TCP the spherical wrist's centre (0.2026 m behind the fingertips);
+    the hand's 0.7 kg and the fingers' 0.036 kg; the finger links' frames are end_link's at q = 0."""
     from robot_utils.robots.arm_types import joint_limits
     from robot_utils.robots.grippers import get
     g = get("anvil")
-    assert g.travel == 0.05 and g.gap_max == pytest.approx(0.100) and g.gap_per_rad == pytest.approx(0.100 / 2.858)
-    assert g.tcp == (-0.0225, 0.0, 0.0) and g.end_mass == 0.7
+    assert g.travel == 0.05 and g.gap_max == pytest.approx(0.095) and g.gap_per_rad == pytest.approx(0.100 / 2.858)
+    assert g.open_rad == pytest.approx(-2.7151, abs=1e-4)     # 95 mm: a margin short of the stroke (the real jaws open to -2.783)
+    assert g.tcp == (-0.2026, 0.0, 0.0) and g.end_mass == 0.7
     for side in ("left", "right"):
         a, m, d = arm_model(side)
         assert joint_limits(a.urdf_path(), ["finger_left"])["finger_left"] == (0.0, 0.05)
@@ -538,7 +540,7 @@ def test_humanlike_only_for_redundant_arms_and_proximity_needs_two():
     from robot_utils.nodes.wbc.model import WbcModel, ee_specs, fetch_urdf
     from robot_utils.nodes.wbc.node import robot_wbc_defaults
     from robot_utils.nodes.wbc.spec import make_config
-    assert robot_wbc_defaults("openarm_bimanual")["w_arm_proximity"] > 0
+    assert "w_arm_proximity" not in robot_wbc_defaults("openarm_bimanual")      # off (dropped, 2026-12-01)
     assert "w_arm_proximity" not in robot_wbc_defaults("rebot")                  # off for the one-arm reBot
     urdf, _ = fetch_urdf("local", "rebot")
     m6 = WbcModel(urdf, ee_specs("rebot"))
@@ -556,8 +558,9 @@ def test_ee_task_unaffected_by_the_null_space_terms(wmodel):
             on = Run(m, start, goals, 200, over)
             for e in m.ees:
                 diff = np.max(np.abs(np.array(on.err[e]) - np.array(off.err[e])))
-                assert diff < 2.5e-3, (over, e, diff)                       # the EE path: the same within 2.5 mm
-                # (2.2 mm at most since Anvil's J6 range and the re-solved posture; below 2 mm before)
+                assert diff < 3e-3, (over, e, diff)                         # the EE path: the same within 3 mm
+                # (2.6 mm at most with the TCP at the wrist centre, 2026-11-28; 2.2 mm since Anvil's J6 range and the
+                # re-solved posture; below 2 mm before)
                 assert on.err[e][-1] < 2e-3                                 # and it reaches
             # the elbow did move (2.3 deg with the owner's nominal pose since 2026-11-26; 3 was set at the old one)
             assert max(abs(on.psi[e][-1] - off.psi[e][-1]) for e in m.ees) > math.radians(2)
@@ -595,7 +598,9 @@ def test_swivel_is_smooth_as_the_hand_moves(wmodel):
     off = Run(m, POSTURE, None, 700, OFF, goal_fn=sweep)
     for e in m.ees:
         ps, p = np.array(r.psi_star[e]), np.array(r.psi[e])
-        assert np.max(np.abs(np.diff(ps))) < math.radians(0.5), (e, math.degrees(np.max(np.abs(np.diff(ps)))))
+        # ψ* (the model's target) is recomputed at posture_rate_hz (10 Hz: 10 ticks' change per update, held between);
+        # ψ (the elbow itself) still moves every tick
+        assert np.max(np.abs(np.diff(ps))) < math.radians(1.0), (e, math.degrees(np.max(np.abs(np.diff(ps)))))
         assert np.max(np.abs(np.diff(p))) < math.radians(0.5), (e, math.degrees(np.max(np.abs(np.diff(p)))))
         assert np.ptp(ps) > math.radians(2)                                    # and it does follow the hand
         # the EE error (the lag behind a moving reactive target, ~2.4 cm here): within 5 mm of the one without the
@@ -838,6 +843,92 @@ print(json.dumps({"same": G.ARM_BOXES == arm_boxes(a.urdf_path(), a.arm_type().g
     assert out["edges"] > 0
 
 
+
+def _viz_js(tmp_path, body: str):
+    """Run ``body`` after common/viz.js (RU.viz) in Node.js; its stdout as JSON."""
+    import json
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+    from robot_utils.nodes.common.viz_assets import VIZ_JS
+    node = shutil.which("node") or next((str(p) for p in [Path(sys.executable).parent / "node"] if p.exists()), None)
+    if node is None:
+        pytest.skip("Node.js not installed")
+    f = tmp_path / "t.js"
+    f.write_text("globalThis.window = globalThis;\n" + VIZ_JS + "\n" + body)
+    r = subprocess.run([node, str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-1500:]
+    return json.loads(r.stdout)
+
+
+def _links_frames(spec, q7, gap=0.0):
+    """GET links' frames ({pos, quat xyzw}: joint1..7, end_link, tcp) at q7, from the arm's URDF."""
+    from scipy.spatial.transform import Rotation
+    m = pin.buildModelFromUrdf(spec.urdf_path())
+    d = m.createData()
+    q = pin.neutral(m)
+    q[:7] = q7
+    pin.framesForwardKinematics(m, d, q)
+    Ms = [d.oMi[j] for j in range(1, 8)] + [d.oMf[m.getFrameId("end_link")]] * 2
+    return [{"pos": M.translation.tolist(), "quat": Rotation.from_matrix(M.rotation).as_quat().tolist()} for M in Ms]
+
+
+def test_pages_js_draws_openarm_boxes_as_the_python_twin(tmp_path):
+    """The pages' armSegments (common/viz_scene.py: the landing page's robot view, the description page) run in Node
+    on GET links frames with the OpenArm's boxes: every edge is an edge of _page_boxes (the Python twin the tests
+    above check against the URDF). The tests only ever ran the twin, with the boxes passed by hand, so a page that
+    did not pass them (the landing page: the reBot's boxes on OpenArm frames) went unseen."""
+    import json
+    spec = robots.load("openarm_bimanual").arm("arm_left")
+    boxes, _ = arm_boxes_of(spec)
+    q7 = [0.3, -0.5, 0.2, 1.2, 0.3, 0.4, 0.2]
+    fr = _links_frames(spec, q7)
+    out = _viz_js(tmp_path, f"console.log(JSON.stringify({{with: RU.viz.armSegments([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]], "
+                            f"{json.dumps(fr)}, 0.04, false, {json.dumps(boxes)}), "
+                            f"without: RU.viz.armSegments([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]], {json.dumps(fr)}, 0.04, false, null)}}));")
+    F = [(np.array(f["pos"]), _qR(f["quat"])) for f in fr]
+    B = _page_boxes(F, 0.04, boxes)
+    corners = np.vstack(B)
+    assert len(out["with"]) == 12 * len(B)
+    for a, b in out["with"]:
+        for p in (a, b):
+            assert np.min(np.linalg.norm(corners - np.array(p), axis=1)) < 1e-9
+    # without boxes, 7-DOF frames draw the joint chain (base, joint1..7, end_link), never the reBot's boxes
+    chain = [[0.0, 0.0, 0.0]] + [f["pos"] for f in fr[:-1]]
+    assert np.allclose(np.array(out["without"]), np.array([[chain[k], chain[k + 1]] for k in range(len(chain) - 1)]))
+
+
+def _qR(q):
+    from scipy.spatial.transform import Rotation
+    return Rotation.from_quat(q).as_matrix()
+
+
+def arm_boxes_of(spec):
+    from robot_utils.robots.arm_types import arm_boxes
+    return arm_boxes(spec.urdf_path(), spec.arm_type().gripper)
+
+
+def test_pages_get_the_arm_type_boxes_from_the_description_and_links(tmp_path):
+    """Every page that draws the arms gets an OpenArm's own boxes: GET description arms[].boxes (the arm type's, null
+    for the reBot) for the mount and before an arm node answers, and the landing page forwards GET links' boxes to the
+    Scene (it dropped them: the reBot's boxes drawn on OpenArm frames), which falls back to the description's."""
+    from robot_utils.nodes.common.viz_scene import SCENE_JS
+    from robot_utils.nodes.description.node import DescriptionNode
+    from robot_utils.nodes.description.page_viz import VIZ_JS as DESC_VIZ
+    from pathlib import Path
+    import robot_utils.frontend as fe
+    d = DescriptionNode(str(tmp_path / "a"), None, robot="openarm_bimanual").description()
+    prof = robots.load("openarm_bimanual")
+    for a in d["arms"]:
+        assert a["boxes"] == arm_boxes_of(prof.arm(a["name"]))[0] and len(a["boxes"]) == 8 + 7
+    assert all(a["boxes"] is None for a in DescriptionNode(str(tmp_path / "b"), None, robot="rebot").description()["arms"])
+    landing = (Path(fe.__file__).parent / "page.html").read_text()
+    assert 'RU.api(base(arm) + "links")' in landing and "boxes: r.boxes" in landing
+    assert "A.boxes || dA.boxes" in SCENE_JS
+    assert "(A && A.boxes) || arm.boxes" in DESC_VIZ
+
+
 def test_description_draws_the_torso_under_the_arms(tmp_path):
     """GET description's robot block carries the procedural boxes on base_link (the torso column and shoulder block),
     so the description page draws what holds the arms up (they floated 0.85 m over the base before); the reBot
@@ -948,22 +1039,53 @@ def test_arm_unchanged_away_from_the_limits(wmodel):
             assert np.allclose(on.q[e], off.q[e], atol=1e-9), e
 
 
-def test_anvil_gripper_lifts_and_holds_30_to_95_mm_without_slip():
+def test_anvil_gripper_lifts_and_holds_30_to_85_mm_without_slip():
     """Anvil's gripper in the dynamic sim, as the arm node commands it (its gripper law at the default 75 N squeeze,
-    the arm type's constants): boxes 30, 60, 80, 95 mm across the jaws (100 mm fully open), grasped, lifted 10 cm, held, shaken +-2 cm at
+    the arm type's constants): boxes 30, 60, 80, 85 mm across the jaws (95 mm commanded open), grasped, lifted 10 cm, held, shaken +-2 cm at
     2 Hz: the jaws close on each width, the box rises with the hand and slips under 2 mm; no motor faults."""
     import json
     import os
     import subprocess
     import sys
     here = os.path.dirname(__file__)
-    out = subprocess.run([sys.executable, os.path.join(here, "openarm_grasp_run.py"), "30", "60", "80", "95"],
+    out = subprocess.run([sys.executable, os.path.join(here, "openarm_grasp_run.py"), "30", "60", "80", "85"],
                          capture_output=True, text=True, check=True, env=os.environ.copy(), cwd=here)
     rows = [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
-    assert [r["width_mm"] for r in rows] == [30.0, 60.0, 80.0, 95.0], out.stderr[-2000:]
+    assert [r["width_mm"] for r in rows] == [30.0, 60.0, 80.0, 85.0], out.stderr[-2000:]
     for r in rows:
         assert r["contact"] and abs(r["gap_mm"] - r["width_mm"]) < 2.0, r
         assert r["squeeze_n"] == pytest.approx(75.0, abs=1.0), r                     # the default squeeze
         assert r["lifted_mm"] > 80.0, r                                              # it came up with the hand
         assert max(r["slip"].values()) < 2.0, r
         assert all(s == 1 for st in r["faults"] for s in st), r
+
+
+def test_tcp_is_the_spherical_wrist_centre():
+    """J5, J6 and J7 meet in one point at every q (a spherical wrist), and the TCP (the profile's and the gripper
+    type's) is that point: a pure rotation about the TCP moves only the wrist joints."""
+    import numpy as np
+    import pinocchio as pin
+
+    from robot_utils import robots
+    from robot_utils.robots.grippers import get
+    rng = np.random.default_rng(5)
+    for side in ("left", "right"):
+        arm = robots.load("openarm_bimanual").arm(f"arm_{side}")
+        assert tuple(arm.tcp) == get("anvil").tcp == (-0.2026, 0.0, 0.0)
+        m = pin.buildModelFromUrdf(arm.urdf_path())
+        d = m.createData()
+        for _ in range(50):
+            q = pin.neutral(m)
+            for i in range(1, 8):
+                iq = m.joints[m.getJointId(f"joint{i}")].idx_q
+                q[iq] = rng.uniform(m.lowerPositionLimit[iq], m.upperPositionLimit[iq])
+            pin.framesForwardKinematics(m, d, q)
+            pin.computeJointJacobians(m, d, q)
+            E = d.oMf[m.getFrameId("end_link")]
+            tcp = E.translation + E.rotation @ np.array(arm.tcp)
+            for n in ("joint5", "joint6", "joint7"):
+                j = m.getJointId(n)
+                u = pin.getJointJacobian(m, d, j, pin.LOCAL_WORLD_ALIGNED)[3:, m.joints[j].idx_v]
+                u = u / np.linalg.norm(u)
+                off = tcp - d.oMi[j].translation
+                assert np.linalg.norm(off - u * (u @ off)) < 1e-4, (side, n)      # the TCP lies on each wrist axis

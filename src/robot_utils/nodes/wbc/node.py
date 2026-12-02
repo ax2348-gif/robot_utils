@@ -33,6 +33,9 @@ EE), its own lease, joint channel, state, gains, limits and gap. The datagram, h
 already. Every check, hold, resync, enable and disable covers every arm; the latch and the base are shared. The /state
 ``arm`` block (and ``arm_target``, ``channel``, ``arm_state``, ... here) is the primary arm (the first); with several
 arms /state also has ``arms`` (the same block per EE).
+
+**Slots** (slots.py): each arm slot and the base may be empty, set by ``empty`` / ``POST /slots`` while disabled; the
+model holds only the active EEs (``self.ees``), the stream every profile EE (``self.profile_ees``; NaN when empty).
 """
 from __future__ import annotations
 
@@ -57,8 +60,9 @@ from .arm_channel import ARM_STATES, ArmChannel, ChannelError, joint_socket_path
 from .controller import LIMITED, EEState, QPController, Snapshot
 from .model import WbcModel, ee_specs, fetch_urdf
 from .receiver import Inbox, Receiver
+from .slots import BASE, Slots, arm_instances_here, check_dof
 from .swivel_geom import HintInput
-from .spec import (MODES, Config, Hints, check_lead_torque, default_arm_gains, hints_public, make_config, merge,
+from .spec import (MODES, Config, Hints, check_lead_torque, check_startup_lead_torque, default_arm_gains, hints_public, make_config, merge,
                    parse_base, parse_hints)
 from .targets import R_to_quat, TargetBuffer, quat_to_R
 
@@ -257,20 +261,35 @@ class WbcNode:
                  clock: Callable[[], float] = time.monotonic, udp_host: Optional[str] = "127.0.0.1",
                  udp_port: int = 9410, unix_socket: Optional[str] = None, arm_socket: Optional[str] = None,
                  name: str = "wbc", arms: Optional[dict] = None, arm_sockets: Optional[dict] = None,
-                 robot: Optional[str] = None):
+                 robot: Optional[str] = None, empty=(), profile_specs: Optional[tuple] = None,
+                 slots: Optional[Slots] = None):
         """``arm`` / ``arm_socket``: the one arm (one-EE model); ``arms`` / ``arm_sockets``: EE -> arm node target /
-        joint socket (``resolve_arms``); ``robot``: the robot profile the model's EEs come from (``load_model``)."""
+        joint socket (``resolve_arms``); ``robot``: the robot profile the model's EEs come from (``load_model``).
+        ``empty``: the slots that start empty (EE names, ``base``; slots.py); ``profile_specs``: every slot's EESpec
+        (default: the given model's, else the robot profile's); ``slots``: the slot state as is (the control
+        process)."""
         self.cfg: Config = make_config({**robot_wbc_defaults(robot), **(config or {})})
-        kp0, ml0, _ = default_arm_gains()
-        check_lead_torque(self.cfg.lead_torque, kp0, ml0)
+        specs = profile_specs or (model.ee_specs if model is not None else ())
+        other = any(getattr(e, "arm_type", None) not in (None, "rebot") for e in specs)   # (the control process
+        warn = check_startup_lead_torque(self.cfg.lead_torque, robot, other_type=other or None)   # has no robot name)
+        if warn:
+            log.warning("lead_torque: %s", warn)
         self.lead_binds = 0                 # ticks the lead bound bound (any joint; since start)
         self._posture_status: dict = {}       # EE -> the elbow's last limit-aware status (events on change)
         self.swivel_hints: dict = {}          # EE -> (seq, dpsi, elbow, conf, t received): the operator's swivel hint
         self.clock = clock
         self.name = name
-        self.swerve_target, self.estimator_target = swerve, estimator
         self.robot = robot
         self._arms_in = (arm, arms, arm_socket, arm_sockets)
+        self._base_in = (swerve, estimator)
+        self._empty_in = tuple(empty or ())
+        self.slots: Optional[Slots] = slots
+        self.profile_specs: Optional[tuple] = None if profile_specs is None else tuple(profile_specs)
+        self.profile_ees: list = []              # every arm slot (the stream's per-EE columns), active or empty
+        empty_base = BASE in self._empty_in if slots is None else slots.base_empty
+        self.swerve_target = None if empty_base else (swerve if slots is None else slots.swerve)
+        self.estimator_target = None if empty_base else (estimator if slots is None else slots.estimator)
+        self._reconfiguring = False
         self.arm_targets: dict = {}            # EE -> arm node target (instance name or URL)
         self.arm_sockets: dict = {}            # EE -> its joint channel socket
         self.model_source = model_source
@@ -331,7 +350,7 @@ class WbcNode:
         self.disarm_reason: Optional[str] = "not armed yet"
         self.disarms = 0
         self.latch_counts = {"ignored_disarmed": 0, "arm_refused": 0, "arm_far": 0, "limits_ignored": 0,
-                             "clamped": 0}
+                             "clamped": 0, "empty_slot_ees": 0}
         # control tick timing (D): the measured period and compute time, overruns (> 1.5 dt), late ticks (> 3 dt)
         self.tick = {"period_ms": math.nan, "compute_ms": math.nan, "max_period_ms": 0.0, "max_compute_ms": 0.0,
                      "overruns": 0, "late": 0}
@@ -391,21 +410,107 @@ class WbcNode:
     # -- model ---------------------------------------------------------------------------------------------
 
     def _setup_model(self) -> None:
-        from ..swerve.constants import MODULES
-        self.ctl = QPController(self.model, self.cfg, [(m.x, m.y) for m in MODULES])
-        self.ees = list(self.model.ees)
-        self.arm_targets, self.arm_sockets = resolve_arms(self.ees, *self._arms_in)
-        self.fields, self.units, self.field_doc = stream_fields(self.ees, self.dofs())
+        """The slots (from the arguments, once), the model fitted to the active EEs, the stream (every slot's
+        columns: fixed for the node's life), then the controller and buffers (``_setup_control``)."""
+        self.profile_specs, self.slots, self.model = setup_slots(self.model, self.profile_specs, self.slots,
+                                                                 self._arms_in, self._base_in, self._empty_in)
+        self.profile_ees = list(self.slots.ees)
+        self.fields, self.units, self.field_doc = stream_fields(self.profile_ees, self.slots.dofs)
         self.col = {n: i for i, n in enumerate(self.fields)}
         self.hub = RowHub({"tick": len(self.fields)}, recent=500)
         self.events.on_add = self.hub.state_changed
+        self._setup_control()
+
+    def _setup_control(self) -> None:
+        """What follows the active EEs and the base slot: the controller, the EE list, the arm and base targets, the
+        target buffers (at start and after a slot change)."""
+        from ..swerve.constants import MODULES
+        self.ctl = QPController(self.model, self.cfg, [(m.x, m.y) for m in MODULES])
+        self.ees = list(self.model.ees)
+        self.arm_targets, self.arm_sockets = self.slots.arm_targets(), self.slots.arm_sockets()
+        self.swerve_target, self.estimator_target = self.slots.swerve_target, self.slots.estimator_target
         self.buffers = {e: TargetBuffer(e, self.cfg.ff_timeout, self.cfg.blend_tau) for e in self.ees}
 
     def load_model(self) -> None:
         urdf, how = fetch_urdf(self.model_source, self.robot)
-        self.model = WbcModel(urdf, ee_specs(self.robot))
+        self.model = WbcModel(urdf, self.profile_specs or ee_specs(self.robot))
         self.model_info = how
         self._setup_model()
+
+    # -- slots (slots.py; docs/wbc.md "Slots") -------------------------------------------------------------------
+
+    def slots_doc(self) -> dict:
+        """``GET /slots``: the slots in force, the candidates, whether they can change now."""
+        if self.slots is None:
+            raise RequestError(503, f"no model ({self.model_error or 'not loaded'})")
+        d = self.slots.doc(extra_arms=arm_instances_here())
+        d["robot"] = robot_name(self.robot)
+        d["changeable"] = not (self.enabled or self.state in ("enabling", "fault") or self._reconfiguring)
+        return d
+
+    def set_slots(self, changes: dict) -> dict:
+        """``POST /slots``: change slots (only while disabled: 409 otherwise; ValueError for an invalid change).
+        Rebuilds the model from the active EEs, the controller, the buffers and the base inputs."""
+        if self.slots is None:
+            raise RequestError(503, f"no model ({self.model_error or 'not loaded'})")
+        new = self.slots.changed(changes)
+        with self.lock:
+            refuse_while_enabled(self.enabled, self.state, self._reconfiguring)
+            self._reconfiguring = True
+        try:
+            model = fit_model(self.model, self.profile_specs, new)       # outside the lock: the tick goes on
+            with self.lock:
+                refuse_while_enabled(self.enabled, self.state, False)
+                old = self.slots
+                self._apply_slots_locked(new, model)
+            if (old.swerve_target, old.estimator_target) != (new.swerve_target, new.estimator_target):
+                self._restart_inputs()
+        finally:
+            self._reconfiguring = False
+        return self.slots_doc()
+
+    def _apply_slots_locked(self, new: Slots, model: WbcModel) -> None:
+        """Under ``self.lock``, disabled: the new slots and model in force; per-EE state of the old set cleared."""
+        base_changed = (self.slots.swerve_target, self.slots.estimator_target) != (new.swerve_target,
+                                                                                   new.estimator_target)
+        self.slots, self.model = new, model
+        self._setup_control()
+        self.q_cmd, self.v_cmd, self.cmd_twist, self.arm_states = {}, {}, {}, {}
+        self.swivel_hints.clear()
+        self._posture_status.clear()
+        self.gap_maxes = {e: v for e, v in self.gap_maxes.items() if e in self.ees}
+        self.resync = self.cfg.resync
+        self.override = {}
+        self._last.pop("out", None)
+        if base_changed:                      # the old estimator's pose and the old swerve's telemetry never apply
+            while True:
+                try:
+                    self.inq.get_nowait()
+                except queue.Empty:
+                    break
+            self.est = EstimatorView()
+            self.sw = None
+            self._last.pop("reset_id", None)
+            self._last.pop("jumps", None)
+        self._disarm_locked("slots changed", note=True)
+        self.events.add("slots: " + new.describe() + f" (the model's EEs: {', '.join(self.ees)})")
+
+    def _restart_inputs(self) -> None:
+        """The estimator / swerve stream readers for the base slot in force (after a change; only once started)."""
+        if not getattr(self, "_inputs_started", False):
+            return
+        from ..estimator.node import Upstream
+        for k in ("estimator", "swerve"):
+            u = self.inputs.pop(k, None)
+            if u is not None:
+                u.stop.set()
+                u.out = _Discard()             # whatever it still reads is dropped
+        if self.estimator_target:
+            self.inputs["estimator"] = Upstream("estimator", self.estimator_target, "/stream", self.inq, self.events)
+            self.inputs["estimator"].start()
+        if self.swerve_target:
+            self.inputs["swerve"] = Upstream("swerve", self.swerve_target, "/stream", self.inq, self.events)
+            self.inputs["swerve"].start()
 
     # -- lifecycle -----------------------------------------------------------------------------------------
 
@@ -420,12 +525,13 @@ class WbcNode:
             self.inputs["swerve"] = Upstream("swerve", self.swerve_target, "/stream", self.inq, self.events)
         for u in self.inputs.values():
             u.start()
+        self._inputs_started = True
         self.receiver.start()
         arms = (self.arm_target if len(self.arm_targets) <= 1 else
                 ", ".join(f"{e}={t}" for e, t in self.arm_targets.items()))
         self.events.add(f"wbc started (model: {self.model_info}; arm {arms}, swerve {self.swerve_target}, "
                         f"estimator {self.estimator_target}; targets udp {self.receiver.udp_port}, "
-                        f"unix {self.receiver.unix_path})")
+                        f"unix {self.receiver.unix_path}; slots {self.slots.describe()})")
         if loop:
             self._thread = threading.Thread(target=self._run, name="wbc-control", daemon=True)
             self._thread.start()
@@ -698,8 +804,11 @@ class WbcNode:
 
     def _apply_targets(self, msg: dict, kind: str, now: float) -> Optional[str]:
         ees = msg.get("ees") or {}
-        if not isinstance(ees, dict) or any(k not in self.buffers for k in ees):
+        if not isinstance(ees, dict) or any(k not in self.buffers and k not in self.profile_ees for k in ees):
             raise ValueError(f"ees must map end effectors {self.ees} to targets")
+        if any(k not in self.buffers for k in ees):      # an empty slot's EE: ignored (counted), the rest applies
+            self.latch_counts["empty_slot_ees"] += 1
+            ees = {k: v for k, v in ees.items() if k in self.buffers}
         for k, e in ees.items():
             if e.get("frame", "world") != "world":
                 return "frame"                       # world-frame targets only (the owner's decision)
@@ -1093,8 +1202,8 @@ class WbcNode:
                base[0], base[1], base[2], nan if self.est.reset_id is None else float(self.est.reset_id),
                *self.base_twist]
         m = self.model
-        tail = []
-        for e in self.ees:
+        dofs = self.slots.dofs               # every slot's columns; an empty slot's are NaN (a stable schema)
+        for e in self.profile_ees:
             st = self.arm_states.get(e)
             if e in self.q_cmd:
                 T = m.fk(m.config(base, self.q_cmd), e)
@@ -1121,27 +1230,27 @@ class WbcNode:
         row += [float(lim != "none"), float(LIMITED.index(lim)), now - self.last_rx if self.last_rx > -math.inf else nan,
                 float(hold), float(out.deadband) if out else 0.0, float(out.diag.get("solves", 0)) if out else 0.0,
                 float(out.diag.get("wheel_max", nan)) if out else nan]
-        for e in self.ees:
+        for e in self.profile_ees:
             t = targets.get(e) if targets else None
             row += [*t.p, *R_to_quat(t.R)] if t is not None else [nan] * 7
             d = out.diag if out else {}
             row += [d.get("err_pos", {}).get(e, nan), d.get("err_rot", {}).get(e, nan),
                     t.ff_scale if t is not None else nan, float(t.id) if t is not None else nan,
                     d.get("manip", {}).get(e, nan), d.get("reach", {}).get(e, nan)]
-            nj = len(m.arm_q[e])
+            nj = dofs[e]
             row += list(self.q_cmd.get(e, [nan] * nj)) + list(self.v_cmd.get(e, [nan] * nj))
         tk = self.tick
         row += [float(self.armed), tk["period_ms"], (time.perf_counter() - self._t0) * 1e3, float(tk["overruns"]),
                 float(tk["late"])]
-        for e in self.ees:
+        for e in self.profile_ees:
             row += self._meas_columns(e, base, self.arm_states.get(e), targets.get(e) if targets else None)
         d = out.diag if out else {}
-        for e in self.ees:
+        for e in self.profile_ees:
             hs = ((d.get("swivel") or {}).get(e) or {}).get("hint") or {}
             sc = (d.get("swivel_cont") or {}).get(e)
             row += [nan if sc is None else sc, nan if sc is None else hs.get("weight", 0.0)]
         le = d.get("limited_ees") or {}
-        row += [float(LIMITED.index(le[e])) if e in le else 0.0 for e in self.ees]
+        row += [float(LIMITED.index(le[e])) if e in le else 0.0 if e in m.ees else nan for e in self.profile_ees]
         self._last["out"] = out
         self.hub.publish_rows(np.array([row], dtype=np.float64), "tick")
 
@@ -1150,7 +1259,7 @@ class WbcNode:
         measured (EE, world), kp (q_cmd - q_meas) per joint. NaN without a measured pose."""
         nan = math.nan
         if st is None or e not in self.q_cmd or not np.all(np.isfinite(st.q)):
-            return [nan] * (4 + len(self.model.arm_q[e]))
+            return [nan] * (4 + self.slots.dofs[e])
         m = self.model
         qm = dict(self.q_cmd)
         qm[e] = st.q
@@ -1215,6 +1324,7 @@ class WbcNode:
                 if st is None or not np.all(np.isfinite(st.q)):
                     raise RequestError(503, f"no state from the {lab} joint channel within 1 s")
                 sts[e] = st
+                check_dof(channel.limits, len(self.model.arm_q[e]), lab)
                 self._apply_arm_limits(channel.limits, e)
         except BaseException:
             for channel in channels.values():
@@ -1238,6 +1348,8 @@ class WbcNode:
         with self.lock:
             if self.enabled or self.state == "enabling":
                 raise RequestError(409, f"already {self.state}; disable first")
+            if self._reconfiguring:
+                raise RequestError(409, "the slots are changing; enable after")
             self.state = "enabling"
             return self.lease.info.client if self.lease.info else "anonymous"
 
@@ -1405,13 +1517,19 @@ class WbcNode:
         """What the /state document takes from the HTTP side (the server process in the process mode)."""
         last = self.hub.recent(1, "tick") if self.hub else []
         return {"estop": self.estop.info, "lease": self.lease.info, "arm_target": self.arm_target,
-                "arm_targets": dict(self.arm_targets),
+                "arm_targets": dict(self.arm_targets), "slots": self._slots_state(),
                 "swerve_target": self.swerve_target, "model": model_doc(self.model, self.model_info, self.model_error),
                 "base": None if base is None else {"lease_id": base.lease_id, "sent": base.sent, "errors": base.errors},
                 "inputs": {k: u.status() for k, u in self.inputs.items()},
                 "latest": ({k: (v if math.isfinite(v) else None) for k, v in zip(self.fields, last[0].tolist())}
                            if len(last) else None),
                 "events": self.events.list()[-30:]}
+
+    def _slots_state(self) -> Optional[dict]:
+        try:
+            return self.slots_doc()
+        except RequestError:
+            return None
 
     def _snapshot_locked(self, now: float) -> dict:
         """Under ``self.lock``: the control state as plain data (scalars, lists, dicts, the Config and Hints
@@ -1538,6 +1656,46 @@ class WbcNode:
 
 
 
+class _Discard:
+    """A stopped stream reader's queue: whatever it still reads is dropped."""
+
+    def put(self, item, block=True, timeout=None) -> None:
+        pass
+
+    put_nowait = put
+
+
+def refuse_while_enabled(enabled: bool, state: str, reconfiguring: bool) -> None:
+    """Slots change only while disabled (RequestError 409 with the reason otherwise)."""
+    if enabled or state in ("enabling", "fault"):
+        raise RequestError(409, f"the WBC is {state}: slots change only while disabled (POST /disable first)")
+    if reconfiguring:
+        raise RequestError(409, "the slots are changing already")
+
+
+def robot_name(robot: Optional[str]) -> str:
+    """The robot profile's name in force (``robot`` None: $ROBOT_UTILS_ROBOT, else rebot)."""
+    from ...robots import default_name
+    return robot or default_name()
+
+
+def fit_model(model: WbcModel, specs, slots: Slots) -> WbcModel:
+    """The model of the active EEs: ``model`` itself when its EEs are those, else rebuilt from its URDF (an empty arm
+    slot's joints locked at their neutral posture, q = 0)."""
+    act = slots.active_specs(specs)
+    if [e.name for e in act] == list(model.ees):
+        return model
+    return WbcModel(model.urdf, act, model.margin)
+
+
+def setup_slots(model: WbcModel, specs, slots: Optional[Slots], arms_in, base_in, empty_in):
+    """(every slot's EESpec, the slots, the model fitted to the active EEs) at the node's setup."""
+    specs = tuple(specs) if specs is not None else tuple(model.ee_specs)
+    if slots is None:
+        slots = Slots.build(specs, *arms_in, swerve=base_in[0], estimator=base_in[1], empty=empty_in)
+    return specs, slots, fit_model(model, specs, slots)
+
+
 def caps_check(cfg: Config, changes: dict, enabled: bool, base_twist) -> None:
     """The base caps change only while the base is still (disabled, or a zero commanded twist): ValueError."""
     changed = [k for k in BASE_CAPS if k in changes and changes[k] != getattr(cfg, k)]
@@ -1607,6 +1765,11 @@ def state_document(sn: dict, now: float, srv: dict) -> dict:
                   "expires_in": None if info is None else round(info.expires - now, 3)},
         "session": sn["session"],
         "model": srv["model"],
+        # the robot profile (its name; clients take the robot from the WBC: the Quest teleop's recordings)
+        "robot": (srv.get("slots") or {}).get("robot"),
+        "slots": srv.get("slots"),
+        # the EEs in the model (the active arm slots): a client maps its hands / datagrams to these
+        "ees": None if not srv.get("slots") else srv["slots"]["active"],
         "arm": arm_block(sn, now, srv["arm_target"]),
         "swerve": {"target": srv["swerve_target"],
                    "lease_id": base["lease_id"] if base else None,

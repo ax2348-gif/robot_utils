@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from quest_teleop import frames as F  # noqa: E402
-from quest_teleop.body_frozen import MIRROR_MODES, Config, MultiCore, RobotState  # noqa: E402
+from quest_teleop.body_frozen import MIRROR_MODES, Config, MultiCore, RobotState, TeleopCore  # noqa: E402
 from quest_teleop.fake_headset import Headset, HeadsetState  # noqa: E402
 from quest_teleop.quest_stream import Frame, QuestGate  # noqa: E402
 
@@ -295,7 +295,14 @@ def test_node_toggle_state_and_event(tmp_path):
                                        "hands": {"left": "arm_right", "right": "arm_left"}}))
     assert node.eventlog.last["kind"] == "pairing" and node.eventlog.last["detail"]["heading_diff_deg"] == -178.0
     assert "178 deg apart" in str(node.events.list()[-1])
+    # one hand: never refused; stopped it is the configured mode (the next Start decides), running with one arm it
+    # stays off in force (forced off), kept for a later Start with two arms
     one = QuestTeleopNode("http://127.0.0.1:9", quest_host="127.0.0.1", quest_port=9)
-    with pytest.raises(RequestError):
-        one.set_mirror("auto")
+    assert one.set_mirror("auto")["configured"] == "auto" and one.mapping_info()["mirror_configured"] == "auto"
+    one.cfg.mirror = "off"
+    one.client = SimpleNamespace(core=TeleopCore(one.cfg))      # running, one hand
+    out = one.set_mirror("mirror")
+    assert out["mirror"] == "off" and out["configured"] == "mirror" and out["forced_off"] == "one arm"
+    assert one.cfg.mirror == "off" and out["pairing"] is None and "forced off" in str(one.events.list()[-1])
+    one.client = None
     assert one.set_mirror("off")["pairing"] is None

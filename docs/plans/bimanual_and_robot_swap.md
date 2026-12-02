@@ -205,7 +205,10 @@ wrist flange instead of OpenArm's pinch gripper.
 - **Block views** (the description page's 3D / top / side / front wireframes, the arm page's view, the description
   node's `variant=boxes` model, the agent render): an arm type's own boxes (`arm_types.arm_boxes`: each link's
   collision-mesh bounds, then its gripper type's boxes on end_link), served by its arm node's `GET links` (`boxes`)
-  and used per arm; any joint count (end_link = the second-to-last frame); the torso drawn under the arms (GET
+  and by GET description's `arms[].boxes` (null for the reBot: the mount and the time before an arm node answers),
+  used per arm, on the landing page's robot view too (it dropped GET links' boxes until 2026-11-27 and drew the reBot's
+  boxes on OpenArm frames); without boxes, frames of another joint count than 6 draw as the joint chain, never as
+  reBot parts; any joint count (end_link = the second-to-last frame); the torso drawn under the arms (GET
   description's `robot.bodies`). Before, OpenArm was drawn with the reBot's arm boxes on its frames, the gripper on
   joint 7, and the arms floated over the base.
 - **Arm type seam** (`robots/arm_types.py`, `robots/openarm/arm_type.yaml`): DOF, MIT gains (OpenArm's), torque

@@ -205,7 +205,7 @@ the state is `idle` with `hold_reason` `disarmed: <reason>`.
   lost ("Processes"). Headset latency / staleness is the
   client's: it sends `armed: false` or stops (then `hold_timeout`).
 - `/state`: `armed`, `disarm_reason`, `latch` (`arm_seq`, `arm_seq_seen`, `arm_floor`, `disarms`,
-  `ignored_disarmed`, `arm_refused`, `limits_ignored`, `clamped`); the stream's `armed` column.
+  `ignored_disarmed`, `arm_refused`, `limits_ignored`, `clamped`, `empty_slot_ees`); the stream's `armed` column.
 
 ### Control tick timing
 
@@ -310,6 +310,38 @@ has each EE's `<ee>_*` columns; `arm_age` is the oldest arm state's. `/state` ke
 arm-proximity term ("Null-space posture" below). The robot profile's `wbc:` block gives the config's defaults for
 that robot (the node's `--config` overrides them). docs/plans/bimanual_and_robot_swap.md.
 
+### Slots: which parts are present (`--empty`, `/slots`)
+
+The robot has one **slot** per arm of its profile (named as the EE: `arm`, or `arm_left`, `arm_right`) and `base`
+(`slots.py`). An arm slot holds an arm node instance or is **empty**; `base` holds the swerve and estimator instances
+or is empty. Default: every slot filled per the profile (the WBC as before). For a bench test with one arm:
+`--empty arm_right,base`; `--swerve none --estimator none` is an empty base too.
+
+- **Empty arm**: its EE is left out of the model (`WbcModel` from the active EEs only): `buildReducedModel` locks its
+  joints at their neutral posture (q = 0; the OpenArm hangs), so they are not in nv, the QP, the commands, the leases,
+  the hints or the arm-proximity cost (off with one arm). Its links stay in the model where q = 0 puts them.
+- **Empty base**: the base twist fixed at zero (the controller's `no base`, as `locked`), the base pose at the origin,
+  no swerve lease, no estimator.
+- **Changing**: `POST /slots {"arm_right": null, "base": null}` (null = empty; an arm slot takes an instance name or
+  URL; `base` takes `{"swerve": ..., "estimator": ...}`; absent slots keep theirs). **Only while disabled** (409
+  otherwise; also while enabling or in a fault); no lease (as `/config`); 422 with the reason when invalid (an unknown
+  slot, every arm empty). The node rebuilds its model, controller, buffers and base inputs (the control process its
+  own: a `slots` command; the server does not watch its heartbeat meanwhile) and disarms (`slots changed`); the next
+  enable takes the new set's leases and joint channels. An arm node whose joint count differs from the slot's arm
+  (its welcome's `lo`) refuses the enable (409).
+- `GET /slots`: per slot the node in force (`node`, or `swerve` / `estimator`; null when empty), `empty`, the
+  profile's `default`, `dof`, `arm_type`, `side` (the profile's `left` / `right`; null for a lone arm without one) and
+  the `candidates` (the default, the current one and other arm node
+  instances found here by their `<instance>.joint.sock`; each with `present`: its socket exists on this machine);
+  `active` (the EEs in the model), `base`, `changeable`, `robot` (the profile's name). `/state` carries the same as
+  `slots`, `ees` (= `active`) and `robot`: clients map to these (the Quest teleop maps its hands by the arms' sides
+  and takes its e-stop targets from them, docs/quest_teleop_node.md "Hands and arms"). The page has a selector per slot.
+- **Datagrams** naming an empty slot's EE: that EE is ignored (counted `latch.empty_slot_ees`), the rest applies; an
+  unknown EE is still `invalid`. `POST /hints` refuses an empty slot's EE (422).
+- **Stream schema: fixed per profile.** Every slot's `<ee>_*` columns stay, whatever is empty: an empty slot's are NaN
+  (`<ee>_limited_by` too; an active arm's is 0 when nothing binds). The schema never changes at runtime, so a
+  recorder or a page subscribed before a change keeps working (and `/fields` is the profile's).
+
 ## The controller
 
 `controller.Controller` is the swap point (QP now, MPC later): `step(Snapshot) -> Output` (base twist, arm joint
@@ -393,8 +425,8 @@ projector and the projection redone (otherwise the joint box refuses that motion
     the nominal posture's 0.042 / 0.047; with the defaults the elbow settles at ψ ≈ 48°, 2° below ψ*).
   - **Joint centering** (`w_center` 0.1, `k_center` 0.1 rad/s): toward mid-range on the shoulder and wrist joints
     (the arm type's `geometry.centering`; not the elbow), a light RULA-like comfort term.
-  - **Arm proximity** (`w_arm_proximity`, 0 = off; per robot profile: the OpenArm's `wbc:` block sets 30; off with
-    one arm): a soft term, **never a hard collision constraint**, between two arms' **upper-arm and forearm
+  - **Arm proximity** (`w_arm_proximity`, 0 = off, the default everywhere: the OpenArm's profile set 30 until the owner
+    dropped it on the real robot, 2026-12-01; off with one arm): a soft term, **never a hard collision constraint**, between two arms' **upper-arm and forearm
     capsules only** (the arm type's `geometry.capsules`: shoulder→elbow r 0.05 m, elbow→wrist r 0.045 m ending
     4 cm short of the wrist centre). The wrists and grippers are left out so the hands come together freely
     (handovers, two-hand grasps). **Strictly short range**: with clearance d below `proximity_clearance` c0 (0.05 m)
@@ -573,7 +605,8 @@ start charge's decision is not streamed), `solves`, `wheel_max`, per EE the targ
 `_lead_pos`, `_lead_rot`, `_lead_tau1..6` (above: "Three error numbers"); then per EE `_swivel`, `_swivel_w`
 (above: "The operator's elbow"; NaN for a 6-joint arm); then per EE `_limited_by`: that arm's own binding limit this
 tick (its rows only, the `limited_by` codes: 0 none, 1 reach, 2 manipulability, 4 joint_limit, 7 lead; by the same
-priority; `diag["limited_ees"]`), so the teleop's haptics buzz the hand driving that arm. `/state` shows `armed`,
+priority; `diag["limited_ees"]`), so the teleop's haptics buzz the hand driving that arm. Every profile EE has its
+columns; an empty slot's are NaN ("Slots" above). `/state` shows `armed`,
 `disarm_reason`, `latch`, `tick`, `limited_by`, `hold_reason`, `fault`, the session counters, the inputs, the lead
 bound (`arm.lead`) and the latest row.
 
@@ -621,7 +654,8 @@ in pure-Python/numpy code here): ~1 ms p50, ~1.5 ms p99 of the 10 ms tick.
   node: kp from the arm's /gains, runtime config, `/state.arm.lead`, the three error numbers; `/state` holding the
   control lock only briefly, `/events` at most 2 Hz). `tests/test_swivel_hint.py` (the operator's swivel hint: the
   incremental swivel, the null-space term, anchoring and fades, the pull-up-top case, the datagram field, the stream
-  and `/state`).
+  and `/state`). `tests/test_wbc_slots.py` (slots: the model from the active EEs, an empty arm and base in thread
+  mode, a change refused while enabled, a change over HTTP in process mode, the stable stream schema).
 
 ## Not done yet
 

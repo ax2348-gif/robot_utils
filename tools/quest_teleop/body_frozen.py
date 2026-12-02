@@ -19,6 +19,17 @@ Per engagement of the arm's hand:
   origin cancels (``target.p = ee.p + R_F dp``), so the platform frame and a shoulder frame with the same yaw give
   the same target. That is the formula with head walking off.
 
+**The wrist point** (``Config.wrist``; wrist.py). "The controller pose" above is not the raw OpenXR grip pose
+(its origin is inside the fist) but the operator's wrist: ``p = p_grip + R_grip r_hand`` (LOCAL), ``R = R_grip``,
+with ``r_hand`` a fixed offset in the grip frame per **physical** hand (``hand_pose(frame, hand, wrist)``, the one
+entry: the anchors, the deltas, link 2, the target, its fitted velocity, every re-anchor). So a rotation of the grip
+about the wrist point gives ``dp = 0``: the target turns about the TCP and does not translate (the robot's TCP sits
+at its wrist centre). The offset is the capturing core's own hand's (``cfg.hand``: the mirror pairing swaps only the
+EE, never which offset a hand uses), read at the capture and kept in the engagement (``Engagement.wrist``), so a
+config change never moves an engaged arm and the clutch stays invariant (the anchor and the current pose use the
+same point). None (the library default) or zero: exactly the grip pose (the targets before 2026-11-28). The node
+and the CLI pass the selected operator profile (default ``wrist.DEFAULT``).
+
 **Two links (head walking on).** The operator chain is world → head (worn on the neck: a torso proxy; position and
 gravity-aligned yaw) → hand, and the robot chain mirrors it: world → base reference → EE.
 
@@ -188,6 +199,7 @@ import numpy as np
 from . import body as B
 from . import frames as F
 from . import swivel as SW
+from . import wrist as WR
 from .arming import button, sticks_neutral
 from .hint_source import SOURCES as HINT_SOURCES, HintFilterConfig, HintSources
 
@@ -376,6 +388,8 @@ class Engagement:
     tether_h: Optional[np.ndarray] = None                              # the reference, last tether step (x, y, yaw)
     tether_b: Optional[np.ndarray] = None                              # the commanded base, last tether step
     arm_yaw: float = 0.0                                               # the stick yaw share kept out of link 2
+    wrist: Optional[np.ndarray] = None                                 # this hand's wrist offset (grip frame), fixed
+                                                                       # at the capture (Config.wrist)
 
 
 def body_frozen_target(eng: Engagement, hand_p_local, hand_r_local):
@@ -401,6 +415,10 @@ class Config:
     hand: str = "right"
     ee: str = "arm"
     hands: Optional[dict] = None      # two hands: {hand: ee} (MultiCore; ``hand`` / ``ee`` then name the primary one)
+    active: Optional[tuple] = None    # the WBC's active EEs (its /state ``ees``: the arm slots not empty; teleop.py
+                                      # ``open_wbc``); None: unknown (an older WBC), every EE taken as active
+    base: bool = True                 # the WBC has a base (its base slot filled; teleop.py ``open_wbc``); False: the
+                                      # sticks do nothing (the stick velocity is zero; the WBC holds the base anyway)
     robot_stale_s: float = 0.3        # WBC stream row older than this: no new engagement
     head_walk: bool = True            # head displacement and yaw drive the base hint while engaged
     heading_weight: float = 0.5
@@ -459,6 +477,11 @@ class Config:
     tether_yaw: float = 0.1           # rad, the stick's heading lead while deflected (the base hint only)
     tether_settle_v: float = 0.02     # m/s: stick idle, the base's commanded velocity within this of the walking
     tether_settle_w: float = 0.03     # rad/s  hint's: settled (the braking ends, the offset freezes)
+    # the wrist point (module docstring "The wrist point"; wrist.py): per physical hand the offset (m, grip frame) of
+    # the point the clutch mapping reads, {"left": (x, y, z), "right": (x, y, z)}; None or a hand missing: the grip
+    # origin. Read at each engagement's capture. The node and the CLI set the selected operator profile (default:
+    # wrist.DEFAULT); the library default stays the grip origin.
+    wrist: Optional[dict] = None
 
 
 def set_top_speed(cfg: Config, max_speed: Optional[float] = None, max_omega: Optional[float] = None) -> Config:
@@ -476,6 +499,16 @@ def set_top_speed(cfg: Config, max_speed: Optional[float] = None, max_omega: Opt
     return cfg
 
 
+def epoch_changed(a, b) -> bool:
+    """Whether two estimator epochs (the WBC row's ``est_reset``) differ. NaN means no estimator (the WBC's base slot
+    empty, or ``--estimator none``): two NaNs are the same epoch (``NaN != NaN`` would drop every engagement as an
+    "estimator reset", seen on the OpenArm bench, 2026-11-28)."""
+    a, b = float(a), float(b)
+    if math.isnan(a) and math.isnan(b):
+        return False
+    return a != b
+
+
 def head_pose(frame: dict):
     head = frame.get("head") or {}
     if not (head.get("position_tracked") and head.get("orientation_tracked")):
@@ -483,11 +516,14 @@ def head_pose(frame: dict):
     return F.pose_from_matrix16(head.get("pose"))
 
 
-def hand_pose(frame: dict, hand: str):
+def hand_pose(frame: dict, hand: str, wrist=None):
+    """The hand's controller pose (LOCAL), at the wrist point when ``wrist`` (this hand's offset in the grip frame,
+    wrist.py) is given: ``(p_grip + R_grip wrist, R_grip)``; None when the controller is not active or its pose is
+    unusable."""
     h = (frame.get("hands") or {}).get(hand) or {}
     if not h.get("active"):
         return None
-    return F.pose_from_matrix16(h.get("pose"))
+    return WR.wrist_pose(F.pose_from_matrix16(h.get("pose")), wrist)
 
 
 @dataclass
@@ -609,7 +645,7 @@ class TeleopCore:
         base reference becomes the registered pose of the operator's current pose (``A = Ref ∘ O⁻¹``, sigma = s = 0)
         and both links re-anchor where they are."""
         eng = self.eng
-        head, hp = head_pose(frame), hand_pose(frame, self.cfg.hand)
+        head, hp = head_pose(frame), self._hand_pose(frame)
         yaw = F.head_yaw(head[1]) if head is not None else None
         if yaw is None or hp is None or eng.target is None:
             return False
@@ -677,9 +713,9 @@ class TeleopCore:
         return [float(x) for x in s]
 
     def stick_v(self, intent: dict) -> list:
-        """The sticks' base velocity, zero until they were seen neutral after arming."""
-        return (stick_velocity(intent, self.cfg.stick_max_speed, self.cfg.stick_max_omega) if self.sticks_live
-                else [0.0, 0.0, 0.0])
+        """The sticks' base velocity, zero until they were seen neutral after arming, and without a base."""
+        return (stick_velocity(intent, self.cfg.stick_max_speed, self.cfg.stick_max_omega)
+                if self.sticks_live and self.cfg.base else [0.0, 0.0, 0.0])
 
     # -- engagement ------------------------------------------------------------------------------
 
@@ -941,9 +977,9 @@ class TeleopCore:
             self.drop("hand invalid")
             self.valid = False
             return
-        if self.reg is not None and robot is not None and robot.est_reset != self.reg_reset:
+        if self.reg is not None and robot is not None and epoch_changed(robot.est_reset, self.reg_reset):
             self._unregister("estimator reset")
-        if self.eng is not None and robot is not None and robot.est_reset != self.eng.est_reset:
+        if self.eng is not None and robot is not None and epoch_changed(robot.est_reset, self.eng.est_reset):
             self.drop("estimator reset")
             return
         if not ih.get("engaged"):
@@ -957,7 +993,7 @@ class TeleopCore:
             if eid != self.eng.id:            # a release we did not see: treat as a discontinuity
                 self.drop("engagement changed")
                 return
-            hp = hand_pose(frame, self.cfg.hand)
+            hp = self._hand_pose(frame)
             if hp is None:
                 self.drop("hand pose missing")
                 return
@@ -971,7 +1007,8 @@ class TeleopCore:
             return
         # a fresh engagement, seen from its start: capture both anchors now
         why = None
-        head, hp = head_pose(frame), hand_pose(frame, self.cfg.hand)
+        wrist = self.wrist_offset()
+        head, hp = head_pose(frame), hand_pose(frame, self.cfg.hand, wrist)
         if robot is None or now - robot.t_recv > self.cfg.robot_stale_s:
             why = "no fresh WBC state"
         elif head is None:
@@ -987,6 +1024,7 @@ class TeleopCore:
             self.drop(f"engagement refused: {why}")
             self.status.state = "needs_release"
             return
+        eng.wrist = wrist
         eng.target_raw = (robot.ee_p.copy(), robot.ee_r.copy())
         eng.target = eng.target_raw
         eng.ee_rel = eng.ee_anchor
@@ -1022,6 +1060,15 @@ class TeleopCore:
         self.status.engagements += 1
         self.status.state = "engaged"
         self.status.reason = ""
+
+    def wrist_offset(self) -> Optional[np.ndarray]:
+        """This physical hand's wrist offset (grip frame, m) from ``Config.wrist``, or None (the grip origin)."""
+        v = (getattr(self.cfg, "wrist", None) or {}).get(self.cfg.hand)
+        return None if v is None else np.asarray(v, float).copy()
+
+    def _hand_pose(self, frame: dict):
+        """This hand's pose at its wrist point: the engagement's offset (fixed at its capture), else the config's."""
+        return hand_pose(frame, self.cfg.hand, self.eng.wrist if self.eng is not None else self.wrist_offset())
 
     def _track(self, frame: dict) -> None:
         """Engaged: this frame's head contribution; the offset and the feedforward samples follow the sticks
@@ -1290,7 +1337,7 @@ class TeleopCore:
             # (0 closed .. 1 open): squeezing closes, as in the rebot_ctl teleop
             ee["gripper"] = 1.0 - min(1.0, max(0.0, float(ih["gripper"])))
         out = {"ees": {cfg.ee: ee}, "base": self._base(intent)}
-        if reset is not None:
+        if reset is not None and math.isfinite(float(reset)):      # no estimator (NaN): nothing to check against
             out["est_reset"] = int(reset) if float(reset).is_integer() else reset
         return out
 
@@ -1523,7 +1570,7 @@ class MultiCore:
         if not rows or yaw is None:
             return None
         c = self.cores[hand]
-        if self.cfg.mode == "first" or c.reg is None or c.reg_reset != rows[0].est_reset:
+        if self.cfg.mode == "first" or c.reg is None or epoch_changed(c.reg_reset, rows[0].est_reset):
             return 0.0
         return F.wrap(float(c.reg[2]) + yaw - rows[0].base_yaw)
 

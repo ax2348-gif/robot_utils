@@ -22,11 +22,13 @@ from typing import NamedTuple, Optional
 
 import numpy as np
 
+from . import vec as V
+
 EPS_BEND = 1e-3            # a bend below this: no step is measured (the elbow on the S-W line)
 
 
 def _unit(v):
-    n = np.linalg.norm(v, axis=-1, keepdims=True)
+    n = V.norm(v, axis=-1, keepdims=True)
     return v / np.maximum(n, 1e-12)
 
 
@@ -43,7 +45,7 @@ def flexion(S, E, W) -> float:
     """The elbow's flexion (rad): pi - the angle at E between the upper arm (E->S) and the forearm (E->W)."""
     u = np.asarray(S, float) - np.asarray(E, float)
     f = np.asarray(W, float) - np.asarray(E, float)
-    c = float(u @ f) / max(float(np.linalg.norm(u) * np.linalg.norm(f)), 1e-12)
+    c = float(u @ f) / max(float(V.norm(u) * V.norm(f)), 1e-12)
     return math.pi - math.acos(min(max(c, -1.0), 1.0))
 
 
@@ -58,9 +60,9 @@ def fade(b: float, lo: float, hi: float) -> float:
 def transport(v, a0, a1):
     """v (normal to a0) carried to a1's normal plane by the smallest rotation taking a0 onto a1 (rows or single)."""
     c = np.sum(a0 * a1, axis=-1, keepdims=True)
-    k = np.cross(a0, a1)
+    k = V.cross(a0, a1)
     # Rodrigues with the unnormalised axis k = a0 x a1 (|k| = sin): v cos + (k x v) + k (k.v) / (1 + cos)
-    return v * c + np.cross(k, v) + k * np.sum(k * v, axis=-1, keepdims=True) / np.maximum(1.0 + c, 1e-9)
+    return v * c + V.cross(k, v) + k * np.sum(k * v, axis=-1, keepdims=True) / np.maximum(1.0 + c, 1e-9)
 
 
 def steps(S0, E0, W0, S1, E1, W1, sign: float = 1.0) -> np.ndarray:
@@ -69,12 +71,12 @@ def steps(S0, E0, W0, S1, E1, W1, sign: float = 1.0) -> np.ndarray:
     a0, n0 = offsets(S0, E0, W0)
     a1, n1 = offsets(S1, E1, W1)
     t = transport(n0, a0, a1)
-    s = np.sum(a1 * np.cross(t, n1), axis=-1)
+    s = np.sum(a1 * V.cross(t, n1), axis=-1)
     c = np.sum(t * n1, axis=-1)
-    L0 = np.linalg.norm(np.asarray(E0, float) - np.asarray(S0, float))
-    L1 = np.linalg.norm(np.asarray(E1, float) - np.asarray(S1, float), axis=-1)
-    ok = (np.linalg.norm(n0, axis=-1) > EPS_BEND * np.maximum(L0, 1e-9)) & \
-         (np.linalg.norm(n1, axis=-1) > EPS_BEND * np.maximum(L1, 1e-9))
+    L0 = V.norm(np.asarray(E0, float) - np.asarray(S0, float))
+    L1 = V.norm(np.asarray(E1, float) - np.asarray(S1, float), axis=-1)
+    ok = (V.norm(n0, axis=-1) > EPS_BEND * np.maximum(L0, 1e-9)) & \
+         (V.norm(n1, axis=-1) > EPS_BEND * np.maximum(L1, 1e-9))
     return np.where(ok, sign * np.arctan2(s, c), 0.0)
 
 

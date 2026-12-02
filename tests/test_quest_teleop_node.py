@@ -266,8 +266,10 @@ def test_the_landing_page_lists_the_tool_and_the_registries_the_node():
     tool = next(t for t in list_tools() if t["name"] == "quest_teleop")
     assert tool["title"] == "Quest teleop"
     # the robot's registry (no sim: A never resets), the sim stack's (Start and A reset the sim first; teleop starts
-    # by itself)
-    for cfg, args in ((None, ["--ar", ":80"]), (registry_path(), ["--ar", ":8080", "--sim", "sim", "--autostart"])):
+    # by itself; then the launcher's settings, collab-v4: body tracking, the elbow hint, the headset's freshness limits)
+    sim_args = ["--ar", ":8080", "--sim", "sim", "--autostart", "--body", "core", "--elbow-hint", "--max-latency-ms",
+                "300", "--stale-ms", "350", "--min-rate", "15", "--resume-grace", "4"]
+    for cfg, args in ((None, ["--ar", ":80"]), (registry_path(), sim_args)):
         n = next(n for n in load_config(cfg) if n.name == "quest_teleop")
         assert n.start.module == "robot_utils.nodes.quest_teleop" and list(n.start.args) == args
     assert "quest_teleop" not in DEFAULT_NODES.split(",")          # the sim stack: a Start button

@@ -1,6 +1,6 @@
 """python -m robot_utils.nodes.wbc [--name wbc] [--model description|local|FILE.urdf] [--arm NAME] [--swerve NAME|URL]
-[--estimator NAME|URL] [--udp-host ADDR] [--udp-port N] [--config FILE.yaml] [--hold-timeout S] [--control process|thread]
-[--switch-interval S]
+[--estimator NAME|URL] [--empty SLOT,...] [--udp-host ADDR] [--udp-port N] [--config FILE.yaml] [--hold-timeout S]
+[--control process|thread] [--switch-interval S]
 
 Runs the whole-body control node (docs/wbc.md): end-effector targets in the world frame (datagrams), the arm
 (through its local joint channel) and the base (the swerve's /command) out. Serves on
@@ -30,6 +30,10 @@ def main() -> None:
                                                  "'none' = off")
     p.add_argument("--swerve", default="swerve", help="swerve node: instance name or URL; 'none' = no base")
     p.add_argument("--estimator", default="estimator", help="estimator node: instance name or URL; 'none' = off")
+    p.add_argument("--empty", default="", metavar="SLOT,...",
+                   help="slots that start empty (docs/wbc.md \"Slots\"): arm slots by EE name (e.g. arm_right: its "
+                        "joints locked at q = 0, out of the QP) and/or 'base' (the base twist fixed at zero, the pose "
+                        "at the origin); changeable at runtime (POST /slots, the page) while disabled")
     p.add_argument("--udp-host", default="127.0.0.1", help="address for target datagrams ('none' = UDP off)")
     p.add_argument("--udp-port", type=int, default=9410)
     p.add_argument("--config", help="YAML of Config keys (caps, gains, timeouts) over the defaults")
@@ -63,10 +67,19 @@ def main() -> None:
     if a.hold_timeout is not None:
         cfg = {**(cfg or {}), "hold_timeout": a.hold_timeout}
     cfg = apply_timing(cfg, a.timing, sys.platform)
+    empty = [x.strip() for x in a.empty.split(",") if x.strip()]
+    if empty:
+        from ...robots import load as load_robot
+        slots = [x.name for x in load_robot(a.robot).arms] + ["base"]
+        if set(empty) - set(slots):
+            p.error(f"--empty: no slot {sorted(set(empty) - set(slots))} (have {', '.join(slots)})")
+        if set(slots[:-1]) <= set(empty):
+            p.error("--empty: at least one arm slot must be filled")
     off = lambda v: None if v in (None, "", "none") else v   # noqa: E731
     from .server import create_app
     kw = dict(model_source=a.model, arm=off(a.arm), swerve=off(a.swerve), estimator=off(a.estimator), config=cfg,
-              udp_host=off(a.udp_host), udp_port=a.udp_port, name=a.name, robot=a.robot)
+              udp_host=off(a.udp_host), udp_port=a.udp_port, name=a.name, robot=a.robot,
+              empty=empty)
     if a.control == "process":
         from .proc_node import ProcNode
         node = ProcNode(**kw, log_level=logging.DEBUG if a.verbose else logging.INFO)
@@ -74,6 +87,7 @@ def main() -> None:
         from .node import WbcNode
         node = WbcNode(**kw)
     serve(create_app(node), a, banner=f"wbc node {a.name!r} (arm {a.arm}, swerve {a.swerve}, estimator {a.estimator}, "
+                                      f"empty slots {a.empty or 'none'}, "
                                       f"targets udp {a.udp_host}:{a.udp_port}; control loop: {a.control})")
 
 

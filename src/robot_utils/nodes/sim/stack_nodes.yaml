@@ -31,7 +31,7 @@ nodes:
   # --sim sim: Start and the A button reset this sim (and the estimator) first (docs/quest_teleop_node.md, "Episodes");
   # --autostart: teleop starts by itself once the WBC answers (it then records: docs/collect.md).
   # The rest is how the owner runs it (collab-v4): --body core (Meta body tracking: runtime 1.7.0, quest_env collab-v4)
-  # with --elbow-hint (the operator's elbow swivel to the WBC); the headset's freshness limits for a loaded Mac over
+  # with --elbow-hint (the operator's elbow swivel to the WBC; both the node's defaults since collab-v5); the headset's freshness limits for a loaded Mac over
   # Tailscale (--max-latency-ms 300, --stale-ms 350, --min-rate 15: the robot's 150 / 200 / 30 hold too often); a
   # resumable short dropout up to 4 s (--resume-grace 4).
   - {name: quest_teleop, kind: quest_teleop, start: {module: robot_utils.nodes.quest_teleop,

@@ -2,8 +2,49 @@
 
 The arms of the `openarm_bimanual` robot profile (`../openarm_bimanual.yaml`): Enactic's OpenArm v2.0, a 7-DOF arm,
 left and right, with the **Anvil OpenArm 2.0's joint ranges** (J1 excepted: Enactic's window) and **Anvil's
-Customizable Gripper** on the wrist flange instead of OpenArm's pinch gripper. Sim only (the arm node has no OpenArm
-hardware driver).
+Customizable Gripper** on the wrist flange instead of OpenArm's pinch gripper. The simulator needs nothing else; the
+arm node can also drive real arms ("Running the real arm": the maintainer's setup, not needed for the sim).
+
+## Running the real arm
+
+The arm node drives a real OpenArm through rebot_ctl's RebotArm from the arm's hardware file (`hw/`, named by the
+profile's arm entry, `hw:`):
+
+```
+python -m robot_utils.nodes.arm --name arm_left --robot openarm_bimanual      # or ROBOT_UTILS_ROBOT=openarm_bimanual
+```
+
+- **Bus:** SocketCAN, classic CAN 1 Mbit/s: the left arm `can_arm_l`, the right arm `can_arm_r` (each a CANable2,
+  gs_usb). `tools/can_setup/can_setup.py` names each adapter by its USB serial and brings it up whenever it appears
+  (once per adapter: `sudo python3 tools/can_setup/can_setup.py --assign arm_l`, then replug). `--channel` overrides
+  (e.g. `can0` before that setup).
+- **Motors** (Damiao, standard OpenArm numbering): ESC_ID 0x01-0x08, feedback 0x11-0x18; J1-J2 `8009`, J3-J4 `4340`,
+  J5-J7 `4310`, motor 8 the gripper `4310` (motorbridge's model strings; `4340P` maps the same, `4310P` has VMAX 50).
+- **On connect** (no enable): every CAN watchdog at 100 ms (register 9 = 2000), every motor's PMAX / VMAX / TMAX
+  equal to its model's (`verify_mapping`: a wrong model string scales every frame), every joint within its URDF
+  limits. The first enable closes the gripper to check its zero (rebot_ctl: 0.5 s of a velocity drive, ~0.6 N m stall).
+- **Positions:** the feedback frames (`position_source: feedback`, the default here: OpenArm's own driver uses
+  them); `output` (xout, register 81, as on the reBot) is selectable in the file once the motors are known to answer
+  it. Reads are synchronous on SocketCAN (docs/arm.md "Transport and position source").
+- **Limits:** the per-arm URDF's (`urdf/`: J1 Enactic's window, J6 Anvil's per side); torques `arm_type.yaml`
+  `torque_max`, never above the models' (DM8009 40 N m, DM4340 27, DM4310 7).
+- **Gravity:** the per-arm URDF, gravity -z in base_link (the torso mount); `tau_scale` 0.85 on every joint on
+  hardware (the maintainer's estimate on the real arm: the full model torque overcompensated; the sim keeps 1.0).
+
+Gains (the hardware file; the sim keeps `arm_type.yaml`'s): two profiles, `soft` (production, the default on hardware)
+and `safe` (the file's own gains, the fallback: `--profile safe` or the arm page). `soft` is the file's `profiles:`
+block, per-joint overrides of `safe` (robots/arm_types.py `hw_config`).
+
+| joints | motor | soft kp / kd | safe kp / kd |
+|---|---|---|---|
+| J1-J4 | DM8009, DM4340 | 40 / 3.0 | 12 / 2.75, 2.5, 0.7, 0.4 |
+| J5-J7 | DM4310 | as safe | 18 / 0.7, 0.6, 0.5 |
+| gripper | DM4310 | 4.78 / 0.04 | 2.39 / 0.1 |
+
+**Before the first enable:** `python -m robot_utils.robots.openarm.watch_joints --arm left` prints each joint live
+(read only: never enable / mode / write / store / zero); move each joint by hand and check its sign against the
+printed `+ =` direction (the URDF's); the gripper reads 0 closed, negative open. Then the safe gains, the arm hanging,
+clear of people, one hand on the power.
 
 ## Source and licence
 
@@ -27,6 +68,8 @@ hardware driver).
 | `arm_type.yaml` | what the arm node, the sim and the WBC need of this arm type (`../arm_types.py`) |
 | `build_urdf.py` | the generator |
 | `LICENSE` | upstream's licence |
+| `hw/openarm_v2_left.yaml`, `hw/openarm_v2_right.yaml` | the real arms' hardware files (rebot_ctl's format) |
+| `watch_joints.py` | read-only live joint readout (motors untouched) |
 
 ## How the URDFs are made
 
@@ -95,8 +138,13 @@ No xacro here (not installed, and not needed): upstream ships an expanded URDF,
   pinch gripper's top face).
 - **Stroke:** 0..0.05 m per finger, 100 mm of gap (Anvil's URDF; Anvil's docs say 0-110 mm, perhaps the standard
   fingers'). The motor law keeps Anvil's documented 0 .. -2.858 rad (a DM-J4310-2EC): 35.0 mm of gap per motor rad.
+  **Commanded to 95 mm** (open_rad -2.715: the arm node's limit, the sim's open end, teleop's gripper 1), a margin short
+  of the stroke (measured on a real arm: fully open by hand -2.783 rad).
 - **Masses and inertias:** the hand 0.7 kg (with the wrist camera), each finger 0.036 kg, Anvil's tensors.
-- **The TCP:** Anvil's `hand_tcp`, 22.5 mm behind the fingertips (the profile's `tcp`).
+- **The TCP:** the wrist centre, 0.2026 m behind the fingertips on end_link's x axis, where J5, J6 and J7 meet (a
+  spherical wrist; `test_tcp_is_the_spherical_wrist_centre`). The Quest side tracks the operator's wrist (a per-operator
+  offset from the controller's grip pose), so an operator's wrist rotation moves only the robot's wrist joints (the
+  profile's `tcp`; before: -0.15, and Anvil's `hand_tcp`, 22.5 mm behind the fingertips).
 - **Force:** Anvil's 150 N rated / 350 N max (docs, both fingers): the arm node's squeeze 75 N per jaw by default,
   175 N at most (an inference). The URDF's finger effort (10 N) and velocity (1 m/s) are placeholders.
 - **The wrist camera:** Anvil's `wrist_cam` frame, in end_link (-0.0935, -0.001, 0.074) m, looking out along end_link
@@ -116,6 +164,7 @@ per arm. The maintainer's Anvil model weighs 6.43-6.44 kg (Anvil's own link iner
   3-4, DM4310 5-7; inferred from the efforts).
 - The arm node's speed / acceleration caps: our policy (2 rad/s on joints 1-4, 6 rad/s on 5-7), below the URDF's
   velocity limits.
-- Jam bands, the sim's per-joint friction / armature (in the robot profile): ESTIMATES.
+- Jam bands (12 / 12 / 8 / 8 / 3 / 3 / 3 N m, below the WBC's lead_torque 12 / 4.5), the sim's per-joint friction /
+  armature (in the robot profile): ESTIMATES.
 - `geometry`: the shoulder / elbow / wrist points (joint origins 2 / 4 / 6) and the upper-arm / forearm capsules of the
-  WBC's human-like posture and arm-proximity term (`nodes/wbc/humanlike.py`).
+  WBC's human-like posture terms (`nodes/wbc/humanlike.py`; the arm-proximity term is off for this robot).

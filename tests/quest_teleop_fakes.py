@@ -51,6 +51,8 @@ class FakeWbc:
         self.lease_client = None              # the client holding the lease (None: free)
         self.estops: list[dict] = []          # POST /estop bodies
         self.config = {"max_speed": 0.6, "max_omega": 0.8, "wheel_speed": 1.0}   # GET / POST /config (caps only)
+        self.active = None                    # /state ``ees`` (the WBC's active EEs, its slots); None: not reported
+        self.slots = None                     # /state ``slots`` (GET /slots's document; ``slots_doc``) and ``robot``
         self._stop = threading.Event()
         threading.Thread(target=self._recv, args=(self.udp, "udp"), daemon=True).start()
         if unix_path:
@@ -160,7 +162,10 @@ class FakeWbc:
                     "disabled_reason": "e-stop" if latched else None, "limited_by": "none",
                     "lease": {"held": fake.lease_client is not None, "holder": fake.lease_client},
                     "estop": {"latched": latched, "reason": "e-stop" if latched else None, "source": None, "t": None},
-                    "hints": {"base": {"mode": "locked"}}, "session": {"dropped": {}}}
+                    "hints": {"base": {"mode": "locked"}}, "session": {"dropped": {}},
+                    **({} if fake.active is None else {"ees": list(fake.active)}),
+                    **({} if fake.slots is None else {"slots": fake.slots, "robot": fake.slots.get("robot"),
+                                                      "ees": list(fake.slots["active"])})}
 
         @app.get("/stream")
         async def stream():
@@ -177,3 +182,14 @@ class FakeWbc:
 
     def names(self):
         return [c[0] for c in self.calls if c[0] != "renew"]
+
+
+def slots_doc(arms, base=None, robot=None) -> dict:
+    """A WBC's GET /slots document (docs/wbc.md "Slots"): ``arms`` = [(ee, side, node or None = empty)], ``base`` =
+    the swerve node (None: the base slot empty)."""
+    slots = {e: {"kind": "arm", "node": n, "empty": n is None, "default": e, "dof": 6, "arm_type": "rebot",
+                 "side": side, "candidates": []} for e, side, n in arms}
+    slots["base"] = {"kind": "base", "empty": base is None, "swerve": base, "estimator": None if base is None else
+                     "estimator", "default": {"swerve": "swerve", "estimator": "estimator"}, "candidates": {}}
+    return {"slots": slots, "active": [e for e, _, n in arms if n is not None], "base": base is not None,
+            "robot": robot, "changeable": True}

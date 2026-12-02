@@ -6,7 +6,8 @@ Gain profiles are rebot_ctl hardware files: ``soft`` (production) = rebotarm_dm_
 gravity ``tau_scale``; the bus, joints and limits are the same in both.
 
 Named poses and limits: packaged defaults below, overridden by ``~/.config/robot_utils/arm.yaml``
-(``$XDG_CONFIG_HOME``) if present, an admin file::
+(``$XDG_CONFIG_HOME``; another arm type: ``arm_<type>.yaml``, e.g. ``arm_openarm_v2.yaml``) if present, an admin
+file::
 
     named_poses:          # joint degrees, joint1..joint6
       home: [0, 0, 0, 0, 0, 0]
@@ -41,6 +42,14 @@ N = 6 if ARM_TYPE is None else int(ARM_TYPE["dof"])   # arm joints (the gripper 
                                                         # bus, kin, the node, ... import it
 PROFILES = {"soft": "rebotarm_dm_soft.yaml", "safe": "rebotarm_dm_safe.yaml"}
 DEFAULT_PROFILE = "soft"
+# Another arm type on hardware (the OpenArm): its arm's hardware file (robots/arm_types.py hw_config; the arm node's
+# __main__ puts it in the type) names its motor models; its gain profiles are ``safe`` (the file's own gains) and its
+# ``profiles:`` block's (``soft``, production: the default when present), each a resolved file. A simulated arm of
+# another type has no file: its type's gains under any profile name (load_profile).
+HW_YAML = None if ARM_TYPE is None else ARM_TYPE.get("hw_yaml")
+if HW_YAML:
+    PROFILES = dict(ARM_TYPE.get("hw_profiles") or {"safe": HW_YAML})
+    DEFAULT_PROFILE = "soft" if "soft" in PROFILES else "safe"
 
 # Gripper: module 1, 16 teeth pinion (pitch radius 8 mm) driving both racks.
 PITCH_RADIUS = 0.008                 # m
@@ -59,23 +68,39 @@ FF_OPEN_MARGIN = 0.005               # m: the force-limit feedforward is off thi
 # Damiao motor torque at the output shaft (N m): the peak (datasheet) and TMAX, the MIT frame's torque mapping range
 # (motorbridge's model table, motor_vendors/damiao/src/motor.rs: what a frame's tau_ff and the feedback can encode).
 # A motor delivers at most min(peak, TMAX). Which model each joint is comes from the gain profile's hardware file.
+# DM8009 (the OpenArm's J1-J2): 40 N m peak (the OpenArm URDFs' effort), TMAX 54.
 MOTOR_TORQUE = {"4340P": {"peak": 27.0, "tmax": 28.0}, "4340": {"peak": 27.0, "tmax": 28.0},
-                "4310": {"peak": 7.0, "tmax": 10.0}, "4310P": {"peak": 7.0, "tmax": 10.0}}
+                "4310": {"peak": 7.0, "tmax": 10.0}, "4310P": {"peak": 7.0, "tmax": 10.0},
+                "8009": {"peak": 40.0, "tmax": 54.0}}
+# The MIT frame's mapping ranges (PMAX rad, VMAX rad/s, TMAX N m) per model: motorbridge's table (motorbridge_2ec
+# motor_vendors/damiao/src/motor.rs DAMIAO_MODELS). A motor's own registers (21-23) must hold the same, or every frame
+# is scaled wrongly: HardwareBus checks them on connect when the hardware file says verify_mapping.
+MOTOR_MAPPING = {"4310": (12.5, 30.0, 10.0), "4310P": (12.5, 50.0, 10.0), "4340": (12.5, 10.0, 28.0),
+                 "4340P": (12.5, 10.0, 28.0), "8009": (12.5, 45.0, 54.0)}
 
 
-def motor_torque_limits(profile: str = DEFAULT_PROFILE) -> tuple:
-    """(arm joints' torque limits (N,), the gripper motor's) in N m at the output: min(datasheet peak, TMAX) of each
-    joint's motor model as the profile's hardware file names it (rebotarm_dm_*.yaml ``model``); another arm type:
-    its own (robots/arm_types.py)."""
-    if ARM_TYPE is not None:
-        return np.array(ARM_TYPE["torque_max"], float), float(ARM_TYPE["gripper_torque_max"])
+def _model_torque_limits(file: str) -> tuple:
+    """min(datasheet peak, TMAX) of each joint's motor model as the hardware file names it."""
     from reBotArm_control_py.actuator.rebotarm import load_cfg
-    joints = {j.name: j for j in load_cfg(PROFILES[profile])["joints"]}
+    joints = {j.name: j for j in load_cfg(file)["joints"]}
 
     def lim(name):
         mt = MOTOR_TORQUE[str(joints[name].model)]
         return min(mt["peak"], mt["tmax"])
     return np.array([lim(f"joint{i}") for i in range(1, N + 1)]), lim("gripper")
+
+
+def motor_torque_limits(profile: str = DEFAULT_PROFILE) -> tuple:
+    """(arm joints' torque limits (N,), the gripper motor's) in N m at the output: min(datasheet peak, TMAX) of each
+    joint's motor model as the profile's hardware file names it (rebotarm_dm_*.yaml ``model``); another arm type:
+    its own (robots/arm_types.py), and on hardware no more than its hardware file's motor models allow."""
+    if ARM_TYPE is not None:
+        tau, g_tau = np.array(ARM_TYPE["torque_max"], float), float(ARM_TYPE["gripper_torque_max"])
+        if HW_YAML:
+            m_tau, m_g = _model_torque_limits(HW_YAML)
+            tau, g_tau = np.minimum(tau, m_tau), min(g_tau, m_g)
+        return tau, g_tau
+    return _model_torque_limits(PROFILES[profile])
 
 
 def gap_to_rad(gap_m: float) -> float:
@@ -111,7 +136,7 @@ class Profile:
 
 
 def load_profile(name: str) -> Profile:
-    if ARM_TYPE is not None:                      # another arm type: its gains (one profile for every name)
+    if ARM_TYPE is not None and not HW_YAML:      # another arm type, simulated: its gains (one profile for every name)
         t = ARM_TYPE
         return Profile(name, f"arm type {t['name']}", np.array(t["kp"], float), np.array(t["kd"], float),
                        float(t["g_kp"]), float(t["g_kd"]), np.array(t["tau_scale"], float))
@@ -231,8 +256,11 @@ def apply_timing(settings: "NodeSettings", mode: str, sim: bool, platform: str) 
 
 
 def config_path() -> Path:
+    """The admin file of this arm type: ``arm.yaml`` for the reBot, ``arm_<type>.yaml`` for another type (e.g.
+    ``arm_openarm_v2.yaml``): its named poses and limits are per type (a reBot file has 6-joint poses)."""
     base = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
-    return Path(base) / "robot_utils" / "arm.yaml"
+    name = "arm.yaml" if ARM_TYPE is None else f"arm_{ARM_TYPE['name']}.yaml"
+    return Path(base) / "robot_utils" / name
 
 
 def load_settings(path: Optional[Path] = None) -> NodeSettings:

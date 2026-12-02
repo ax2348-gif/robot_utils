@@ -124,6 +124,14 @@ class Config:
     k_effort: float = 1.0           # rad²/s: its gain on the self-motion gradient of log Σ (τ_g / τ_max)²
     w_center: float = 0.1           # joint-limit centering (shoulder, wrist)'s weight
     k_center: float = 0.1           # rad/s at a limit
+    # the model's posture terms (the swivel model, effort, centering: slow null-space preferences) are recomputed at
+    # this rate and held in between (0 = every tick); the operator's swivel hint and the joint-limit repulsion run every
+    # tick. They were half of each tick on two OpenArm arms (~9 ms of the Pi's 10 ms, 2026-12-01)
+    posture_rate_hz: float = 10.0
+    # while an arm has the operator's swivel hint, the model's posture terms are not computed at all for it: the hint
+    # alone drives the elbow (the owner, 2026-12-01: the model "a drag" when the hint works). False: the blend by the
+    # hint's weight, (1 - weight) of the model
+    swivel_hint_exclusive: bool = True
     # the soft arm-proximity term (upper arm / forearm capsules only; 0 = off; off with one arm): strictly short
     # range: exactly zero beyond proximity_clearance (m of clearance between the capsules), ramping in as s²
     w_arm_proximity: float = 0.0
@@ -221,10 +229,28 @@ def fit(v, n: int) -> np.ndarray:
     return v[:n] if len(v) >= n else np.concatenate([v, np.full(n - len(v), v[-1])])
 
 
+def check_startup_lead_torque(lead_torque, robot=None, other_type: Optional[bool] = None) -> Optional[str]:
+    """The start-up check of ``lead_torque`` against the default gains: for the reBot (its default profile is the gains
+    it runs) a ValueError; for a robot with another arm type (the OpenArm) those defaults are the reBot's, not its
+    arms': only a warning text (the arms' own gains arrive at enable, and the lead is clamped at the arm's max_lead
+    anyway). None: fine."""
+    kp0, ml0, _ = default_arm_gains()
+    try:
+        check_lead_torque(lead_torque, kp0, ml0)
+    except ValueError as e:
+        from ...robots import load
+        if other_type is None:                    # ``other_type``: known from the model's EEs (the control process)
+            other_type = any(getattr(a, "type", "rebot") not in (None, "rebot") for a in load(robot).arms)
+        if other_type:
+            return f"{e} (the reBot's default gains: this robot's arms report theirs at enable)"
+        raise
+    return None
+
+
 def check_lead_torque(lead_torque, kp, max_lead: float) -> None:
     """The hard ceiling: lead_torque_i <= kp_i x max_lead (beyond it the arm drops the goals)."""
-    ceil = np.asarray(kp, float)[:6] * float(max_lead)
-    lt = np.asarray(lead_torque, float)[:6]
+    ceil = np.asarray(kp, float) * float(max_lead)
+    lt = fit(lead_torque, len(ceil))
     if np.any(lt > ceil + 1e-9):
         raise ValueError("lead_torque beyond kp x the arm's max_lead (" +
                          ", ".join(f"{c:.2f}" for c in ceil) + " Nm)")
@@ -243,9 +269,10 @@ def make_config(changes: Optional[dict] = None, base: Optional[Config] = None) -
                 raise ValueError(f"{k} must be positive finite numbers (or null: the arm's)")
     if "lead_torque" in changes:
         v = changes["lead_torque"]
-        if not isinstance(v, (list, tuple)) or len(v) != 6 or any(
+        if not isinstance(v, (list, tuple)) or not 6 <= len(v) <= 7 or any(
                 isinstance(x, bool) or not isinstance(x, (int, float)) for x in v):
-            raise ValueError("lead_torque must be 6 numbers (Nm per arm joint)")
+            raise ValueError("lead_torque must be 6 or 7 numbers (Nm per arm joint; a 6-joint list on a 7-joint arm "
+                             "repeats its last)")
         changes["lead_torque"] = tuple(float(x) for x in v)
         if not all(math.isfinite(x) and x > 0 for x in changes["lead_torque"]):
             raise ValueError("lead_torque must be positive finite numbers (Nm)")
@@ -269,7 +296,7 @@ def make_config(changes: Optional[dict] = None, base: Optional[Config] = None) -
     if not 0 <= c.swivel_hint_conf[0] < c.swivel_hint_conf[1] <= 1:
         raise ValueError("swivel_hint_conf must be [low, high] with 0 <= low < high <= 1")
     nonneg = ("w_min", "w_null_posture", "w_swivel", "w_effort", "w_center", "w_arm_proximity", "w_limit", "w_swivel_hint", "lead_delay", "w_manip", "w_base_free", "lm_singular", "posture_weight", "w_base_flat",
-              "w_base_flat_yaw", "base_start_charge")   # 0 = off
+              "w_base_flat_yaw", "base_start_charge", "posture_rate_hz")   # 0 = off
     pos = [f.name for f in fields(Config) if f.type in ("float", float) and f.name not in ("damping", "reach")]
     for k in pos:
         v = getattr(c, k)

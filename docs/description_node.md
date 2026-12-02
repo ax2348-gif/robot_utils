@@ -27,6 +27,9 @@ Options: `--swerve NAME|URL` (default the instance `swerve`; `none` disables the
   `GET /geometry`.
 - `robot` in `GET /description` (from swerve.constants): `frame_size` (17 in square), `frame_z` (the 2x1
   frame tubes, 2.75–4.75 in), `top_rail_z` (the 1x1 top rails, 7.75–8.75 in), `top_z`, `modules` (wheels).
+- `arms` in `GET /description`: per arm `name`, `frame`, `mirror` and `boxes` (another arm type's boxes,
+  `arm_types.arm_boxes`, from its unmirrored URDF; null for the reBot): the pages draw an arm with them before its arm
+  node's `GET links` answers.
 - Camera frames come from the camera node's `GET /description`: `depth_optical` (the frame depth
   pixels unproject into), `color_optical`, `imu`; optical convention x right, y down, z out of the
   lens. Here they are named `<camera>/depth_optical` etc.

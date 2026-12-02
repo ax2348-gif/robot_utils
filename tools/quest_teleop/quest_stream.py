@@ -34,6 +34,7 @@ message in ``last_body_error``) and dropped: the frame itself is delivered uncha
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import socket
 import threading
@@ -53,6 +54,8 @@ STALE_S = 0.2           # DEMO.md: recommended freshness timeout on the consumer
 MAX_LATENCY_S = 0.15    # a frame this much later than the session's best (arrival - sample time): stale
 MIN_RATE_HZ = 30.0      # fewer valid frames than this over RATE_WINDOW_S: stale
 RATE_WINDOW_S = 0.5
+log = logging.getLogger("quest_teleop.reader")
+READER_GAP_LOG_S = 0.15  # a gap this long between the reader's lines is logged (stall diagnosis)
 RECOVER_S = 0.5         # good frames needed (continuously) before late / slow input counts as fresh again
 DEFAULT_PORT = 9391
 
@@ -63,6 +66,7 @@ class Frame:
     arrived: float       # our monotonic clock
     conn: int            # connection number (increments on every (re)connect)
     body: Optional["body_mod.Body"] = None   # the parsed body block (body.py), None without a valid one
+    raw: Optional[bytes] = None      # the line as received (``QuestReader.keep_raw``; the node forwards it as is)
 
 
 class QuestReader:
@@ -80,6 +84,7 @@ class QuestReader:
         self.counts = {"frames": 0, "bad_lines": 0, "connects": 0, "overflow": 0, "body": 0, "body_bad": 0}
         self.last_error: Optional[str] = None
         self.last_body_error: Optional[str] = None
+        self.keep_raw = False          # each Frame keeps its received line (``raw``): forwarded without re-encoding
         self._stop = threading.Event()
         self._sock: Optional[socket.socket] = None
         self._thread = threading.Thread(target=self._run, name="quest-reader", daemon=True)
@@ -145,10 +150,15 @@ class QuestReader:
                     self.conn += 1
                     self.counts["connects"] += 1
                     self.connected = True
+                    t_prev = None
                     for line in sock.makefile("rb"):
                         if self._stop.is_set():
                             break
                         t = self.clock()
+                        if t_prev is not None and t - t_prev > READER_GAP_LOG_S:   # stall diagnosis (2026-12-01)
+                            log.warning("headset reader: %.0f ms between lines (this thread was not running, or "
+                                        "nothing arrived)", (t - t_prev) * 1e3)
+                        t_prev = t
                         try:
                             data = json.loads(line)
                         except ValueError:
@@ -158,7 +168,7 @@ class QuestReader:
                             self.counts["bad_lines"] += 1
                             continue
                         self.counts["frames"] += 1
-                        self._put(Frame(data, t, self.conn, self._body(data)))
+                        self._put(Frame(data, t, self.conn, self._body(data), line if self.keep_raw else None))
             except OSError as e:
                 self.last_error = f"{type(e).__name__}: {e}"
             finally:

@@ -32,9 +32,11 @@ from ..common.lease import Lease, RequestError
 from ..common.server import EventLog
 from . import ipc
 from .model import WbcModel, ee_specs, fetch_urdf
-from .node import (POSTURES, STRUCTURAL, config_doc, estop_fanout, forward_estop, hints_doc, model_doc, open_peers,
-                   release_peers, resolve_arms, state_document, stream_fields, validate_config)
-from .spec import check_lead_torque, default_arm_gains, make_config, parse_hints
+from .node import (POSTURES, STRUCTURAL, _Discard, config_doc, estop_fanout, fit_model, forward_estop, hints_doc,
+                   model_doc, open_peers, robot_name, refuse_while_enabled, release_peers, setup_slots, state_document,
+                   stream_fields, validate_config)
+from .slots import BASE, Slots, arm_instances_here
+from .spec import check_lead_torque, check_startup_lead_torque, default_arm_gains, make_config, parse_hints
 
 log = logging.getLogger("wbc")
 
@@ -75,17 +77,26 @@ class ProcNode:
                  config: Optional[dict] = None, udp_host: Optional[str] = "127.0.0.1", udp_port: int = 9410,
                  unix_socket: Optional[str] = None, arm_socket: Optional[str] = None, name: str = "wbc",
                  log_level: int = logging.INFO, arms: Optional[dict] = None, arm_sockets: Optional[dict] = None,
-                 robot: Optional[str] = None):
+                 robot: Optional[str] = None, empty=(), profile_specs: Optional[tuple] = None):
         from .node import robot_wbc_defaults
         self.config_in = {**robot_wbc_defaults(robot), **(config or {})}     # the robot profile's, overridden
         self.cfg = make_config(self.config_in)
-        kp0, ml0, _ = default_arm_gains()
-        check_lead_torque(self.cfg.lead_torque, kp0, ml0)
+        warn = check_startup_lead_torque(self.cfg.lead_torque, robot)
+        if warn:
+            log.warning("lead_torque: %s", warn)
         self.clock = time.monotonic                 # one clock for both processes
         self.name = name
-        self.swerve_target, self.estimator_target = swerve, estimator
         self.robot = robot
         self._arms_in = (arm, arms, arm_socket, arm_sockets)
+        self._base_in = (swerve, estimator)
+        self._empty_in = tuple(empty or ())
+        self.slots: Optional[Slots] = None           # slots.py: set up with the model
+        self.profile_specs: Optional[tuple] = None if profile_specs is None else tuple(profile_specs)
+        self.profile_ees: list = []
+        empty_base = BASE in self._empty_in
+        self.swerve_target = None if empty_base else swerve
+        self.estimator_target = None if empty_base else estimator
+        self._reconfiguring = False
         self.arm_targets: dict = {}            # EE -> arm node target (node.resolve_arms)
         self.arm_sockets: dict = {}
         self.model_source = model_source
@@ -146,16 +157,23 @@ class ProcNode:
         return self.arm_https.get(self.primary)
 
     def _setup_model(self) -> None:
-        self.ees = list(self.model.ees)
-        self.arm_targets, self.arm_sockets = resolve_arms(self.ees, *self._arms_in)
-        self.fields, self.units, self.field_doc = stream_fields(self.ees, {e: len(self.model.arm_q[e])
-                                                                           for e in self.ees})
+        """As ``WbcNode._setup_model`` (this side's copy of the model: /state, the hints' checks, the enable)."""
+        self.profile_specs, self.slots, self.model = setup_slots(self.model, self.profile_specs, self.slots,
+                                                                 self._arms_in, self._base_in, self._empty_in)
+        self.profile_ees = list(self.slots.ees)
+        self.fields, self.units, self.field_doc = stream_fields(self.profile_ees, self.slots.dofs)
         self.hub = RowHub({"tick": len(self.fields)}, recent=500)
         self.events.on_add = self.hub.state_changed
+        self._setup_control()
+
+    def _setup_control(self) -> None:
+        self.ees = list(self.model.ees)
+        self.arm_targets, self.arm_sockets = self.slots.arm_targets(), self.slots.arm_sockets()
+        self.swerve_target, self.estimator_target = self.slots.swerve_target, self.slots.estimator_target
 
     def load_model(self) -> None:
         urdf, how = fetch_urdf(self.model_source, self.robot)
-        self.model = WbcModel(urdf, ee_specs(self.robot))
+        self.model = WbcModel(urdf, self.profile_specs or ee_specs(self.robot))
         self.model_info = how
         self._setup_model()
 
@@ -175,7 +193,8 @@ class ProcNode:
         self.port = ipc.Port(srv_sock, ctl_sock)
         m = self.model
         params = {"shm": self.shm.path, "width": len(self.fields), "srv_sock": srv_sock, "ctl_sock": ctl_sock,
-                  "urdf": m.urdf, "ees": m.ee_specs, "margin": m.margin, "fields": self.fields,
+                  "urdf": m.urdf, "ees": self.profile_specs, "slots": self.slots, "margin": m.margin,
+                  "fields": self.fields,
                   "arm": self.arm_target, "arms": dict(self.arm_targets), "arm_sockets": dict(self.arm_sockets),
                   "swerve": self.swerve_target, "estimator": self.estimator_target,
                   "config": self.config_in, "udp_host": self.udp_host, "udp_port": self.udp_port,
@@ -192,19 +211,73 @@ class ProcNode:
         self._threads = [threading.Thread(target=self._rx, name="wbc-ipc", daemon=True)]
         for t in self._threads:
             t.start()
-        from ..estimator.node import Upstream
-        feed = _RingFeed(self.shm)
-        if self.estimator_target:
-            self.inputs["estimator"] = Upstream("estimator", self.estimator_target, "/stream", feed, self.events)
-        if self.swerve_target:
-            self.inputs["swerve"] = Upstream("swerve", self.swerve_target, "/stream", feed, self.events)
-        for u in self.inputs.values():
-            u.start()
+        self._start_inputs()
         arms = (self.arm_target if len(self.arm_targets) <= 1 else
                 ", ".join(f"{e}={t}" for e, t in self.arm_targets.items()))
         self.events.add(f"wbc started (model: {self.model_info}; arm {arms}, swerve {self.swerve_target}, "
                         f"estimator {self.estimator_target}; targets udp {self.ready.get('udp_port')}, "
-                        f"unix {self.ready.get('unix_socket')}; control process pid {self.ready.get('pid')})")
+                        f"unix {self.ready.get('unix_socket')}; control process pid {self.ready.get('pid')}; "
+                        f"slots {self.slots.describe()})")
+
+    def _start_inputs(self) -> None:
+        """The estimator's and the swerve's stream readers (into the control process's rings) for the base slot."""
+        from ..estimator.node import Upstream
+        feed = _RingFeed(self.shm)
+        for k, target in (("estimator", self.estimator_target), ("swerve", self.swerve_target)):
+            if target:
+                self.inputs[k] = Upstream(k, target, "/stream", feed, self.events)
+                self.inputs[k].start()
+
+    def _stop_inputs(self) -> None:
+        for k in ("estimator", "swerve"):
+            u = self.inputs.pop(k, None)
+            if u is not None:
+                u.stop.set()
+                u.out = _Discard()                   # whatever it still reads never reaches the rings
+
+    # -- slots (slots.py; docs/wbc.md "Slots") -------------------------------------------------------------------
+
+    def slots_doc(self) -> dict:
+        if self.slots is None:
+            raise RequestError(503, f"no model ({self.model_error or 'not loaded'})")
+        d = self.slots.doc(extra_arms=arm_instances_here())
+        d["robot"] = robot_name(self.robot)
+        d["changeable"] = not (self.enabled or self.state in ("enabling", "fault") or self._reconfiguring
+                               or self._enabling)
+        return d
+
+    def set_slots(self, changes: dict) -> dict:
+        """As ``WbcNode.set_slots``: checked and applied here (this side's model, the base inputs), then by the
+        control process (its model, controller, buffers, joint channels' targets). Only while disabled (409)."""
+        if self.slots is None:
+            raise RequestError(503, f"no model ({self.model_error or 'not loaded'})")
+        if self.proc_fault is not None:
+            raise RequestError(503, f"the WBC control process is down ({self.proc_fault}): restart the node")
+        new = self.slots.changed(changes)
+        with self.lock:
+            refuse_while_enabled(self.enabled or self._enabling, self.state, self._reconfiguring)
+            self._reconfiguring = True               # the enable refuses; the control heartbeat is not watched
+        try:
+            model = fit_model(self.model, self.profile_specs, new)
+            base_changed = (self.slots.swerve_target, self.slots.estimator_target) != (new.swerve_target,
+                                                                                       new.estimator_target)
+            if base_changed:
+                self._stop_inputs()                  # the old readers stop first: the rings get nothing more from them
+            try:
+                self._call("slots", new, timeout=60.0)   # the control process rebuilds its model (no ticks meanwhile)
+            except BaseException:
+                if base_changed:
+                    self._start_inputs()             # the old base slot stays: its readers again
+                raise
+            with self.lock:
+                self.slots, self.model = new, model
+                self._setup_control()
+            if base_changed:
+                self._start_inputs()
+        finally:
+            self.shm.beats[ipc.CTL_HB] = max(self.shm.beats[ipc.CTL_HB], time.monotonic())
+            self._reconfiguring = False
+        return self.slots_doc()
 
     def _wait_ready(self) -> None:
         end = time.monotonic() + self.START_TIMEOUT_S
@@ -371,6 +444,8 @@ class ProcNode:
         if not self.proc.is_alive():
             self._proc_failed(f"the control process exited (code {self.proc.exitcode})")
             return
+        if self._reconfiguring:                      # a slot change rebuilds the control process's model: no ticks
+            return
         age = now - self.shm.beats[ipc.CTL_HB]
         if age > self.cfg.ctl_heartbeat:
             self._proc_failed(f"no control process heartbeat for {age:.2f} s")
@@ -467,6 +542,8 @@ class ProcNode:
             st = self.state
             if self._enabling or self.enabled or st == "enabling":
                 raise RequestError(409, f"already {st}; disable first")
+            if self._reconfiguring:
+                raise RequestError(409, "the slots are changing; enable after")
             self._enabling = True
             holder = self.lease.info.client if self.lease.info else "anonymous"
         try:
@@ -606,8 +683,12 @@ class ProcNode:
             sn["state"] = "enabling"
         base = self.base
         last = self.hub.recent(1, "tick") if self.hub else []
+        try:
+            slots = self.slots_doc()
+        except RequestError:
+            slots = None
         srv = {"estop": self.estop.info, "lease": self.lease.info, "arm_target": self.arm_target,
-               "arm_targets": dict(self.arm_targets),
+               "arm_targets": dict(self.arm_targets), "slots": slots,
                "swerve_target": self.swerve_target, "model": model_doc(self.model, self.model_info, self.model_error),
                "base": None if base is None else {"lease_id": base.lease_id, "sent": base.sent,
                                                   "errors": base.errors},

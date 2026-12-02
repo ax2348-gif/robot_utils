@@ -41,6 +41,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
+
+from . import vec as V
 import pinocchio as pin
 
 from . import swivel_geom as SG
@@ -64,18 +66,18 @@ def seg_closest(p0, p1, q0, q1) -> tuple[float, float, float]:
         t, s = 0.0, min(max(-c / a, 0.0), 1.0) if a > 1e-12 else 0.0
     elif t > 1.0:
         t, s = 1.0, min(max((b - c) / a, 0.0), 1.0) if a > 1e-12 else 0.0
-    return float(np.linalg.norm((p0 + s * d1) - (q0 + t * d2))), s, t
+    return float(V.norm((p0 + s * d1) - (q0 + t * d2))), s, t
 
 
 def swivel_frame(S, W):
     """(axis, r0, r1): the S-W axis, the world's down projected normal to it (the swivel's zero) and axis x r0."""
     a = W - S
-    a = a / max(np.linalg.norm(a), 1e-9)
+    a = a / max(V.norm(a), 1e-9)
     r0 = DOWN - (DOWN @ a) * a
-    if np.linalg.norm(r0) < 1e-3:                                 # the arm along the vertical: x as the reference
+    if V.norm(r0) < 1e-3:                                 # the arm along the vertical: x as the reference
         r0 = np.array([1.0, 0.0, 0.0]) - a[0] * a
-    r0 = r0 / np.linalg.norm(r0)
-    return a, r0, np.cross(a, r0)
+    r0 = r0 / V.norm(r0)
+    return a, r0, V.cross(a, r0)
 
 
 def swivel_angle(S, E, W, sign: float) -> float:
@@ -89,13 +91,13 @@ def swivel_angle(S, E, W, sign: float) -> float:
 def swivel_angles(S, E, W, sign: float) -> np.ndarray:
     """``swivel_angle`` over rows of points (n, 3)."""
     a = W - S
-    a = a / np.maximum(np.linalg.norm(a, axis=1, keepdims=True), 1e-9)
+    a = a / np.maximum(V.norm(a, axis=1, keepdims=True), 1e-9)
     r0 = DOWN - (a @ DOWN)[:, None] * a
-    flat = np.linalg.norm(r0, axis=1) < 1e-3
+    flat = V.norm(r0, axis=1) < 1e-3
     if flat.any():
         r0[flat] = np.array([1.0, 0.0, 0.0]) - a[flat, :1] * a[flat]
-    r0 = r0 / np.linalg.norm(r0, axis=1, keepdims=True)
-    r1 = np.cross(a, r0)
+    r0 = r0 / V.norm(r0, axis=1, keepdims=True)
+    r1 = V.cross(a, r0)
     p = E - S
     return np.arctan2(sign * np.sum(p * r1, axis=1), np.sum(p * r0, axis=1))
 
@@ -104,15 +106,15 @@ def swivel_target(S, E, W, u, sign: float, lo: float, hi: float, beta: float, n:
     """ψ* (rad): the swivel in [lo, hi] maximising the wrist's velocity transmission along u on the 4-joint
     model (the soft argmax, continuous in its inputs)."""
     a, r0, r1 = swivel_frame(S, W)
-    L1, L2, d = np.linalg.norm(E - S), np.linalg.norm(W - E), np.linalg.norm(W - S)
+    L1, L2, d = V.norm(E - S), V.norm(W - E), V.norm(W - S)
     x = (L1 * L1 - L2 * L2 + d * d) / (2 * d)
     r = math.sqrt(max(L1 * L1 - x * x, 1e-8))
     psi = np.linspace(lo, hi, n)
     Es = S + x * a + r * (np.cos(psi)[:, None] * r0 + (sign * np.sin(psi))[:, None] * r1)
-    nx = np.cross(Es - S, W - Es)
-    nx /= np.maximum(np.linalg.norm(nx, axis=1, keepdims=True), 1e-9)
-    c = np.cross(nx, W - Es)
-    mval = (c @ u) ** 2 + float(np.linalg.norm(np.cross(W - S, u)) ** 2)
+    nx = V.cross(Es - S, W - Es)
+    nx /= np.maximum(V.norm(nx, axis=1, keepdims=True), 1e-9)
+    c = V.cross(nx, W - Es)
+    mval = (c @ u) ** 2 + float(V.norm(V.cross(W - S, u)) ** 2)
     w = np.exp(beta * (mval / max(float(mval.max()), 1e-12) - 1.0))
     return float(w @ psi / w.sum())
 
@@ -167,6 +169,7 @@ class Humanlike:
         self._base_j = m.model.getJointId("base_yaw")   # the base frame: the planar root's last joint (model.py)
         self._acc: dict = {}
         self.hint: dict[str, HintState] = {}      # the operator's swivel hint per arm (while given or fading)
+        self._posture: dict = {}                    # the model's posture terms per arm, held between recomputes
         for name, e in m.ees.items():
             t = arm_types.load(e.arm_type) if e.arm_type else None
             g = (t.geometry if t is not None else None) or None
@@ -185,6 +188,7 @@ class Humanlike:
         self.psi_star.clear()
         self.psi_acc.clear()
         self.hint.clear()
+        self._posture.clear()
         for a in self._acc.values():
             a.reset()
 
@@ -230,7 +234,7 @@ class Humanlike:
         for cn, j0, j1, rad, trim in self.arms[name].capsules:
             p0, J0 = self._p(j0)
             p1, J1 = self._p(j1)
-            L = float(np.linalg.norm(p1 - p0))
+            L = float(V.norm(p1 - p0))
             f = max(0.0, 1.0 - trim / L) if L > 1e-9 else 1.0      # trimmed short of the far end
             out.append((cn, p0, p0 + f * (p1 - p0), J0, J0 + f * (J1 - J0), rad))
         return out
@@ -367,11 +371,81 @@ class Humanlike:
         pm = SG.steps(S, E, W, S - dS, E - dE, W - dW, a.sign)
         return (pp - pm) / (2 * h)
 
+    def _model_terms(self, name: str, base, v_hand: np.ndarray, dt: float, N, tg, t: float, psi: float) -> dict:
+        """The model's posture terms of the arm (the swivel model's attractor, effort, centering), recomputed at
+        ``posture_rate_hz`` and held in between (slow null-space preferences; the hold reuses the last tick's
+        null-space directions): {"t", "v_swivel" (or None), "psi_star", "status", "room", "others": [(w, v)]}."""
+        cfg, m = self.cfg, self.m
+        c = self._posture.get(name)
+        rate = cfg.posture_rate_hz
+        if c is not None and rate > 0 and 0.0 < t - c["t"] < 1.0 / rate - 1e-6:
+            return c
+        dt_m = t - c["t"] if c is not None and t > c["t"] else dt      # the low-pass steps over the real interval
+        a = self.arms[name]
+        iv = m.arm_v[name]
+        (S, JS), (E, JE), (W, JW) = self._p(a.S), self._p(a.E), self._p(a.W)
+        v_sw, ps, status, room = None, None, "ok", None
+        if cfg.w_swivel > 0:
+            x, y, yaw = base
+            cy, sy = math.cos(yaw), math.sin(yaw)
+
+            def world(p):
+                return np.array([x + cy * p[0] - sy * p[1], y + sy * p[0] + cy * p[1], p[2]])
+            point = world(cfg.swivel_torso if cfg.swivel_dir == "torso" else cfg.swivel_head)
+            u = point - W
+            u = u / max(V.norm(u), 1e-9)
+            if cfg.swivel_dir == "motion":
+                sp = float(V.norm(v_hand))
+                al = min(1.0, sp / 0.05)
+                if sp > 1e-6:
+                    u = (1 - al) * u + al * v_hand / sp
+                    u = u / max(V.norm(u), 1e-9)
+            lo, hi = math.radians(cfg.swivel_range[0]), math.radians(cfg.swivel_range[1])
+            # down: the relaxed arm, the elbow hanging below the S-W line (psi 0 is the world's down projected onto
+            # its normal plane), within the range; else the transmission-maximising swivel toward u
+            tgt = min(max(0.0, lo), hi) if cfg.swivel_dir == "down" else swivel_target(S, E, W, u, a.sign, lo, hi,
+                                                                                       cfg.swivel_beta)
+            if cfg.swivel_limit_aware and tg is not None:
+                psi_t, status, room = self._feasible_target(name, base, tg, tgt, t)
+                if status != "pending":
+                    # no feasible arm angle at the target pose (this branch): hold the elbow where it is
+                    tgt = psi if psi_t is None else psi + wrap(psi_t - psi)
+            prev = self.psi_star.get(name)
+            ps = tgt if prev is None else prev + min(1.0, dt_m / cfg.swivel_tau) * wrap(tgt - prev)
+            self.psi_star[name] = ps
+            # dψ/dq: central differences along each joint's motion of S, E, W (their Jacobians), in one batch
+            h = 1e-5
+            dS, dE, dW = (h * J[:, iv].T for J in (JS, JE, JW))             # (n, 3) each
+            pp = swivel_angles(S + dS, E + dE, W + dW, a.sign)
+            pm = swivel_angles(S - dS, E - dE, W - dW, a.sign)
+            grad = np.angle(np.exp(1j * (pp - pm))) / (2 * h)
+            v_sw = along(N, grad, cfg.k_swivel * wrap(ps - psi))
+        others = []
+        if cfg.w_effort > 0:
+            tgv = self._g[iv] / a.tau_max
+            eff = float(tgv @ tgv)
+            grad = 2.0 * (self._dg[np.ix_(iv, iv)].T @ (tgv / a.tau_max)) / max(eff, 1e-4)    # of log(effort)
+            if N is not None:
+                grad = N @ (N.T @ grad)                    # its self-motion part
+            others.append((cfg.w_effort, -cfg.k_effort * grad))
+        if cfg.w_center > 0 and len(a.center):
+            lo_, hi_ = m.arm_limits(name)
+            v = np.zeros(len(iv))
+            qa = self._qa[name]
+            mid, half = 0.5 * (lo_ + hi_), np.maximum(0.5 * (hi_ - lo_), 1e-3)
+            v[a.center] = cfg.k_center * (mid - qa)[a.center] / half[a.center]
+            others.append((cfg.w_center, v))
+        c = {"t": t, "v_swivel": v_sw, "psi_star": ps, "status": status, "room": room, "others": others}
+        self._posture[name] = c
+        return c
+
     def terms(self, name: str, base, v_hand: np.ndarray, dt: float, diag: dict, N=None, tg=None,
               t: float = 0.0, hint: Optional[SG.HintInput] = None) -> list:
-        """[(w, v)]: the swivel, effort, centering and joint-limit attractors of the arm ``name`` (arm joints, rad/s).
-        ``tg``: the arm's target this tick (the limit-aware swivel's lookahead pose). ``hint``: the operator's swivel
-        hint (``swivel_geom.HintInput``) or None."""
+        """[(w, v)]: the arm ``name``'s null-space attractors (arm joints, rad/s). Every tick: the operator's swivel
+        hint (``hint``: ``swivel_geom.HintInput`` or None) and the joint-limit repulsion. The model's posture terms
+        (swivel model, effort, centering) at ``posture_rate_hz`` (``_model_terms``), and not at all while the arm has a
+        hint (``swivel_hint_exclusive``; else blended by the hint's weight). ``tg``: the arm's target this tick (the
+        limit-aware swivel's lookahead pose)."""
         cfg, m = self.cfg, self.m
         a = self.arms[name]
         iv = m.arm_v[name]
@@ -380,77 +454,38 @@ class Humanlike:
         psi = swivel_angle(S, E, W, a.sign)
         hs = self._hint_update(name, hint, dt) if (hint is not None or name in self.hint) else None
         alpha = hs.alpha if hs is not None else 0.0
-        if cfg.w_swivel > 0 or alpha > 0:
-            x, y, yaw = base
-            cy, sy = math.cos(yaw), math.sin(yaw)
-
-            def world(p):
-                return np.array([x + cy * p[0] - sy * p[1], y + sy * p[0] + cy * p[1], p[2]])
-            point = world(cfg.swivel_torso if cfg.swivel_dir == "torso" else cfg.swivel_head)
-            u = point - W
-            u = u / max(np.linalg.norm(u), 1e-9)
-            if cfg.swivel_dir == "motion":
-                sp = float(np.linalg.norm(v_hand))
-                al = min(1.0, sp / 0.05)
-                if sp > 1e-6:
-                    u = (1 - al) * u + al * v_hand / sp
-                    u = u / max(np.linalg.norm(u), 1e-9)
-            lo, hi = math.radians(cfg.swivel_range[0]), math.radians(cfg.swivel_range[1])
-            # down: the relaxed arm, the elbow hanging below the S-W line (psi 0 is the world's down projected onto
-            # its normal plane), within the range; else the transmission-maximising swivel toward u
-            tgt = min(max(0.0, lo), hi) if cfg.swivel_dir == "down" else swivel_target(S, E, W, u, a.sign, lo, hi,
-                                                                                       cfg.swivel_beta)
-            status, room = "ok", None
-            if cfg.swivel_limit_aware and tg is not None:
-                psi_t, status, room = self._feasible_target(name, base, tg, tgt, t)
-                if status != "pending":
-                    # no feasible arm angle at the target pose (this branch): hold the elbow where it is
-                    tgt = psi if psi_t is None else psi + wrap(psi_t - psi)
-            prev = self.psi_star.get(name)
-            ps = tgt if prev is None else prev + min(1.0, dt / cfg.swivel_tau) * wrap(tgt - prev)
-            self.psi_star[name] = ps
-            # dψ/dq: central differences along each joint's motion of S, E, W (their Jacobians), in one batch
-            h = 1e-5
-            dS, dE, dW = (h * J[:, iv].T for J in (JS, JE, JW))             # (n, 3) each
-            pp = swivel_angles(S + dS, E + dE, W + dW, a.sign)
-            pm = swivel_angles(S - dS, E - dE, W - dW, a.sign)
-            grad = np.angle(np.exp(1j * (pp - pm))) / (2 * h)
-            v_model = along(N, grad, cfg.k_swivel * wrap(ps - psi))
-            sd = {"psi": psi, "psi_star": ps, "status": status, "room": room, "psi_cont": self.psi_acc.get(name)}
-            fr = SG.fade(SG.flexion(S, E, W), math.radians(cfg.swivel_hint_flex[0]),
-                         math.radians(cfg.swivel_hint_flex[1])) if hs is not None else 0.0
-            ae = alpha * fr                                  # the hint's weight in force
-            if ae > 0:
-                # the operator's hint replaces the model's ψ* by its weight: two attractors, (1 - ae) w_swivel and
-                # ae w_swivel_hint (their weighted mean is the blend); the hint's along the continuous swivel
-                rate = min(max(cfg.k_swivel_hint * (hs.target - self.psi_acc[name]), -cfg.swivel_hint_rate),
-                           cfg.swivel_hint_rate)
-                if cfg.w_swivel > 0 and ae < 1:
-                    out.append(((1 - ae) * cfg.w_swivel, v_model))
-                out.append((ae * cfg.w_swivel_hint, along(N, self.hint_grad(name), rate)))
-            elif cfg.w_swivel > 0:
-                out.append((cfg.w_swivel, v_model))
+        fr = SG.fade(SG.flexion(S, E, W), math.radians(cfg.swivel_hint_flex[0]),
+                     math.radians(cfg.swivel_hint_flex[1])) if hs is not None else 0.0
+        ae = alpha * fr                                      # the hint's weight in force
+        exclusive = cfg.swivel_hint_exclusive and hs is not None
+        if exclusive:
+            self._posture.pop(name, None)                    # the model resumes fresh once the hint is gone
+            mt = None
+        else:
+            mt = self._model_terms(name, base, v_hand, dt, N, tg, t, psi)
+        if mt is not None and mt["v_swivel"] is not None:
+            if ae <= 0:
+                out.append((cfg.w_swivel, mt["v_swivel"]))
+            elif ae < 1:
+                out.append(((1 - ae) * cfg.w_swivel, mt["v_swivel"]))   # the blend (not exclusive)
+        if ae > 0:
+            # the operator's hint (every tick), along the continuous swivel
+            rate = min(max(cfg.k_swivel_hint * (hs.target - self.psi_acc[name]), -cfg.swivel_hint_rate),
+                       cfg.swivel_hint_rate)
+            out.append((ae * cfg.w_swivel_hint, along(N, self.hint_grad(name), rate)))
+        if cfg.w_swivel > 0 or hs is not None:
+            sd = {"psi": psi, "psi_star": None if mt is None else mt["psi_star"],
+                  "status": "hint" if mt is None else mt["status"], "room": None if mt is None else mt["room"],
+                  "psi_cont": self.psi_acc.get(name)}
             if hs is not None:
                 sd["hint"] = {"seq": hs.seq, "live": hs.live, "anchor": hs.psi0, "anchor_dpsi": hs.dpsi0,
                               "dpsi": hs.dpsi, "raw": hs.raw, "target": hs.target, "age": hs.age,
                               "f_elbow": hs.f_elbow, "f_conf": hs.f_conf, "blend": alpha, "f_robot": fr,
-                              "weight": ae, "anchors": hs.anchors}
+                              "weight": ae, "anchors": hs.anchors, "exclusive": exclusive}
             diag.setdefault("swivel", {})[name] = sd
-        if cfg.w_effort > 0:
-            tg = self._g[iv] / a.tau_max
-            eff = float(tg @ tg)
-            grad = 2.0 * (self._dg[np.ix_(iv, iv)].T @ (tg / a.tau_max)) / max(eff, 1e-4)    # of log(effort)
-            if N is not None:
-                grad = N @ (N.T @ grad)                    # its self-motion part
-            out.append((cfg.w_effort, -cfg.k_effort * grad))
+        if mt is not None:
+            out.extend(mt["others"])
         diag.setdefault("effort", {})[name] = float(np.sum((self._g[iv] / a.tau_max) ** 2))
-        if cfg.w_center > 0 and len(a.center):
-            lo_, hi_ = m.arm_limits(name)
-            v = np.zeros(len(iv))
-            qa = self._qa[name]
-            mid, half = 0.5 * (lo_ + hi_), np.maximum(0.5 * (hi_ - lo_), 1e-3)
-            v[a.center] = cfg.k_center * (mid - qa)[a.center] / half[a.center]
-            out.append((cfg.w_center, v))
         if cfg.w_limit > 0:
             # joint-limit repulsion: within limit_band of a limit, the joint is moved away along the self-motion at
             # limit_speed s with weight w_limit s^2 (s = (band - distance) / band): exactly zero outside the band

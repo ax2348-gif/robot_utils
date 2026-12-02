@@ -23,9 +23,11 @@ redraw, colours from theme tokens), kept in its own module so it composes with t
   per arm by name (several arms: each on the description frame of its name; ``mirror`` for a mirrored arm).
 
 ``RU.viz.armSegments(T, frames, gap, mirror, boxes)``: the arm as wireframe edges ``[[a, b], ...]`` in base, from
-  ``boxes`` (the arm node's ``GET links`` boxes: another arm type's) or ``RU.viz.ARM_BOXES`` (the reBot's,
-  arm/geometry.py): T = the arm frame in base (4x4), frames = ``GET links`` frames (joint1..N, end_link, tcp; null:
-  the mount alone).
+  ``boxes`` (another arm type's: the arm node's ``GET links`` boxes, or the description's ``arms[].boxes``) or
+  ``RU.viz.ARM_BOXES`` (the reBot's, arm/geometry.py): T = the arm frame in base (4x4), frames = ``GET links`` frames
+  (joint1..N, end_link, tcp; null: the mount alone). Without ``boxes`` on frames of another joint count than the
+  reBot's 6: the joint chain as lines (never the reBot's boxes on another arm's frames). The Scene takes each arm's
+  boxes from ``arms`` / ``arm`` (``boxes``), else from the description's ``arms``.
 
 ``RU.viz.cloudFromFrame(header, payload, calib, {maxPoints})`` (async): a 3d_perception fused frame
   record (``GET frame``) and its ``GET calibration`` -> coloured points in the base frame
@@ -84,8 +86,14 @@ const qToR = ([x, y, z, w]) => [[1 - 2*(y*y + z*z), 2*(x*y - z*w), 2*(x*z + y*w)
 // frames_in_base.arm); frames: the arm node's GET links frames ({pos, quat} in the arm frame: joint1-6,
 // end_link, tcp), or null for the mount alone; gap: the gripper gap (m).
 function armSegments(T, frames, gap, mirror, boxes){
-  const BX = boxes || viz.ARM_BOXES;                 // the arm's own (GET links boxes: another arm type) or the reBot's
+  // the arm's own boxes (GET links / GET description arms boxes: another arm type) or the reBot's; never the reBot's
+  // on another joint count's frames (they drew a 7-DOF arm as reBot parts): the joint chain alone there
   const out = [], my = mirror ? -1 : 1;              // a mirrored arm (robots/mirror.py): its boxes mirrored in y
+  if (!boxes && frames && frames.length !== 8){
+    const p = [[0, 0, 0], ...frames.slice(0, -1).map(f => f.pos)].map(q => tf(T, q));
+    for (let k = 0; k + 1 < p.length; k++) out.push([p[k], p[k + 1]]);
+    return out; }
+  const BX = boxes || viz.ARM_BOXES;
   const box = (F, b, sy) => { const Q = [];
     for (const i of [-1, 1]) for (const j of [-1, 1]) for (const k of [-1, 1]){
       const v = [(b[1] + i * b[4] / 2) / 1000, sy * (b[2] + j * b[5] / 2) / 1000, (b[3] + k * b[6] / 2) / 1000];
@@ -259,11 +267,12 @@ class Scene extends Surface {
     // D.arm: the one arm, on the frame arm)
     const armFB = (desc && desc.frames_in_base) || {};
     const arms = D.arms || {arm: D.arm || {}};
-    for (const [name, A0] of Object.entries(arms)){ const Ta = armFB[name], A = A0 || {};
+    const descArms = Object.fromEntries(((desc && desc.arms) || []).map(a => [a.name, a]));
+    for (const [name, A0] of Object.entries(arms)){ const Ta = armFB[name], A = A0 || {}, dA = descArms[name] || {};
       if (!Ta) continue;
       const armLive = A.frames && performance.now() - (A.at || 0) < 1000;
       const col = armLive ? (A.enabled ? C.live : ink) : C.muted;
-      g.lineJoin = "round"; for (const [a, b] of armSegments(Ta, A.frames, A.gap, A.mirror, A.boxes)) line(Bw(a), Bw(b), col, 1.25); }
+      g.lineJoin = "round"; for (const [a, b] of armSegments(Ta, A.frames, A.gap, A.mirror ?? dA.mirror, A.boxes || dA.boxes || null)) line(Bw(a), Bw(b), col, 1.25); }
     for (const m of rb.modules || []){
       const sm = (D.modules || {})[m.name] || {}, a = fin(sm.angle) ? sm.angle : 0, Rw = 0.0381, ca = Math.cos(a), sa = Math.sin(a);
       const col = fin(sm.angle) && live ? (D.driving ? C.live : ink) : C.muted, ring = [];

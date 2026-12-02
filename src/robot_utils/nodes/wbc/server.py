@@ -208,6 +208,17 @@ def create_app(node: WbcNode, start: bool = True) -> FastAPI:
     async def session(body: Optional[dict] = None, token: LeaseToken = None):
         return node.open_session(token)
 
+    @app.get("/slots", tags=["state"], summary="The component slots (each arm, the base): the node in force or "
+             "empty, the profile's default, the candidates; whether they can change now")
+    async def get_slots():
+        return node.slots_doc()
+
+    @app.post("/slots", tags=["control"], summary="Change slots: {<ee>: arm node | null, base: {swerve, estimator} | "
+              "null} (null = empty: the arm out of the model / the base fixed); only while disabled (409), no lease; "
+              "422 with the reason when invalid")
+    async def set_slots(body: dict):
+        return await asyncio.to_thread(node.set_slots, body)
+
     @app.get("/fence", tags=["control"], summary="The base fence (not built yet)")
     async def fence():
         return JSONResponse(status_code=501, content={"detail": "the base fence is not built yet (wbc_v1.md)"})

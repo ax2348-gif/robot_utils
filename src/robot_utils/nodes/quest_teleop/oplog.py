@@ -43,6 +43,8 @@ class OpLog:
         self._subs: set[OpSubscriber] = set()
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.counts = {"headset": 0, "sent": 0, "event": 0}
+        self.on_subscribers = None     # called with the subscriber count when it changes (proc_node.py: the control
+                                       # process forwards frames and datagrams only while someone listens)
 
     def attach(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
@@ -91,11 +93,17 @@ class OpLog:
         s = OpSubscriber(max_records)
         with self._lock:
             self._subs.add(s)
+            n = len(self._subs)
+        if self.on_subscribers is not None:
+            self.on_subscribers(n)
         return s
 
     def unsubscribe(self, s: OpSubscriber) -> None:
         with self._lock:
             self._subs.discard(s)
+            n = len(self._subs)
+        if self.on_subscribers is not None:
+            self.on_subscribers(n)
 
     def take(self, s: OpSubscriber) -> tuple[list, int]:
         with self._lock:

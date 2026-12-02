@@ -184,6 +184,20 @@ def test_systemd_commands():
     assert rec.calls[-1][:4] == ["journalctl", "--user", "-u", "robot-node-cam.service"]
 
 
+def test_systemd_start_forwards_the_frontends_pythonpath(monkeypatch):
+    """A frontend run from another checkout (PYTHONPATH) starts that checkout's nodes: the transient unit gets it."""
+    rec = Recorder("LoadState=not-found\n")
+    monkeypatch.setenv("PYTHONPATH", "/other/src:/other/rebot_ctl")
+    run(SystemdRunner(run=rec).start(NODES[0], ["/venv/python", "-m", "x"], "/other"))
+    sr = next(c for c in rec.calls if c[0] == "systemd-run")
+    assert "--setenv=PYTHONPATH=/other/src:/other/rebot_ctl" in sr[:sr.index("--")]
+    monkeypatch.delenv("PYTHONPATH")
+    rec.calls.clear()
+    run(SystemdRunner(run=rec).start(NODES[0], ["/venv/python", "-m", "x"], "/repo"))
+    sr = next(c for c in rec.calls if c[0] == "systemd-run")
+    assert not any(a.startswith("--setenv=PYTHONPATH") for a in sr)
+
+
 @pytest.mark.parametrize("show, state, result", [
     ("LoadState=not-found\nActiveState=inactive\n", "stopped", None),
     ("LoadState=loaded\nActiveState=failed\nResult=exit-code\nMainPID=0\n", "failed", "exit-code"),
