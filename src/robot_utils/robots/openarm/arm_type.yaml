@@ -23,10 +23,16 @@ torque_max: [40.0, 40.0, 27.0, 27.0, 7.0, 7.0, 7.0]
 # the gripper (robots/grippers.py): anvil, Anvil's gripper from its URDF (0-100 mm stroke, commanded to 95 mm; DM-J4310-2EC); its motor's torque
 # limit and gains come from there
 gripper: anvil
-# the arm node's hard joint speed / acceleration caps: our policy, as the reBot's (Anvil's URDF allows 10.47 rad/s on
-# joints 1-2, 3.77 on 3-4, 12.57 on 5-7; Enactic's joint_limits.yaml 16.8 / 5.4 / 20.9: never raised past them)
-joint_vel: [2.0, 2.0, 2.0, 2.0, 6.0, 6.0, 6.0]
-joint_acc: [20.0, 20.0, 20.0, 20.0, 60.0, 60.0, 60.0]
+# the arm node's hard joint speed / acceleration caps (the WBC adopts them through the joint channel's welcome). Anvil's
+# URDF allows 10.47 rad/s on joints 1-2, 3.77 on 3-4, 12.57 on 5-7; Enactic's joint_limits.yaml 16.8 / 5.4 / 20.9: never
+# raised past them. Raised 2026-12-02 (the owner) from the reBot's policy (2 / 6 rad/s, 20 / 60 rad/s²): human-scale fast
+# hand moves waited on J1 / J4 at 2 rad/s (the hand needs ~3-5 rad/s at the shoulder). Speeds and accelerations only:
+# the MIT gains, the torque limits and the lead bound are unchanged
+joint_vel: [5.0, 5.0, 3.5, 3.5, 8.0, 8.0, 8.0]
+joint_acc: [30.0, 30.0, 30.0, 30.0, 80.0, 80.0, 80.0]
+# the default soft acceleration caps: the hard ones (the reBot's default is half; here the arm node's own limit held
+# back a joint on 11-14 % of the WBC's servo ticks, a second lag on a profile already planned within the caps)
+joint_acc_soft: [30.0, 30.0, 30.0, 30.0, 80.0, 80.0, 80.0]
 # the arm node's jam detection: |measured torque - gravity model| bands (N m per joint): ESTIMATES, scaled from the
 # reBot's draft bands (1.0-4.0 N m on its DM4340 joints, 0.6-0.8 on its DM4310s) by the motors' torque
 jam_bands: [12.0, 12.0, 8.0, 8.0, 3.0, 3.0, 3.0]   # raised 2026-12-01 with the WBC's lead_torque (12 / 4.5 Nm), below it

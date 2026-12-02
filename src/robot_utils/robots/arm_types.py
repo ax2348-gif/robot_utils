@@ -48,6 +48,7 @@ class ArmType:
     view_centre: tuple = (0.12, 0.0, 0.2)   # m, arm frame: where the arm page's view centres (its workspace)
     gripper: str = "rebot"      # robots/grippers.py
     gripper_spec: Optional[dict] = None     # its GripperType.public() (the arm node reads it from the environment)
+    joint_acc_soft: tuple = ()  # the arm node's default soft acceleration caps (empty: half the hard ones, the reBot's)
     # the arm's hardware file, resolved (hw_config): set by the arm node's __main__ on hardware only; then arm/config.py
     # takes the gain profile ("safe") and the motor models from it. None: a simulated arm (the gains above)
     hw_yaml: Optional[str] = None
@@ -84,7 +85,8 @@ def load(name: str, urdf: Optional[str] = None) -> Optional[ArmType]:
                    torque_max=t(r["torque_max"]), gripper_torque_max=g.motor_torque_max,
                    joint_vel=t(r["joint_vel"]), joint_acc=t(r["joint_acc"]), g_kp=g.g_kp, g_kd=g.g_kd, urdf=urdf,
                    geometry=r.get("geometry"), jam_bands=t(r["jam_bands"]),
-                   view_centre=t(r.get("view_centre", (0.12, 0.0, 0.2))), gripper=g.name, gripper_spec=g.public())
+                   view_centre=t(r.get("view_centre", (0.12, 0.0, 0.2))), gripper=g.name, gripper_spec=g.public(),
+                   joint_acc_soft=t(r.get("joint_acc_soft") or ()))
 
 
 def current() -> Optional[dict]:

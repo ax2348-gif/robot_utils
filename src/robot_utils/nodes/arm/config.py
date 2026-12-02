@@ -161,13 +161,17 @@ def load_profile(name: str) -> Profile:
 # the hard joint caps: the reBot's, or the arm type's
 _HARD_VEL = np.array([2.0, 2.0, 2.0, 6.0, 6.0, 6.0] if ARM_TYPE is None else ARM_TYPE["joint_vel"], float)
 _HARD_ACC = np.array([20.0, 20.0, 20.0, 60.0, 60.0, 60.0] if ARM_TYPE is None else ARM_TYPE["joint_acc"], float)
+# the default soft acceleration caps: half the hard ones (the reBot), or the arm type's own (the OpenArm: the hard ones,
+# so the arm node's acceleration limit does not hold back a profile the WBC already planned within the caps)
+_SOFT_ACC = (np.array(ARM_TYPE["joint_acc_soft"], float) if ARM_TYPE is not None and ARM_TYPE.get("joint_acc_soft")
+             else _HARD_ACC / 2)
 
 
 @dataclass
 class Limits:
     """Speed limits. ``hard`` are fixed (config); the lease holder may lower ``soft`` within them."""
     joint_vel: np.ndarray = field(default_factory=lambda: _HARD_VEL.copy())          # rad/s
-    joint_acc: np.ndarray = field(default_factory=lambda: _HARD_ACC.copy() / 2)      # rad/s²
+    joint_acc: np.ndarray = field(default_factory=lambda: _SOFT_ACC.copy())          # rad/s²
     lin_vel: float = 0.15        # m/s   servo default
     lin_acc: float = 0.5         # m/s²
     ang_vel: float = 1.0         # rad/s

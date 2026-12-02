@@ -259,7 +259,7 @@ def test_sim_arms_are_7dof_with_the_types_limits_and_their_own_gravity_fit(world
     assert {k: len(ix.joints) for k, ix in w.arm_ix.items()} == {"arm_left": 7, "arm_right": 7}
     for k, ix in w.arm_ix.items():
         assert np.allclose(w.m.actuator_forcerange[ix.a, 1], [40, 40, 27, 27, 7, 7, 7])     # the type's, not the reBot's
-        assert np.allclose(w.arm_limits(k)["joint_speed_max"], [2, 2, 2, 2, 6, 6, 6])
+        assert np.allclose(w.arm_limits(k)["joint_speed_max"], [5, 5, 3.5, 3.5, 8, 8, 8])
         assert np.allclose(w.arm_op("read", {}, k)["q"], POSTURE[k], atol=1e-3)              # starts at its posture
         assert np.all(np.array(w.gravity_fits[k]["max"]) < 0.05), w.gravity_fits[k]
     assert w.arm_op("hello", {}, "arm_left")["joints"] == [f"arm_left_joint{i}" for i in range(1, 8)]
