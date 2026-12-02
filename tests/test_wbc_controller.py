@@ -751,3 +751,34 @@ def test_limited_by_is_always_a_stream_value(model):
     assert {"none", "reach", "joint_limit", "manipulability", "base_band", "base_limit"} <= seen, seen
 
 
+
+
+def test_reach_rows_are_soft_the_recorded_rate_fallback_tie():
+    """A recorded tick (the OpenArm, 2026-12-02 07:29:10: the right hand racing outward at full reach, J4 at its
+    3.5 rad/s cap) that faulted "QP infeasible (base rate fallback)": the reach rows' floor and the base's rate rows
+    met exactly at their boundary (a 1e-6 m/s tie) and the hard rows left the solver no room; the fallback's fixed base
+    cannot meet the floor either. The reach rows are soft (s_reach, w_slack): it solves, with ~0 slack."""
+    import json
+    import os
+    from robot_utils.nodes.wbc.controller import Target
+    from robot_utils.nodes.wbc.model import ee_specs
+    from robot_utils.nodes.wbc.node import posture_of, robot_wbc_defaults
+    pytest.importorskip("qpsolvers")
+    doc = json.load(open(os.path.join(os.path.dirname(__file__), "data", "wbc_reach_tie_20261202.json")))
+    urdf, _ = fetch_urdf("local", "openarm_bimanual")
+    m = WbcModel(urdf, ee_specs("openarm_bimanual"))
+    cfg = make_config(robot_wbc_defaults("openarm_bimanual"))
+    ctl = QPController(m, cfg, [(mo.x, mo.y) for mo in MODULES])
+    hints = parse_hints({"base": {"mode": "free"}}, cfg, list(m.ees), {}, {e: 7 for e in m.ees})
+    ees = {}
+    for e, d in doc["ees"].items():
+        ctl.caps[e] = ctl.arm_caps(7, doc["caps"]["joint_vel"], doc["caps"]["joint_acc"])
+        ctl.kp[e], ctl.max_lead[e] = np.array(doc["kp"]), doc["max_lead"]
+        qx, qy, qz, qw = d["target_q"]
+        tg = Target(np.array(d["target_p"]), pin.Quaternion(qw, qx, qy, qz).toRotationMatrix(), np.array(d["target_v"]),
+                    1.0, None, 0.0, "reactive", 1)
+        ees[e] = EEState(np.array(d["q_cmd"]), np.array(d["v_prev"]), tg, hints.ee(e, cfg), posture_of("ready", m.ees[e], 7),
+                         q_meas=np.array(d["q_meas"]), qd_meas=np.array(d["qd_meas"]), meas_age=d["meas_age"])
+    out = ctl.step(Snapshot(doc["t"], tuple(doc["base"]), np.array(doc["base_prev"]), ees, hints, dt=doc["dt"]))
+    assert out.status == "ok", out.reason
+    assert out.diag["reach_slack"] < 1e-3                  # a tie, not a real conflict: ~0 slack

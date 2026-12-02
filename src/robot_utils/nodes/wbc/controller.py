@@ -598,13 +598,16 @@ class QPController(Controller):
             c[k] -= wb * r2 * v_des[i]
         # auxiliary variables (each >= 0, a linear cost, a tiny quadratic so H stays positive definite):
         # [s_pose, s_twist] the band slacks (w_slack); [t_lin, t_yaw] >= the base speed (octagon norm) and |yaw rate|,
-        # costed at w_base_flat / w_base_flat_yaw: the flat cost of moving the base at all
-        ns = 4
+        # costed at w_base_flat / w_base_flat_yaw: the flat cost of moving the base at all; s_reach the reach rows'
+        # slack (w_slack): they only steer the base toward a hand near full reach, and two hands near reach pulling
+        # apart, or a target outrunning the base's acceleration, left no base motion meeting them (2026-12-02: "QP
+        # infeasible (base rate fallback)": the fallback's fixed base cannot meet their floor either)
+        ns = 5
         N = nv + ns
         Hx = np.zeros((N, N))
         Hx[:nv, :nv] = H
         Hx[nv:, nv:] = 1e-6 * np.eye(ns)
-        cx = np.concatenate([c, [cfg.w_slack, cfg.w_slack, cfg.w_base_flat, cfg.w_base_flat_yaw]])
+        cx = np.concatenate([c, [cfg.w_slack, cfg.w_slack, cfg.w_base_flat, cfg.w_base_flat_yaw, cfg.w_slack]])
 
         def pad(G_, slack: Optional[int] = None):
             G_ = np.atleast_2d(G_)
@@ -637,7 +640,7 @@ class QPController(Controller):
         # invariant up to the octagon)
         Wxy0 = np.zeros((2, nv))
         Wxy0[0, bx], Wxy0[1, by] = 1.0, 1.0
-        rows.append(("flat", pad(OCT @ Wxy0, 2) * np.concatenate([np.ones(nv), [1, 1, C8, 1]]), np.zeros(8)))
+        rows.append(("flat", pad(OCT @ Wxy0, 2) * np.concatenate([np.ones(nv), [1, 1, C8, 1, 1]]), np.zeros(8)))
         Wy0 = np.zeros(nv)
         Wy0[bw] = 1.0
         rows.append(("flat", pad(np.vstack([Wy0, -Wy0]), 3), np.zeros(2)))
@@ -658,7 +661,7 @@ class QPController(Controller):
                                          [cfg.max_alpha * dt + prev[2], cfg.max_alpha * dt - prev[2]]])))
             for (G_, h_), ee_ in zip(reach_rows, ee_of["reach"]):
                 row_ee[len(rows)] = ee_
-                rows.append(("reach", pad(G_), h_))
+                rows.append(("reach", pad(G_, 4), h_))      # soft: s_reach (always feasible)
             # pose band: the deviation from the pose reference grows at most at k_band (band - deviation), never
             # forced back faster than that (outside the band: it may only shrink); slack 0
             vr = v_ref if v_ref is not None else np.zeros(3)
@@ -758,6 +761,7 @@ class QPController(Controller):
         self.active = bool(np.any(np.abs(tw) > 1e-9))
         dqs = {k: u[m.arm_v[k]] * (snap.dt or dt) for k in snap.ees}   # integrated over the measured step
         diag.update(solves=n_solves, wheel_max=self._wheel_max(tw), hold=hold,
-                    slack=[float(v) for v in slack[:2]], flat=[float(v) for v in slack[2:]])
+                    slack=[float(v) for v in slack[:2]], flat=[float(v) for v in slack[2:4]],
+                    reach_slack=float(slack[4]))
         return Output("ok", np.asarray(tw, float), dqs, {k: u[m.arm_v[k]].copy() for k in snap.ees},
                       deadband=False, base_fixed=why, limited_by=limited, diag=diag)

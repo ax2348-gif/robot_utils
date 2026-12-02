@@ -392,8 +392,11 @@ An arm with more joints than the EE task's 6 rows (the OpenArm, `openarm_bimanua
 has one free angle per hand pose: the elbow's **swivel** about the shoulder-wrist line. Its posture terms live in the
 EE task's **null space**: the cost `½ Σ wᵢ |P (q' - vᵢ)|²`, P the null-space projector of the EE task's weighted rows
 over that arm's joints (damped pseudo-inverse), each term a joint-velocity attractor `vᵢ` with a weight `wᵢ`. P is a
-symmetric projector, so this is `H += (Σ w) P`, `c -= P Σ wᵢ vᵢ`, in the one QP: the joint box, the lead bound, the
-reach and the base coupling stay hard rows. Why not a lexicographic (second) QP: it would double the solves per tick
+symmetric projector, so this is `H += (Σ w) P`, `c -= P Σ wᵢ vᵢ`, in the one QP: the joint box, the lead bound and
+the base coupling stay hard rows; the reach rows are soft (their own L1 slack `s_reach`, `w_slack`; `diag.reach_slack`):
+they only steer the base toward a hand near full reach, and as hard rows their floor met the base's rate rows exactly
+(a recorded 1e-6 m/s tie, 2026-12-02: "QP infeasible (base rate fallback)", teleop stopped; the fallback's fixed
+base cannot meet the floor either; tests/data/wbc_reach_tie_20261202.json). Why not a lexicographic (second) QP: it would double the solves per tick
 and repeat every hard row; the projection gives the same priority for the unconstrained part. **Saturation**: a joint
 within `null_limit_margin` (0.1 rad) of a limit that the projected motion would push further in is taken out of the
 projector and the projection redone (otherwise the joint box refuses that motion and the rest of it moves the EE: a
