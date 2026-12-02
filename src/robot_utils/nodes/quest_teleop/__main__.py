@@ -36,7 +36,8 @@ def main() -> None:
     p.add_argument("--ssh-host", default="quest", help="ssh host of the headset for quest up / down (this machine's "
                                                        "~/.ssh/config; default %(default)s)")
     p.add_argument("--quest", default=None, help="headset stream address (default: the ssh host's HostName, "
-                                                 "from `ssh -G`)")
+                                                 "from `ssh -G`, or the headset's LAN address when that does not "
+                                                 "answer; given: fixed, no LAN fallback)")
     p.add_argument("--quest-port", type=int, default=9391)
     p.add_argument("--ar", default=":80",
                    help="robot AR view the headset opens on quest up: ':PORT' = this machine's address toward the "

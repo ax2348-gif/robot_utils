@@ -48,7 +48,7 @@ class FakeSsh:
     def __call__(self, command, timeout=60.0):
         self.commands.append(command)
         R = quest_ctl.Result
-        if command == "echo quest-ok":
+        if command.startswith("echo quest-ok"):
             return R(0, "quest-ok\n")
         if "rev-list" in command:
             return R(0, f"behind={self.behind}\ndirty=0\n")
@@ -225,7 +225,7 @@ def test_quest_up_and_down_buttons_run_quest_ctl(env):
     assert ssh.hosts == ["quest"]
     # the AR view: this machine's address toward the headset (127.0.0.1 here) at the configured port
     assert ssh.quest_args() == ["run --no-viewer --scheme=body-frozen --ar=http://127.0.0.1:8080"]
-    assert ssh.commands[0] == "echo quest-ok"
+    assert ssh.commands[0].startswith("echo quest-ok")
     lines = "\n".join(x["line"] for x in c["lines"])
     assert "robot AR: http://127.0.0.1:8080" in lines and "stream: live" in lines
     assert http.post("/quest/down").status_code == 200
@@ -240,6 +240,68 @@ def test_quest_up_with_the_ar_view_off(env):
     env["http"].post("/quest/up")
     assert wait_ctl(env["http"])["rc"] == 0
     assert env["ssh"].quest_args() == ["run --no-viewer --scheme=body-frozen"]
+
+
+@pytest.fixture
+def lan_env(tmp_path, tmp_sock_dir, monkeypatch):
+    """The node with a path selection: the alias's address (an unresolvable name: Tailscale down) never answers; the
+    selection returns the headset on its LAN address (the fake headset on 127.0.0.1)."""
+    import robot_utils.nodes.quest_teleop.node as node_mod
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(node_mod, "ROUTE_RETRY_S", 0.3)
+    fake = FakeWbc(unix_path=os.path.join(tmp_sock_dir, "wbc.t.sock"))
+    wurl, wsrv, wth = serve(fake.app)
+    headset = FakeHeadsetServer()
+    ssh = FakeSsh()
+    routes, made = [], []
+
+    def select(alias):
+        routes.append(alias)
+        return quest_ctl.Route("lan", "127.0.0.1", via="recorded", hostkey_alias="[100.72.77.83]:8022",
+                               tried=[("tailscale", "100.72.77.83", "ssh config", False),
+                                      ("lan", "127.0.0.1", "recorded", True)])
+
+    def factory(host, route=None):
+        made.append((host, route))
+        return ssh
+    node = QuestTeleopNode(wurl, quest_host="quest-tailscale.invalid", quest_port=headset.port, ssh_host="quest",
+                           ar=":8080", runner_factory=factory, probe=ssh.probe, wait=3.0, route_select=select,
+                           lan_cache=quest_ctl.LanCache("quest", tmp_path))
+    url, srv, th = serve(create_app(node))
+    http = httpx.Client(base_url=url, timeout=10)
+    yield {"node": node, "http": http, "headset": headset, "ssh": ssh, "routes": routes, "made": made}
+    http.close()
+    stop((srv, th), (wsrv, wth))
+    headset.close()
+    fake.close()
+
+
+def test_quest_up_takes_the_lan_path_and_the_stream_and_ar_view_follow(lan_env):
+    http, ssh, made = lan_env["http"], lan_env["ssh"], lan_env["made"]
+    http.post("/quest/up")
+    c = wait_ctl(http)
+    assert c["rc"] == 0, c
+    host, route = made[-1]
+    assert host == "quest" and route.ssh_opts() == ["-o", "HostName=127.0.0.1",
+                                                    "-o", "HostKeyAlias=[100.72.77.83]:8022"]
+    assert c["route"]["path"] == "lan" and c["route"]["tried"][0]["answered"] is False
+    lines = "\n".join(x["line"] for x in c["lines"])
+    assert "headset path: LAN 127.0.0.1:8022 (recorded)" in lines
+    assert ssh.quest_args() == ["run --no-viewer --scheme=body-frozen --ar=http://127.0.0.1:8080"]
+    s = http.get("/state").json()
+    assert s["config"]["quest_host"] == "127.0.0.1"
+    assert wait_for(lambda: lan_env["headset"].n_clients == 1, 5)
+    assert any(e["msg"] == "headset path: lan 127.0.0.1 (was quest-tailscale.invalid)" and e["level"] == "warn"
+               for e in s["events"])
+
+
+def test_a_disconnected_stream_finds_the_lan_path_by_itself(lan_env):
+    """No quest up: the stream down for ROUTE_RETRY_S, the 1 Hz poll selects the path and the reader moves."""
+    assert wait_for(lambda: lan_env["headset"].n_clients == 1, 8)
+    assert lan_env["routes"] and lan_env["node"].quest_host == "127.0.0.1"
+    n = len(lan_env["routes"])
+    time.sleep(1.5)                                               # connected now: no more selections
+    assert len(lan_env["routes"]) == n
 
 
 def test_headset_commands_run_under_one_deadline():

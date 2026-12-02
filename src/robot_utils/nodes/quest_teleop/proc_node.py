@@ -368,6 +368,12 @@ class ProcQuestTeleopNode(QuestTeleopNode):
             raise KeyError(msg)
         raise RequestError(status or 500, msg)
 
+    def set_stream_host(self, host: str) -> None:
+        """The control process reads the headset from ``host`` from now on (a restart too)."""
+        self.quest_host = host
+        self._ctl_kw["quest_host"] = host
+        self._tell("stream_host", host)
+
     def _tell(self, kind: str, *args) -> None:
         """A command without waiting for its answer (the control process logs a refusal)."""
         port = self.port

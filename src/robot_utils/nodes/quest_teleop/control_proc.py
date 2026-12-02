@@ -425,6 +425,11 @@ class ControlNode(QuestTeleopNode):
                 self.phase = "stopped"
                 self.mapping = None
 
+    def cmd_stream_host(self, host: str):
+        """Another path to the headset (the server's route): the reader reconnects there."""
+        self.quest_host = host
+        self.reader.set_address(host)
+
     def cmd_set(self, name: str, *args):
         if name not in SETTERS:
             raise RequestError(404, f"unknown setting {name!r}")

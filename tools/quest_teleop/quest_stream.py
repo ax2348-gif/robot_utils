@@ -93,6 +93,20 @@ class QuestReader:
         self._thread.start()
         return self
 
+    def set_address(self, host: str, port: Optional[int] = None) -> None:
+        """Read from ``host`` from now on (another path to the headset): an open connection elsewhere is closed and
+        the reader reconnects (a new ``conn``: the gate's discontinuity)."""
+        new = (host, self.address[1] if port is None else port)
+        if new == self.address:
+            return
+        self.address = new
+        s = self._sock
+        if s is not None:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     def close(self) -> None:
         self._stop.set()
         s = self._sock
