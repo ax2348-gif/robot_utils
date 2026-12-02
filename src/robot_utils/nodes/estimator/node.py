@@ -72,18 +72,40 @@ class Upstream(threading.Thread):
                     "samples": self.count, "clock_offset": round(self.offset, 6),
                     "clock_uncertainty": None if self.uncertainty is None else round(self.uncertainty, 6)}
 
-    def _sync(self):
-        est = self._client.sync()
+    def _sync(self, client: Optional[NodeClient] = None):
+        est = (client or self._client).sync()
         with self.lock:
             self.offset, self.uncertainty = est.offset, est.uncertainty
+
+    def _resync(self, done: threading.Event):
+        """The clock re-sync every SYNC_EVERY_S on its own connection and thread, while the stream is read: done
+        inline (17 round trips to the upstream's /time) it paused the reading, >0.3 s when the Pi is loaded by
+        teleop, and the WBC held on "estimator pose is 0.31 s old" every 30 s per reader (2026-12-02)."""
+        client = None
+        try:
+            while not done.wait(SYNC_EVERY_S) and not self.stop.is_set():
+                try:
+                    if client is None:
+                        client = NodeClient.for_instance(self.url)
+                    self._sync(client)
+                except Exception as e:  # noqa: BLE001 - keep the last offset; the next round retries
+                    log.debug("%s: clock re-sync failed: %s", self.key, e)
+                    if client is not None:
+                        client.close()
+                    client = None
+        finally:
+            if client is not None:
+                client.close()
 
     def run(self):
         reported = None
         while not self.stop.is_set():
+            done: Optional[threading.Event] = None
             try:
                 self._client = NodeClient.for_instance(self.url)   # name -> socket (or URL)
                 self._sync()
-                next_sync = time.monotonic() + SYNC_EVERY_S
+                done = threading.Event()        # this connection's re-sync thread ends with it
+                threading.Thread(target=self._resync, args=(done,), name=f"sync-{self.key}", daemon=True).start()
                 dec = RowsDecoder()
                 with self.lock:
                     self.connected, self.error = True, None
@@ -92,6 +114,7 @@ class Upstream(threading.Thread):
                 reported = None
                 for h, p, _ in self._client.records(self.path, **self.params):
                     if self.stop.is_set():
+                        done.set()
                         return
                     rows = dec.decode(h, p)
                     if rows is not None and len(rows):
@@ -101,11 +124,10 @@ class Upstream(threading.Thread):
                             self.last_rx = now
                             self._times.extend([now] * len(rows))
                         self.out.put((self.key, rows, self.offset))
-                    if time.monotonic() > next_sync:
-                        next_sync = time.monotonic() + SYNC_EVERY_S
-                        self._sync()       # brief pause of reading; the socket buffers meanwhile
                 raise ConnectionError("stream ended")
             except Exception as e:   # unreachable, stream ended, bad data: report, retry
+                if done is not None:
+                    done.set()
                 msg = f"{type(e).__name__}: {e}"
                 with self.lock:
                     self.connected, self.error = False, msg

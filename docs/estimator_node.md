@@ -77,7 +77,8 @@ without the epoch columns (old recordings) still work, with the jump guard only.
 **odometry-only** pose (heading from the wheels) runs alongside for comparison:
 `omega_wheel − omega_imu` is wheel slip / scrub, and the two trails diverge when it builds up.
 
-**Clocks.** Each upstream is synced NTP-style (`GET /time`, every 30 s); its timestamps are
+**Clocks.** Each upstream is synced NTP-style (`GET /time`, every 30 s, on its own connection and thread beside the
+stream: inline it paused the reading >0.3 s on the Pi under teleop); its timestamps are
 mapped to this machine's clock (offset ≈ 0 when everything runs on the Pi). Output `t` is on
 the estimator host's `time.monotonic()`, i.e. the Pi's clock when run there.
 
