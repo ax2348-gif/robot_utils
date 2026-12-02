@@ -380,14 +380,15 @@ class GripperGains(BaseModel):
 
 
 class StictionOut(BaseModel):
-    """The stiction boost (nodes/arm/stiction.py): a torque toward the command while a joint is nearly still and its
-    MIT error is significant."""
+    """The stiction boost (nodes/arm/stiction.py): a torque toward the command, linear in the MIT error, faded out when
+    the joint moves fast."""
     enabled: bool = Field(description="On (the file's `enabled`).")
     torque: list[float] = Field(description="Per joint: the boost at full strength (Nm).")
-    e_on: list[float] = Field(description="Per joint: |q_cmd - q_mot| where it starts (rad).")
-    e_full: list[float] = Field(description="Per joint: where it is full (rad).")
-    v_still: float = Field(description="|qd| below this: full (rad/s).")
-    v_off: float = Field(description="|qd| above this: none (rad/s).")
+    e_on: list[float] = Field(description="Per joint: |q_cmd - q_mot| where it starts, linear from here (rad).")
+    e_full: list[float] = Field(description="Per joint: where it is full, capped beyond (rad).")
+    v_still: float = Field(description="The low-passed |qd| below this: full (rad/s).")
+    v_off: float = Field(description="Above this: none (rad/s).")
+    v_tau: float = Field(description="The |qd| low-pass time constant (s).")
 
 
 class GainsOut(BaseModel):

@@ -699,8 +699,14 @@ class ArmNode(JointStream, ArmRequests):
             g_goal, max_force, g_on = g.goal, g.max_force, self.g_servo
         tau_g = kin.gravity(r.q) * p.tau_scale
         kp, kd = (p.kp, p.kd) if self.servo else (np.zeros(N), np.zeros(N))
-        # the stiction boost (stiction.py): servoing only, from the MIT loop's own error and the motor velocity
-        tau_s = p.stiction(q_cmd, r.q_mot, r.qd) if (self.servo and p.stiction is not None) else np.zeros(N)
+        # the stiction boost (stiction.py): servoing only, from the MIT loop's own error and the motor velocity (its
+        # velocity low-pass restarts with each servo engagement)
+        if self.servo and p.stiction is not None:
+            tau_s = p.stiction(q_cmd, r.q_mot, r.qd, DT)
+        else:
+            tau_s = np.zeros(N)
+            if p.stiction is not None:
+                p.stiction.reset()
         self._tau_s = tau_s
         if g_on:      # holding its goal; the force limit in contact (gripper.holding)
             gc = gripper_holding(g_goal, max_force, r.g_q, r.g_q_mot, r.g_qd, p.g_kp, p.g_kd, now,

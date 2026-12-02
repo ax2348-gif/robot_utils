@@ -75,11 +75,13 @@ Each tick:
 3. Floating: kp = kd = 0, no position or velocity reference.
 4. Gravity, whenever the motors are on: `tau = g(q_out) · tau_scale` (profile; 0.84 on joints 4, 5). Servoing,
    plus the **stiction boost** when the hardware file has one (`stiction:`; the OpenArm's): per joint a torque
-   toward the command while the joint is nearly still (`|qd|` < `v_still`, gone above `v_off`) and its MIT error
-   `|q_cmd − q_mot|` is past `e_on` (full at `e_full`), `torque` below the joint's static friction (OpenArm: 0.8 ×
-   Anvil's identified friction). Joint space only (nodes/arm/stiction.py). Without it the soft kp left
-   friction / kp of error before a joint moved: the OpenArm's hand stalled ~6 mm short of fine moves (2026-12-02);
-   in the dynamic sim with that friction, slow joint ramps track to ~0.003 rad instead of 0.010–0.027. Streamed per
+   toward the command, linear in the MIT error `|q_cmd − q_mot|` from `e_on` (one encoder count) to full at `e_full`
+   (3 mrad), capped beyond; faded out between `v_still` and `v_off` (0.15 → 0.4 rad/s) of the low-passed `|qd|`
+   (`v_tau` 50 ms): fast motion's lag is not stiction. `torque` below the joint's static friction (OpenArm: 0.8 ×
+   Anvil's identified friction). Joint space only (nodes/arm/stiction.py). Without it the soft kp left friction / kp
+   of error before a joint moved (the OpenArm's hand stalled ~6 mm short of fine moves, 2026-12-02); a first version
+   gated on the raw `|qd|` (quantized, never 0, noisy) flipped 10–23 times a second: a tremble. Sim with Anvil's
+   friction and the robot's sensing: slow ramps 0.013–0.027 → ~0.003 rad (J4 0.0055), no torque jumps. Streamed per
    joint (`j<i>_tau_s`, in `tau_est`); `GET /gains` `stiction`.
 5. One MIT frame per motor; the gripper's own command (below) unless it is in damping.
 6. Publish one state row.

@@ -28,7 +28,7 @@ python -m robot_utils.nodes.arm --name arm_left --robot openarm_bimanual      # 
 - **Limits:** the per-arm URDF's (J1 Enactic's window, J6 Anvil's per side); torques `arm_type.yaml` `torque_max`,
   never above the models' (DM8009 40 N m, DM4340 27, DM4310 7).
 - **Gravity:** the per-arm URDF, gravity -z in base_link (the torso mount); `tau_scale` 0.85 on every joint (the owner's estimate on the real arm; the full model torque overcompensated), not yet measured per joint.
-- **Stiction boost:** each hardware file's `stiction:` (docs/arm.md): 0.8 × Anvil's identified joint friction (the URDF's `<dynamics friction>`), when a joint is nearly still with its MIT error past 1–3 mrad; the soft kp alone left the hand ~6 mm short of fine moves.
+- **Stiction boost:** each hardware file's `stiction:` (docs/arm.md): 0.8 × Anvil's identified joint friction (the URDF's `<dynamics friction>`), linear in the MIT error (full at 3 mrad), faded out above 0.15–0.4 rad/s of filtered joint speed; the soft kp alone left the hand ~6 mm short of fine moves.
 
 Gains (the hardware file; the sim keeps `arm_type.yaml`'s): two profiles, `soft` (production, the default on hardware,
 2026-12-01) and `safe` (the file's own gains, the fallback: `--profile safe` or the arm page). `soft` is the file's
