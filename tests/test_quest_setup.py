@@ -375,6 +375,7 @@ def test_lan_turns_the_listener_on_records_its_host_key_and_a_rerun_changes_noth
 
 
 def test_lan_on_an_older_runtime_says_what_is_needed(tmp_path, monkeypatch):
+    monkeypatch.setattr(Q, "RUNTIME_VERSION", "1.7.1")              # a pin before the LAN listener: kept as it is
     hs = FakeHeadset(runtime="1.7.1")
     w = wizard(tmp_path, monkeypatch, hs, lan=True)
     assert w.run_all() == 1 and "lan" not in hs.writes
