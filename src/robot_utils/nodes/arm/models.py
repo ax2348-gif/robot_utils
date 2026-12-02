@@ -379,6 +379,17 @@ class GripperGains(BaseModel):
     kd: float = Field(description="Gripper damping gain (Nm·s/rad).")
 
 
+class StictionOut(BaseModel):
+    """The stiction boost (nodes/arm/stiction.py): a torque toward the command while a joint is nearly still and its
+    MIT error is significant."""
+    enabled: bool = Field(description="On (the file's `enabled`).")
+    torque: list[float] = Field(description="Per joint: the boost at full strength (Nm).")
+    e_on: list[float] = Field(description="Per joint: |q_cmd - q_mot| where it starts (rad).")
+    e_full: list[float] = Field(description="Per joint: where it is full (rad).")
+    v_still: float = Field(description="|qd| below this: full (rad/s).")
+    v_off: float = Field(description="|qd| above this: none (rad/s).")
+
+
 class GainsOut(BaseModel):
     """A gain profile (GET /gains, POST /profile)."""
     name: Literal["soft", "safe"] = Field(description="`soft` (production) or `safe` (debug).")
@@ -387,6 +398,7 @@ class GainsOut(BaseModel):
     kd: list[float] = Field(description="Damping gain per joint (6, Nm·s/rad).")
     gripper: GripperGains
     tau_scale: list[float] = Field(description="Gravity feedforward scale per joint (6; 1 = the model's torque).")
+    stiction: Optional[StictionOut] = Field(None, description="The stiction boost of the arm's hardware file; null: none.")
 
 
 class SpeedLimits(BaseModel):

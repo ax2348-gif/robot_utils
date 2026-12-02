@@ -115,6 +115,19 @@ gravity_compensation:
   # joint (the reBot's was: 0.84 on two joints). The sim keeps 1.0 (its physics has the model's masses).
   tau_scale: [0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85]
 
+stiction:
+  # the stiction boost (nodes/arm/stiction.py), every profile: a torque toward the command while a joint is nearly
+  # still (|qd| < v_still, gone above v_off) and its MIT error |q_cmd - q_mot| is past e_on (full at e_full). torque
+  # = 0.8 x Anvil's identified joint friction (anvil URDF <dynamics friction>, this arm: 0.541, 0.541, 0.411, 1.09, 0.125, 0.126, 0.0968
+  # Nm): below the static friction, so it never drives a joint alone. Without it the soft profile's kp left
+  # friction / kp of error before a joint moved (2026-12-02: the hand stalled ~6 mm short on fine moves; the dynamic
+  # sim with this friction: 3-6 mm on 1-3 mm/s hand moves, ~1 mm with the boost)
+  torque: [0.433, 0.433, 0.329, 0.872, 0.100, 0.101, 0.077]
+  e_on: 0.001
+  e_full: 0.003
+  v_still: 0.02
+  v_off: 0.06
+
 # Gain profiles besides "safe" (this file's own MIT gains above): per-joint kp / kd overrides, resolved by
 # robots/arm_types.py hw_config into a file of their own. "soft" is production and the arm node's default on hardware
 # (the owner, 2026-12-01): J1-J4 kp 40 with Anvil's teleop kd 3.0 (anvil-loader; arm_type.yaml notes), J5-J7 as safe,

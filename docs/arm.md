@@ -73,7 +73,14 @@ Each tick:
    passes zero freely, only its part past zero is limited. Which joints were held back is streamed
    per joint (`j<i>_acc_lim`). `joint_acc` is configurable (`POST /limits`, within the hard caps).
 3. Floating: kp = kd = 0, no position or velocity reference.
-4. Gravity, whenever the motors are on: `tau = g(q_out) · tau_scale` (profile; 0.84 on joints 4, 5).
+4. Gravity, whenever the motors are on: `tau = g(q_out) · tau_scale` (profile; 0.84 on joints 4, 5). Servoing,
+   plus the **stiction boost** when the hardware file has one (`stiction:`; the OpenArm's): per joint a torque
+   toward the command while the joint is nearly still (`|qd|` < `v_still`, gone above `v_off`) and its MIT error
+   `|q_cmd − q_mot|` is past `e_on` (full at `e_full`), `torque` below the joint's static friction (OpenArm: 0.8 ×
+   Anvil's identified friction). Joint space only (nodes/arm/stiction.py). Without it the soft kp left
+   friction / kp of error before a joint moved: the OpenArm's hand stalled ~6 mm short of fine moves (2026-12-02);
+   in the dynamic sim with that friction, slow joint ramps track to ~0.003 rad instead of 0.010–0.027. Streamed per
+   joint (`j<i>_tau_s`, in `tau_est`); `GET /gains` `stiction`.
 5. One MIT frame per motor; the gripper's own command (below) unless it is in damping.
 6. Publish one state row.
 

@@ -37,9 +37,10 @@ _GRIP = [("g_gap", "m"), ("g_gap_cmd", "m"), ("g_gap_goal", "m"), ("g_qd", "rad/
 _MOTION = [("motion_id", "id"), ("phase", "enum"), ("progress", "")]
 _JAM = [("jam", "bool")]   # appended: existing columns keep their positions
 _MEAS = [("t_meas", "s"), ("t_meas_mot", "s")]   # appended
-_STREAM = [("stream_seq", "count"), ("stream_age", "s"), ("stream_lat", "s")]   # appended last
+_STREAM = [("stream_seq", "count"), ("stream_age", "s"), ("stream_lat", "s")]   # appended
+_STIC = [(f"j{i}_tau_s", "Nm") for i in range(1, N + 1)]                         # appended last
 _ALL = (_BASE + [(f"j{i}_{n}", u) for i in range(1, N + 1) for n, u in JOINT_COLS] + _TCP + _GRIP + _MOTION + _JAM
-        + _MEAS + _STREAM)
+        + _MEAS + _STREAM + _STIC)
 FIELDS = [n for n, _ in _ALL]
 UNITS = [u for _, u in _ALL]
 COL = {n: i for i, n in enumerate(FIELDS)}
@@ -56,8 +57,9 @@ FIELD_DOC = {
     "j<i>_q_cmd / qd_ff": "position command and the MIT velocity reference (track: the twist's joint velocity while fresh; planned motions: the trajectory's) (NaN when not servoing)",
     "j<i>_acc_lim": "1 if the acceleration limit held back an increase of this joint's commanded speed this tick",
     "j<i>_e_mot": "q_cmd - q_mot: the error the motor's MIT loop sees",
-    "j<i>_tau_est": "kp*e_mot + kd*(qd_ff - qd) + tau_g: torque the MIT law applies",
+    "j<i>_tau_est": "kp*e_mot + kd*(qd_ff - qd) + tau_g + tau_s: torque the MIT law applies",
     "j<i>_tau_g": "gravity feedforward (whenever the motors are on)",
+    "j<i>_tau_s": "the stiction boost added to the feedforward this tick (stiction.py; 0 without one or not servoing)",
     "j<i>_status": "Damiao status code (1 enabled, 0 disabled, >= 8 fault)",
     "x..qw": "TCP pose from the output encoders, arm frame (quaternion x, y, z, w)",
     "cmd_x..z": "TCP position of q_cmd",
@@ -83,7 +85,8 @@ FIELD_DOC = {
 
 def tick_row(now: float, base: list, r, kin, profile, q_cmd: Optional[np.ndarray], v_cmd: np.ndarray,
              acc_lim: np.ndarray, tau_g, goal: Optional[pin.SE3], gripper, g_est: dict, g_live: bool,
-             motion, jam: bool, stream: tuple = (math.nan, math.nan, math.nan)) -> tuple[np.ndarray, np.ndarray]:
+             motion, jam: bool, stream: tuple = (math.nan, math.nan, math.nan),
+             tau_s: Optional[np.ndarray] = None) -> tuple[np.ndarray, np.ndarray]:
     """One tick's telemetry row (FIELDS) and the TCP Jacobian at the measured pose (for the jacobian channel).
 
     ``base``: the _BASE columns' values, in order. ``r``: the reading. ``q_cmd``: the command while servoing
@@ -91,7 +94,8 @@ def tick_row(now: float, base: list, r, kin, profile, q_cmd: Optional[np.ndarray
     ``tau_g``: the gravity feedforward (None with the motors off). ``goal``: the source's goal pose.
     ``gripper``: the Gripper, ``g_est`` the force-limit estimates (``tau_est``, ``force``, ``demand``, ``ff``,
     ``limiting``), ``g_live``: the gripper holding with the motors on. ``motion``: the motion in force or
-    the last one (or None). ``jam``: a jam in force. ``stream``: (stream_seq, stream_age, stream_lat)."""
+    the last one (or None). ``jam``: a jam in force. ``stream``: (stream_seq, stream_age, stream_lat).
+    ``tau_s``: the stiction boost sent (None with the motors off)."""
     nan = math.nan
     row = np.full(len(FIELDS), nan)
     row[:len(_BASE)] = base
@@ -102,7 +106,7 @@ def tick_row(now: float, base: list, r, kin, profile, q_cmd: Optional[np.ndarray
         if q_cmd is not None:
             qc, vc = q_cmd[i], v_cmd[i]
             e = qc - r.q_mot[i]
-            te = p.kp[i] * e + p.kd[i] * (vc - r.qd[i]) + tg
+            te = p.kp[i] * e + p.kd[i] * (vc - r.qd[i]) + tg + (tau_s[i] if tau_s is not None else 0.0)
             al = float(acc_lim[i])
         else:
             qc = vc = e = al = nan
@@ -137,6 +141,8 @@ def tick_row(now: float, base: list, r, kin, profile, q_cmd: Optional[np.ndarray
     row[COL["jam"]] = float(jam)
     row[COL["t_meas"]], row[COL["t_meas_mot"]] = r.t_meas, r.t_meas_mot
     row[COL["stream_seq"]:COL["stream_seq"] + 3] = stream
+    if tau_s is not None:
+        row[COL["j1_tau_s"]:COL["j1_tau_s"] + N] = tau_s
     return row, J
 
 

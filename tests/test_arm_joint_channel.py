@@ -478,7 +478,10 @@ def test_row_latency_columns(rig):
     row = rig.row()
     assert row["stream_lat"] == pytest.approx(DT, abs=1e-9)   # computed from the previous tick's state
     assert row["stream_age"] == pytest.approx(DT, abs=1e-9)
-    assert list(FIELDS[-3:]) == ["stream_seq", "stream_age", "stream_lat"] and COL["stream_lat"] == len(FIELDS) - 1
+    # the joint channel's columns, then the stiction boost's (appended after them)
+    k = COL["stream_seq"]
+    assert list(FIELDS[k:k + 3]) == ["stream_seq", "stream_age", "stream_lat"]
+    assert all(f.endswith("_tau_s") for f in FIELDS[k + 3:]) and FIELDS[k + 3] == "j1_tau_s"
 
 
 def test_sources_append_only():

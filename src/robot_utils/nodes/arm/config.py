@@ -36,6 +36,7 @@ import yaml
 # The arm type of this process (robots/arm_types.py: the arm node's __main__ sets it in the environment before
 # importing the rest; None = the reBot, rebot_ctl's config): another type gives N, the gains and the limits below.
 from ...robots.arm_types import current as _current_type
+from .stiction import Stiction
 ARM_TYPE = _current_type()
 
 N = 6 if ARM_TYPE is None else int(ARM_TYPE["dof"])   # arm joints (the gripper is separate); defined here only:
@@ -129,17 +130,20 @@ class Profile:
     g_kp: float
     g_kd: float
     tau_scale: np.ndarray
+    stiction: Optional["Stiction"] = None      # the stiction boost (stiction.py; the file's ``stiction:``), or none
 
     def public(self) -> dict:
         return {"name": self.name, "file": self.file, "kp": self.kp.tolist(), "kd": self.kd.tolist(),
-                "gripper": {"kp": self.g_kp, "kd": self.g_kd}, "tau_scale": self.tau_scale.tolist()}
+                "gripper": {"kp": self.g_kp, "kd": self.g_kd}, "tau_scale": self.tau_scale.tolist(),
+                "stiction": None if self.stiction is None else self.stiction.public()}
 
 
 def load_profile(name: str) -> Profile:
     if ARM_TYPE is not None and not HW_YAML:      # another arm type, simulated: its gains (one profile for every name)
         t = ARM_TYPE
         return Profile(name, f"arm type {t['name']}", np.array(t["kp"], float), np.array(t["kd"], float),
-                       float(t["g_kp"]), float(t["g_kd"]), np.array(t["tau_scale"], float))
+                       float(t["g_kp"]), float(t["g_kd"]), np.array(t["tau_scale"], float),
+                       Stiction.from_config(t.get("stiction"), N))
     if name not in PROFILES:
         raise ValueError(f"unknown gain profile {name!r} (one of {', '.join(PROFILES)})")
     from reBotArm_control_py.actuator.rebotarm import _resolve_hw_cfg_path, load_cfg
@@ -150,7 +154,8 @@ def load_profile(name: str) -> Profile:
     raw = yaml.safe_load(_resolve_hw_cfg_path(file).read_text()) or {}
     scale = (raw.get("gravity_compensation") or {}).get("tau_scale") or [1.0] * N
     return Profile(name, file, np.array([j.kp for j in arm], float), np.array([j.kd for j in arm], float),
-                   float(joints["gripper"].kp), float(joints["gripper"].kd), np.array(scale[:N], float))
+                   float(joints["gripper"].kp), float(joints["gripper"].kd), np.array(scale[:N], float),
+                   Stiction.from_config(raw.get("stiction"), N))
 
 
 # the hard joint caps: the reBot's, or the arm type's

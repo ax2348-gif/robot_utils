@@ -219,6 +219,7 @@ class ArmNode(JointStream, ArmRequests):
         self.overruns = 0
         self._limited = False
         self._goal_pose: Optional[pin.SE3] = None
+        self._tau_s = np.zeros(N)                # the stiction boost sent this tick (Nm per joint)
         self._g = {"tau_est": math.nan, "force": math.nan, "demand": math.nan, "ff": 0.0, "limiting": False, "tau_g": None}
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
@@ -698,6 +699,9 @@ class ArmNode(JointStream, ArmRequests):
             g_goal, max_force, g_on = g.goal, g.max_force, self.g_servo
         tau_g = kin.gravity(r.q) * p.tau_scale
         kp, kd = (p.kp, p.kd) if self.servo else (np.zeros(N), np.zeros(N))
+        # the stiction boost (stiction.py): servoing only, from the MIT loop's own error and the motor velocity
+        tau_s = p.stiction(q_cmd, r.q_mot, r.qd) if (self.servo and p.stiction is not None) else np.zeros(N)
+        self._tau_s = tau_s
         if g_on:      # holding its goal; the force limit in contact (gripper.holding)
             gc = gripper_holding(g_goal, max_force, r.g_q, r.g_q_mot, r.g_qd, p.g_kp, p.g_kd, now,
                                  self._g_contact, self.settings.gripper)
@@ -708,7 +712,7 @@ class ArmNode(JointStream, ArmRequests):
         self._g = {"tau_est": gc.tau_est, "force": gc.applied, "demand": gc.demand, "ff": gc.ff,
                    "limiting": gc.limiting, "tau_g": tau_g}
         try:
-            self.bus.send(q_cmd, qd_ff, kp, kd, tau_g, gc.q, 0.0, gc.kp, gc.kd, gc.ff, gripper=self.g_motor_on)
+            self.bus.send(q_cmd, qd_ff, kp, kd, tau_g + tau_s, gc.q, 0.0, gc.kp, gc.kd, gc.ff, gripper=self.g_motor_on)
         except BusError as e:
             self._fault(str(e))
             return
@@ -899,7 +903,7 @@ class ArmNode(JointStream, ArmRequests):
                 (now - tr.t) if tr and tr.twist is not None else nan, self.read_age, self.read_misses]
         row, J = tick_row(now, base, r, kin, self.profile, q_cmd, v_cmd, acc_lim,
                           self._g.get("tau_g") if on else None, goal, g, self._g, on and g_on, m,
-                          self.jam_active is not None, stream)
+                          self.jam_active is not None, stream, self._tau_s if on else None)
         self.hub.publish_rows(row[None], "tick")
         self.hub.publish_rows(np.concatenate([[now], J.reshape(-1)])[None], "jacobian")
 
