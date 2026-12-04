@@ -18,7 +18,9 @@ targets never move the base.
    that it pushes out fixed, the lean re-projected), shortened to stay inside the limits; the total scaled to
    ≤ π/4 per joint, clipped. Converged within ``residual_m`` / ``residual_rad`` (no step if already); ended short with
    a joint on its limit: solved again from ``rest_q``, kept if that converges (iterations add).
-2. One posture step a tick on the solution: ``elbow_mode`` ``anvil``: ``g (I - J⁺J)(rest - q)``, none below 1e-6 rad,
+   The controller's per-tick solve has no lean (Anvil's EePoseController solves with ``rest_gain`` 0: measured).
+2. One posture step a tick on the solution: ``elbow_mode`` ``anvil``: ``g (I - J⁺J)(rest - q)``, none below 1e-6 rad
+   per 2 ms (theirs),
    scaled so every joint origin moves ≤ ``floor`` dt; ``humanlike``: the WBC's human-like attractors
    (``wbc/humanlike.py``: the swivel model + the operator's elbow hint), in the damped null space.
 3. The walk (Anvil's): the command moves along the joint-space line to the solution, scaled so every joint origin's
@@ -330,7 +332,7 @@ class IkController(QPController):
             # Anvil's: g (I - J+ J)(rest - q), exact pseudo-inverse; nothing below the deadband; every joint origin
             # within floor dt
             ln = self.posture_gain() * (np.eye(len(qa)) - np.linalg.pinv(J) @ J) @ (self.rest(name) - qa)
-            if float(np.max(np.abs(ln))) < POSTURE_DEADBAND:
+            if float(np.max(np.abs(ln))) < POSTURE_DEADBAND * ANVIL_LOOP_HZ * dt:   # theirs per 2 ms tick
                 return qa
             arms = {k: e_.q_cmd for k, e_ in snap.ees.items()}
             ln = ln * self._chord_scale(snap.base, arms, name, qa, ln, s.floor * dt)
@@ -367,9 +369,11 @@ class IkController(QPController):
             seed = np.asarray(e.q_meas, float) if e.q_meas is not None and np.all(np.isfinite(e.q_meas)) else q_cmd
         else:
             seed = self.sol[name]
-        lean = s.elbow_mode == "anvil" or name not in self.human.arms
-        rest = self.rest(name) if lean else np.asarray(e.posture, float)[:n]
-        r = solve_ik(m, snap.base, {**arms, name: seed}, name, tg.p, tg.R, s, rest, lean=lean)
+        anvil = s.elbow_mode == "anvil" or name not in self.human.arms
+        rest = self.rest(name) if anvil else np.asarray(e.posture, float)[:n]
+        # the tick's solve leans nowhere (Anvil's EePoseController solves with rest_gain 0, measured): the posture
+        # step below does all the leaning; rest stays the restart point
+        r = solve_ik(m, snap.base, {**arms, name: seed}, name, tg.p, tg.R, s, rest, lean=False)
         qa = r.q
         if n > 6:                                                    # one posture step a tick
             qa = self._posture_step(snap, name, e, m.config(snap.base, {**arms, name: qa}), qa, diag, dt)
