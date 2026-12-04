@@ -143,13 +143,7 @@ class SwerveDrive:
         with self._lock:
             self._command_time = -math.inf
 
-    @property
-    def transport_lost(self) -> bool:
-        """The loop stopped because the adapter went away (an OSError: the serial port vanished, I/O error, ...)."""
-        return isinstance(self.error, OSError)
-
     def close(self) -> None:
-        """Stop the loop and release the SPARKs; tolerates a dead adapter (its bus is closed instead of disabled)."""
         self._running = False
         self._thread.join()
         t = self._status_thread
@@ -157,24 +151,9 @@ class SwerveDrive:
             t.join(timeout=2)
         if self.bus.__dict__.get("send") == self._send:
             del self.bus.send   # back to CANBus.send
-        if getattr(self.bus, "_running", True):          # a bus closed after a lost adapter: nothing to disable
-            try:
-                self.bus.disable()
-            except Exception as e:  # noqa: BLE001 - the adapter may be gone
-                log.warning("swerve: disabling on close failed: %s", e)
-                self._close_bus()
+        self.bus.disable()
         for spark in self.drives + self.steers:
             spark.close()
-        if self.transport_lost:
-            self._close_bus()
-
-    def _close_bus(self) -> None:
-        """Close the shared bus (its receive thread and the adapter), so the next SparkFlex opens a fresh one: the
-        cached CANBus keeps a dead serial fd otherwise (CANBus.get returns it while it is running)."""
-        try:
-            self.bus.close()
-        except Exception as e:  # noqa: BLE001 - closing a vanished port raises; the bus is marked closed first
-            log.warning("swerve: closing the bus: %s", e)
 
     def _configure_status_frames(self) -> None:
         for sparks, keep, off in ((self.drives, PeriodicFrame.STATUS_2, PeriodicFrame.STATUS_5),
@@ -352,17 +331,7 @@ class SwerveDrive:
         except Exception as e:  # never leave the motors enabled after a crash
             self._batch = None
             self.error = e
-            try:
-                self.bus.disable()
-            except Exception as e2:  # noqa: BLE001 - the adapter is gone: the motors time out on their own
-                log.warning("swerve: disabling after the loop error failed: %s", e2)
-            if isinstance(e, OSError):
-                # the adapter went away (2026-12-04: the kernel disabled its USB port, "EMI?"): close the bus now
-                # (stops its receive thread's EIO spam; the SPARKs time out without heartbeats) so a reset or the
-                # node's reconnect opens the port afresh
-                log.error("swerve: the adapter went away: %s", e)
-                self._close_bus()
-                return
+            self.bus.disable()
             raise
 
 

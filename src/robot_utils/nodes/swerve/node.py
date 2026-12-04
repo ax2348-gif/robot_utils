@@ -106,8 +106,6 @@ AUTO_INTERVAL_S = 600.0   # default: rebase automatically when the last one is o
 AUTO_STILL_S = 1.0        # ... and the base has been stationary this long
 AUTO_RETRY_S = 10.0       # s after a failed automatic rebase before the next attempt
 DRIVE_MAX_AGE = 0.1       # s: an older STATUS_2 is not a reading
-RECONNECT_WATCH_S = 0.5   # s: how often the watcher looks for a lost adapter
-RECONNECT_RETRY_S = 2.0   # s between attempts to reopen it
 
 
 @dataclass(frozen=True)
@@ -187,56 +185,10 @@ class SwerveNode:
         self._motion: Optional[str] = "no drive readings yet"   # why the base is not stationary
         self._wants_motion = False               # this tick's command is non-zero (even if held)
         self._max_abs_pos: Optional[float] = None
-        # the adapter watcher (start()): a drive whose loop lost its adapter is rebuilt on its own, ending disabled
-        self._watch_stop = threading.Event()
-        self._watcher: Optional[threading.Thread] = None
-        self._lost: Optional[str] = None          # why the adapter was lost, while reconnecting
-        self.reconnects = 0
-        self._drive_lock = threading.Lock()       # the watcher's rebuild vs reset()
 
     # -- lifecycle (blocking: call from a worker thread) -------------------------------------------
 
     def start(self) -> None:
-        self._open()
-        if self._watcher is None:
-            self._watcher = threading.Thread(target=self._watch, name="swerve adapter watch", daemon=True)
-            self._watcher.start()
-
-    def _watch(self) -> None:
-        """Reopen a lost adapter (docs/swerve_node.md "Adapter lost"): the loop ended on an OSError (the serial port
-        vanished: 2026-12-04 the kernel disabled its USB port on link errors, "EMI?", and it came back as another
-        ttyACM). The drive is closed (its bus too) and rebuilt from the interface (the by-id path follows the new
-        device) every RECONNECT_RETRY_S until it runs; the node ends **disabled**: the holder enables again."""
-        next_try = 0.0
-        while not self._watch_stop.wait(RECONNECT_WATCH_S):
-            with self._drive_lock:
-                next_try = self._watch_once(next_try)
-
-    def _watch_once(self, next_try: float) -> float:
-        d = self.drive
-        if d is not None and d.transport_lost and self._lost is None:
-            self._lost = f"{type(d.error).__name__}: {d.error}"
-            self._disable(f"adapter lost ({self._lost}): stopped and disabled")
-            self.events.add(f"adapter lost: {self._lost}; reconnecting", "error")
-            try:
-                d.close()
-            except Exception as e:  # noqa: BLE001
-                self.events.add(f"closing the lost drive: {e}", "warn")
-            self.drive, self.drive_error = None, f"adapter lost, reconnecting: {self._lost}"
-            next_try = time.monotonic()
-        if self._lost is not None and self.drive is None and time.monotonic() >= next_try:
-            self._open(quiet=True)
-            if self.drive is not None:
-                self.reconnects += 1
-                self.events.add(f"adapter back: drive running again on {self.interface} (reconnect "
-                                f"{self.reconnects}; disabled: enable again)", "warn")
-                self._lost = None
-            else:
-                self.drive_error = f"adapter lost, reconnecting: {self._lost} (last try: {self.drive_error})"
-                next_try = time.monotonic() + RECONNECT_RETRY_S
-        return next_try
-
-    def _open(self, quiet: bool = False) -> None:
         try:
             self.drive = SwerveDrive(self.interface, pre_tick=self._pre_tick, on_tick=self._on_tick,
                                      status_period_ms=self.status_period_ms)
@@ -245,13 +197,9 @@ class SwerveNode:
             self._rt_reported = False
         except Exception as e:
             self.drive, self.drive_error = None, f"{type(e).__name__}: {e}"
-            if not quiet:
-                self.events.add(f"drive failed to start: {self.drive_error}", "error")
+            self.events.add(f"drive failed to start: {self.drive_error}", "error")
 
     def close(self) -> None:
-        self._watch_stop.set()
-        if self._watcher is not None:
-            self._watcher.join(timeout=2)
         if self.drive is not None:
             self.drive.close()
             self.drive = None
@@ -259,10 +207,6 @@ class SwerveNode:
     def reset(self, token: Optional[str]) -> None:
         """Rebuild the drive (after a loop error or a failed start). Holder only; ends disabled."""
         self.lease.check(token)
-        with self._drive_lock:
-            self._reset()
-
-    def _reset(self) -> None:
         self.enabled = False
         self.slot.clear()
         if self.drive is not None:
@@ -271,13 +215,12 @@ class SwerveNode:
             except Exception as e:   # the bus may already be gone
                 self.events.add(f"closing the old drive: {e}", "warn")
             self.drive = None
-        self._lost = None
-        self._open()
+        self.start()
 
     @property
     def status(self) -> str:
         if self.drive is None:
-            return "reconnecting" if self._lost else "no drive" if self.drive_error else "starting"
+            return "no drive" if self.drive_error else "starting"
         if self.drive.error is not None:
             return "error"
         return "running"
@@ -637,8 +580,7 @@ class SwerveNode:
         recent = self.hub.recent(101, "tick")
         rate = (len(recent) - 1) / (recent[-1, 0] - recent[0, 0]) if len(recent) > 10 and recent[-1, 0] > recent[0, 0] else None
         return {
-            "state": self.status,      # starting | running | error | reconnecting | no drive
-            "reconnects": self.reconnects,   # adapters reopened by the watcher since the node started
+            "state": self.status,      # starting | running | error | no drive
             "error": self.drive_error or self._loop_error(),
             "interface": self.interface,
             "enabled": self.enabled,
