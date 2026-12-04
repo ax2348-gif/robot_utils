@@ -69,6 +69,11 @@ class IkSettings:
     tcp_max_mps: float = 1.5               # m/s: the TCP speed cap of the walk (Anvil's OpenArm v2: 1.5)
     vel_ff: float = 1.0                    # share of the command's rate sent as its velocity (Anvil's default: 0)
     k_base: float = 2.0                    # 1/s: base pose / heading error gain
+    # the base's position dead zone (m): replaces the hint's own `tol` (quest_teleop sends 0.10 m, the WBC's); and
+    # the hint's linear velocity feedforward is zero below base_ff_min (m/s): head sway while clutched no longer
+    # makes the swerve re-steer back and forth (the owner, 2026-12-04: "the swerve chatters when clutched")
+    base_deadzone_m: float = 0.02
+    base_ff_min: float = 0.02
 
     def check(self) -> "IkSettings":
         if self.elbow_mode not in ("humanlike", "anvil"):
@@ -85,8 +90,10 @@ class IkSettings:
             raise ValueError("rest_gain: 0..1")
         if not 0.0 <= self.vel_ff <= 1.0:
             raise ValueError("vel_ff: 0..1")
-        if not (math.isfinite(self.k_base) and self.k_base >= 0):
-            raise ValueError("k_base: finite, >= 0")
+        for k in ("k_base", "base_deadzone_m", "base_ff_min"):
+            v = getattr(self, k)
+            if not (math.isfinite(v) and v >= 0):
+                raise ValueError(f"{k}: finite, >= 0")
         for k, v in self.rest_q.items():
             if not np.all(np.isfinite(np.asarray(v, float))):
                 raise ValueError(f"rest_q {k}: finite numbers")
@@ -124,8 +131,9 @@ class IkSettings:
         return d
 
 
-# Presets (``POST /ik/settings {"preset": ...}``): whole sets over the current settings (k_base, the base's, is kept)
-_IK_DEFAULT = {k: v for k, v in asdict(IkSettings()).items() if k != "k_base"}
+# Presets (``POST /ik/settings {"preset": ...}``): whole sets over the current settings (the base's keys are kept)
+_BASE_KEYS = ("k_base", "base_deadzone_m", "base_ff_min")
+_IK_DEFAULT = {k: v for k, v in asdict(IkSettings()).items() if k not in _BASE_KEYS}
 PRESETS = {
     "defaults": _IK_DEFAULT,
     # Anvil's teleop arm layer as their SDK runs it (measured 2026-12-03): their elbow rule and rest pose (rest_q
@@ -296,9 +304,11 @@ class IkController(QPController):
         if v_ref is None and p_ref is None and yaw_ref is None:          # free: no reference, brake
             return self._step_toward(snap.base_prev, np.zeros(3), accel, dt), "no reference"
         v = np.zeros(3) if v_ref is None else np.asarray(v_ref, float).copy()
+        if math.hypot(v[0], v[1]) < self.ik.base_ff_min:          # head sway: no linear feedforward
+            v[:2] = 0.0
         k = self.ik.k_base
         if p_ref is not None:
-            v[:2] += k * shrink(np.asarray(p_ref) - [x, y], tol_p)
+            v[:2] += k * shrink(np.asarray(p_ref) - [x, y], self.ik.base_deadzone_m)
         if yaw_ref is not None:
             v[2] += k * shrink(wrap(yaw_ref - yaw), tol_y)
         c, s_ = math.cos(yaw), math.sin(yaw)

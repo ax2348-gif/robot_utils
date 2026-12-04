@@ -167,7 +167,7 @@ def test_base_hint_pose_with_feedforward(wmodel):
                                                                "heading": {"yaw": 0.2, "frame": "world", "tol": 0.0}}})
     for _ in range(600):
         r.step({})
-    assert np.allclose(r.base, [0.2, 0.1, 0.2], atol=5e-3), r.base
+    assert np.linalg.norm(r.base[:2] - [0.2, 0.1]) <= 0.021 and abs(r.base[2] - 0.2) < 5e-3, r.base   # 2 cm dead zone
 
 
 def test_anvil_elbow_leans_to_rest_with_the_hand_still(wmodel):
@@ -244,3 +244,19 @@ def test_presets():
     assert (b.elbow_mode, b.vel_ff, b.floor, b.k_base) == ("humanlike", 1.0, 0.2, 3.0)
     with pytest.raises(ValueError):
         s.updated({"preset": "nope"})
+
+
+def test_base_deadzone_and_feedforward_floor(wmodel):
+    """Clutched (hint) with head sway: a feedforward under 2 cm/s and a pose error inside 2 cm command nothing; a
+    3 cm error is driven (the hint's own 10 cm tol no longer applies)."""
+    def run(pose):
+        r = Rig(wmodel, base_mode="hint", hints_extra={"target": {"pose": pose}})
+        for _ in range(50):
+            out = r.step({})
+        return out.base_twist
+    sway = {"x": 0.015, "y": 0.0, "vx": 0.015, "vy": -0.01, "frame": "world", "tol": 0.10}
+    assert np.allclose(run(sway), 0.0)
+    walk = {"x": 0.03, "y": 0.0, "frame": "world", "tol": 0.10}
+    assert run(walk)[0] > 0.005
+    ff = {"x": 0.0, "y": 0.0, "vx": 0.1, "vy": 0.0, "frame": "world", "tol": 0.10}
+    assert run(ff)[0] > 0.05                               # a real walking feedforward passes

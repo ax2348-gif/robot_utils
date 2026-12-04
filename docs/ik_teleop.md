@@ -49,7 +49,10 @@ hint** (the datagram's `swivel`, as on the WBC); **anvil** leans to `rest_q` and
 `residual_m`, `residual_rad`, `damping_lambda_sq` ≥ 1e-6, `rest_gain` 0–1, `rest_gain_match`), `rest_q` per arm
 (rad; missing = Anvil's OpenArm v2 rest: left (0, −10, 0, 90, 0, 0, 0)°, right (0, +10, 0, 90, 0, 0, 0)°, read from
 their SDK's shipped workcell; refused outside the arm's travel), `floor` (m/s, the walk above the hand speed; Anvil's
-0.09, measured), `tcp_max_mps` (the walk's TCP speed cap; Anvil's 1.5), `vel_ff` (0–1), `k_base` (1/s).
+0.09, measured), `tcp_max_mps` (the walk's TCP speed cap; Anvil's 1.5), `vel_ff` (0–1), `k_base` (1/s), `base_deadzone_m` (0.02: the
+base's position dead zone, in place of the hint's own `tol`, 0.10 from quest_teleop) and `base_ff_min` (0.02 m/s: the
+hint's linear feedforward is zero below it), so head sway while clutched does not make the swerve re-steer back and
+forth (the owner, 2026-12-04: it chattered with the hint's 10 cm and the raw feedforward). Presets keep the base keys.
 
 **Anvil mode is measured, not guessed** (2026-12-03): the owner's OpenArm is an Anvil robot, and their
 `anvil-robotics` 2.1.0 SDK was run black-box (its public API only; no decompiling, per its license 2(d)). Its
