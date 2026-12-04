@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import dataclasses
 import gc
+import json
 import logging
 import math
+import os
 import sys
 import threading
 import time
@@ -47,6 +49,8 @@ log = logging.getLogger("quest_teleop")
 
 ROW_PERIOD = 0.05            # 20 Hz rows
 GC_SLOW_S = 0.05             # a garbage collection this long is logged
+CONTROLLERS = ("wbc", "ik_teleop")    # the controllers teleop can drive (the selector, "The controller")
+CONTROLLER_FILE = "controller.json"   # in the data dir: the last explicit choice
 WBC_STREAM_HZ = 50.0         # the WBC's stream thinned at the source: only its newest row is used (it decoded every
                              # 100 Hz row: 12.5 % of a core on two arms and a base, 2026-12-01)
 
@@ -399,7 +403,8 @@ class QuestTeleopNode:
                  record: Optional[RecordConfig] = None,
                  recorder_factory: Callable = SimRecorder, resume: Optional[ResumeConfig] = None,
                  operator: str = "default", operators_file=None, hands_override: Optional[dict] = None,
-                 estop_scan: bool = False, route_select: Optional[Callable] = None, lan_cache=None):
+                 estop_scan: bool = False, route_select: Optional[Callable] = None, lan_cache=None,
+                 ik_teleop: Optional[str] = "ik_teleop"):
         """``data_dir``: the event log's directory (``__main__``: ``~/.local/share/robot_utils/quest_teleop``; None
         keeps it in memory only); ``sim``: the sim node (instance or URL) when the stack is a sim: A resets it;
         ``record``: with ``sim``, record every teleop run (recording.py; None: off); ``operator``: the operator
@@ -411,9 +416,17 @@ class QuestTeleopNode:
         read, with ``estop_scan``, the arm nodes and the swerve found on this machine (their sockets).
         ``route_select``: the path to the headset (``quest_ctl.select_route``: Tailscale, else its LAN address), before
         each quest up / down and while the stream stays disconnected; the stream follows it. Default: on when
-        ``quest_host`` is None (derived from the ssh alias), off when it is given."""
+        ``quest_host`` is None (derived from the ssh alias), off when it is given. ``wbc`` / ``ik_teleop``: the two
+        controllers' instances (or URLs; None: no ik_teleop); which one teleop drives: the selector
+        (``set_controller``), ``wbc_target`` the one in force."""
         self.name = name
         self.wbc_target = wbc
+        self.controllers = {"wbc": wbc, **({"ik_teleop": ik_teleop} if ik_teleop else {})}
+        self.controller = "wbc"           # the one in force (running) or the last used
+        self.controller_use = "auto"      # the selector: auto | wbc | ik_teleop
+        self.controller_last: Optional[str] = None   # the last explicit choice (persisted in the data dir)
+        self.controller_avail: dict = dict.fromkeys(self.controllers)   # name -> its socket answers (1 Hz poll)
+        self._switching = False
         self.arm_override = (None if arm is None else
                              [a for a in (arm.split(",") if isinstance(arm, str) else arm) if a])
         self.swerve_override = swerve
@@ -465,6 +478,7 @@ class QuestTeleopNode:
         self.haptics = Haptics(NodeSources(self), clock=clock)    # controller vibration (haptics.py)
         self.monitor.on_frame = self._on_headset_frame
         self.data_dir = data_dir
+        self.controller_last = self._load_controller()
         self.eventlog = TeleopEventLog(data_dir, log_cap_bytes, clock=clock)
         self.eventlog.listeners.append(self.oplog.event)
         self.eventlog.listeners.append(lambda line: self.hub.state_changed())
@@ -725,12 +739,15 @@ class QuestTeleopNode:
                     self.phase, self.error = "stopped", f"start refused: sim reset failed: {msg}"
                 self.events.add(f"start refused: sim reset failed: {msg}", "warn")
                 raise RequestError(409, f"the sim reset failed: {msg}") from None
+        key, why = self.resolve_controller(self.probe_controllers())
+        self.controller = key
+        self._set_target(self.controllers[key])
         try:
             info = self._control_start(OP.offsets_of(prof))
         except RequestError as e:
             with self.lock:
-                self.phase, self.error = "stopped", f"start refused: {e}"
-            self.events.add(f"start refused: {e}", "warn")
+                self.phase, self.error = "stopped", f"start refused ({key}): {e}"
+            self.events.add(f"start refused ({key}): {e}", "warn")
             raise
         self.operator_active = operator
         if info.get("layout") is not None:
@@ -743,13 +760,15 @@ class QuestTeleopNode:
                 self.recorder.cfg.robot_profile = self.layout.robot   # the default streams: the WBC robot's arms
             self.recorder.start(self.eventlog.seq, self.episodes.task)
         self.emit("teleop_start", {"session": info.get("session"), "transport": info.get("transport"),
+                                   "controller": key, "controller_why": why,
                                    "active_ees": info.get("active_ees"),
                                    "mapping": self.mapping, "operator": self.operator_active})
         for note in info.get("notes") or ():
             self.events.add(note, "warn")
             log.info("%s", note)
         self.set_enabled(True, "teleop start")
-        self.events.add(f"teleop started: WBC session {info['session']} over {info.get('transport')}; nothing moves "
+        self.events.add(f"teleop started on {key} ({why}): session {info['session']} over {info.get('transport')}; "
+                        f"nothing moves "
                         f"until Y (left) arms, X disables; " + self.hands_text()
                         + f"; operator {self.operator_active['name']!r} (wrist offsets)")
         return self.teleop_info()
@@ -790,6 +809,186 @@ class QuestTeleopNode:
                 "layout": info.get("layout"), "mapping": info.get("mapping"), "started_at": now,
                 "notes": list(info.get("hands_notes") or ([info["hands_note"]] if info.get("hands_note") else [])),
                 "token": getattr(wbc, "token", None)}
+
+    # -- the controller (docs/quest_teleop_node.md "The controller") ------------------------------------------
+
+    def _load_controller(self) -> Optional[str]:
+        if not self.data_dir:
+            return None
+        try:
+            with open(os.path.join(self.data_dir, CONTROLLER_FILE)) as f:
+                last = json.load(f).get("last")
+            return last if last in self.controllers else None
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def _save_controller(self) -> None:
+        if not self.data_dir:
+            return
+        try:
+            os.makedirs(self.data_dir, exist_ok=True)
+            path = os.path.join(self.data_dir, CONTROLLER_FILE)
+            with open(path + ".tmp", "w") as f:
+                json.dump({"last": self.controller_last}, f)
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            self.events.add(f"controller choice not saved: {e}", "warn")
+
+    def _probe(self, target: str) -> bool:
+        """The controller's node answers (its socket, else the landing page's proxy): ``GET /state`` succeeds."""
+        try:
+            with NodeClient.for_instance(target, timeout=0.5) as c:
+                c.get("/state")
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def probe_controllers(self, known: Optional[dict] = None) -> dict:
+        """name -> running (``known``: results already in hand, e.g. the poll's of the one in force)."""
+        out = {k: (known[k] if known and k in known else self._probe(t)) for k, t in self.controllers.items()}
+        self.controller_avail = out
+        return out
+
+    def resolve_controller(self, avail: dict, use: Optional[str] = None) -> tuple[str, str]:
+        """(the controller to drive, why). ``auto``: the one running; both: the last explicit choice, else wbc;
+        none: wbc (its Start then says why)."""
+        use = use or self.controller_use
+        if use != "auto":
+            return use, "chosen"
+        up = [k for k in self.controllers if avail.get(k)]
+        if len(up) == 1:
+            return up[0], "auto: the only one running"
+        if not up:
+            return "wbc", "auto: none answers"
+        if self.controller_last in up:
+            return self.controller_last, "auto: both running, the last choice"
+        return "wbc", "auto: both running, no choice yet"
+
+    def controller_info(self) -> dict:
+        """/state ``controller``: in force (running) or what the next Start would use, the selector, availability."""
+        key, why = self.resolve_controller(self.controller_avail)
+        running = self.phase == "running"
+        return {"in_force": self.controller if running else None, "next": self.controller if running else key,
+                "why": None if running else why, "use": self.controller_use, "last_choice": self.controller_last,
+                "available": dict(self.controller_avail), "instances": dict(self.controllers),
+                "switching": self._switching, "switchable": None if not running else self._switch_refusal()}
+
+    def _latch_tier(self) -> Optional[str]:
+        c = self.client
+        return c.latch.tier if c is not None else None
+
+    def _switch_refusal(self) -> Optional[str]:
+        """Why the controller cannot be switched now (running teleop), or None."""
+        if self.episodes.current is not None or self.episodes.state == "resetting":
+            return "an episode is open: stop it first (B), then switch"
+        tier = self._latch_tier()
+        if tier in ("armed", "hold"):
+            return f"teleop is {tier}: disarm first (X), then switch"
+        return None
+
+    def set_controller(self, use: str) -> dict:
+        """The selector: ``auto`` | ``wbc`` | ``ik_teleop``. Stopped: the next Start uses it. Running: a different
+        controller is switched to at once, only while disarmed and outside an episode (409 with the reason): the one
+        in force disabled and released, the other opened (lease, hints, enable, session); still disarmed (Y arms)."""
+        if use != "auto" and use not in self.controllers:
+            raise ValueError(f"controller: auto | {' | '.join(self.controllers)}, not {use!r}")
+        avail = self.probe_controllers()
+        with self.lock:
+            phase = self.phase
+            if phase in ("starting", "stopping") or self._switching:
+                raise RequestError(409, f"teleop is {'switching' if self._switching else phase}: try again")
+        key, why = self.resolve_controller(avail, use)
+        switch = phase == "running" and key != self.controller
+        if switch:
+            refusal = self._switch_refusal()
+            if refusal is None and not avail.get(key):
+                refusal = f"{key} is not running (its node does not answer)"
+            if refusal is not None:
+                raise RequestError(409, f"switch to {key} refused: {refusal}")
+            self._switch(key)
+        elif phase != "running":
+            self.controller = key
+            self._set_target(self.controllers[key])
+        self.controller_use = use
+        if use != "auto":
+            self.controller_last = use
+            self._save_controller()
+        if not switch:
+            self.events.add(f"controller: {use}" + (f" -> {key} ({why})" if use == "auto" else "")
+                            + ("" if phase == "running" else " (at the next Start)"))
+        self.hub.state_changed()
+        return self.controller_info()
+
+    def _set_target(self, target: str) -> None:
+        """The controller instance this node drives and reads (its stream follows)."""
+        self.wbc_target = target
+        rt = getattr(self.stream, "retarget", None)
+        if rt is not None:
+            rt(target)
+
+    def _switch(self, key: str) -> None:
+        old, target = self.controller, self.controllers[key]
+        with self.lock:
+            self._switching = True
+        try:
+            out = self._control_switch(target)
+        finally:
+            with self.lock:
+                self._switching = False
+        if out.get("switched"):
+            self.controller = key
+            self._set_target(target)
+            with self.lock:
+                self.started_at = out.get("started_at") or self.clock()
+            if out.get("layout") is not None:
+                self.layout = out["layout"]
+            self.mapping = out.get("mapping")
+            self.emit("controller", {"from": old, "to": key, "session": out.get("session"),
+                                     "transport": out.get("transport"), "mapping": self.mapping})
+            self.events.add(f"controller switched {old} -> {key}: session {out.get('session')} over "
+                            f"{out.get('transport')}; disarmed (Y arms)"
+                            + (f"; {'; '.join(out['problems'])}" if out.get("problems") else ""))
+            return
+        why = out.get("reason") or "unknown"
+        if out.get("running"):
+            self.events.add(f"controller switch to {key} failed ({why}): back on {old}", "warn")
+            with self.lock:
+                self.started_at = out.get("started_at") or self.clock()
+            raise RequestError(409, f"switch to {key} failed: {why}; still on {old}")
+        self.events.add(f"controller switch to {key} failed ({why}), and {old} could not be reopened: teleop stops",
+                        "error")
+        self.stop_teleop(f"controller switch failed: {why}")
+        raise RequestError(409, f"switch to {key} failed: {why}; teleop stopped")
+
+    def _control_switch(self, target: str) -> dict:
+        """The switch on the teleop's own path (this process, or the control process): the client steps no more, the
+        controller in force closed (``close_wbc``: disable, caps restored, release), the other opened
+        (``_control_start``: lease, caps, hints, enable, session, a new client: disarmed). Failing, the old one is
+        reopened. Returns ``{switched, running, reason?, session, transport, layout, mapping, started_at, ...}``."""
+        with self.step_lock:
+            with self.lock:
+                c = self.client
+                if self.phase != "running" or c is None:
+                    raise RequestError(409, "teleop is not running")
+                if c.latch.tier in ("armed", "hold"):
+                    raise RequestError(409, f"teleop is {c.latch.tier}: disarm first (X)")
+                old = self.wbc_target
+                handles = (c, self.wbc)
+                self.client = None
+        stopped = self._control_stop(handles)
+        self._set_target(target)
+        try:
+            info = self._control_start(self.cfg.wrist)
+            return {**info, "switched": True, "running": True, "problems": stopped.get("problems") or []}
+        except RequestError as e:
+            self._set_target(old)
+            try:
+                info = self._control_start(self.cfg.wrist)
+                return {**info, "switched": False, "running": True, "reason": str(e)}
+            except RequestError as e2:
+                with self.lock:
+                    self.phase = "stopped"
+                return {"switched": False, "running": False, "reason": f"{e}; reopening {old}: {e2}"}
 
     # -- the teleop as the node's other parts see it (haptics, sim aids; proc_node.py: from the control process) --
 
@@ -1421,12 +1620,17 @@ class QuestTeleopNode:
 
     def _poll_wbc(self) -> None:
         c: Optional[NodeClient] = None
+        c_target = None
         lost = 0
         while not self._stop.wait(1.0):
             t0 = self.clock()
+            if c is not None and c_target != self.wbc_target:     # the controller switched: poll the new one
+                c.close()
+                c = None
             try:
                 if c is None:
-                    c = NodeClient.for_instance(self.wbc_target, timeout=1.0)
+                    c_target = self.wbc_target
+                    c = NodeClient.for_instance(c_target, timeout=1.0)
                 s = c.get("/state")
                 lay = Layout.from_state(s)
                 if lay is not None:           # the WBC's parts (the e-stop's direct targets, the mapping preview)
@@ -1449,8 +1653,15 @@ class QuestTeleopNode:
                 if c is not None:
                     c.close()
                     c = None
-            # the watchdog: only polls that began after the start finished count
-            if self.phase == "running" and self.started_at is not None and t0 > self.started_at + 0.5:
+            try:
+                key = next((k for k, t in self.controllers.items() if t == c_target), None)
+                self.probe_controllers({key: bool(self.wbc_state.get("reachable"))} if key else None)
+            except Exception as ex:  # noqa: BLE001
+                log.warning("controller probe: %s", ex)
+            # the watchdog: only polls that began after the start (or a switch) finished count
+            if self._switching or c_target != self.wbc_target:
+                lost = 0
+            elif self.phase == "running" and self.started_at is not None and t0 > self.started_at + 0.5:
                 w = self.wbc_state
                 why = None
                 if w.get("reachable"):
@@ -1592,7 +1803,8 @@ class QuestTeleopNode:
                       "t": e.get("t"), "on": "wbc"},
             "ctl": self.ctl_info(),
             "battery_pct": ((hs.get("battery") or {}).get("pct")),
-            "config": {"wbc": self.wbc_target, "arm": self.arm_target, "swerve": self.swerve_target,
+            "controller": self.controller_info(),
+            "config": {"wbc": self.wbc_target, "controllers": dict(self.controllers), "arm": self.arm_target, "swerve": self.swerve_target,
                        "estop_targets": self.estop_source(), "robot": None if self.layout is None else self.layout.robot,
                        "mapping": self.mapping_info(), "base": cfg.base,
                        "max_latency_ms": round(self.max_latency * 1e3, 1), "min_rate": self.min_rate,

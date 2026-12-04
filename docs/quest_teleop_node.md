@@ -122,6 +122,31 @@ Registered in `frontend/nodes.yaml` (the robot, `--ar :80`) and `nodes/sim/stack
 from its tile. The landing page's **Tools** section lists **Quest teleop** (`frontend/tools/quest_teleop.html`, a link to
 this node's page). Starting the node moves nothing.
 
+## The controller (WBC or ik_teleop)
+
+Teleop drives one of two nodes with the same client contract: the **WBC** (`--wbc`, default `wbc`) or **ik_teleop**
+(the split IK teleop, instance `ik_teleop`, docs/ik_teleop.md). Chosen on the page (**controller**: Auto / WBC / IK
+teleop) or `POST /controller {"use": "auto" | "wbc" | "ik_teleop"}`; never a flag.
+
+- **auto** (the default at node start): the one running (its node answers `GET /state`: its socket, else the
+  landing page's proxy; probed by the 1 Hz poll and at each Start / choice). Both running: the last explicit choice,
+  else `wbc`; none: `wbc` (Start then says why). An explicit choice is persisted (`<data dir>/controller.json`,
+  `{"last": ...}`); the selector itself starts at auto.
+- **Stopped**: the next Start uses it (resolved at Start; the stream, the poll, the e-stop and the failsafe follow).
+- **Running**: a different controller is switched to at once, **only while disarmed and outside an episode**:
+  refused with the reason (409) while armed or holding ("disarm first (X)"), during an episode or a sim reset, or when
+  the other does not answer. The switch (on the teleop's own path: the control process with `--control process`):
+  the client steps no more; the one in force disabled, its caps restored, its lease released (`close_wbc`: its arm
+  and swerve leases go with its disable); the other opened (`open_wbc`: lease, caps, hints, enable, session, the
+  hand mapping from its slots) with a new client, **disarmed**: Y arms as usual. If the other refuses, the old one is
+  reopened (409 "still on ..."; the choice is not taken); if that fails too, teleop stops. One `controller` event
+  (`from`, `to`, `session`, `transport`, `mapping`). Recording goes on (no sim reset).
+- `/state.controller`: `in_force` (running) / `next` (stopped) with `why`, `use`, `last_choice`, `available` (name →
+  answers), `instances`, `switching`, `switchable` (running: why a switch is refused now, else null).
+  `config.wbc` is the instance in force; `config.controllers` both.
+- Recorded: `teleop_start` names `controller` (and `controller_why`); each `episode_start` and `/state.episode` name
+  the `controller`, kept in the collect episode index (`episodes.jsonl`).
+
 ## The page
 
 - **Teleop: Start / Stop.** Start = `teleop.open_wbc`: the WBC lease (holder `quest_teleop node`), the session
@@ -234,13 +259,14 @@ the event log; the Pi records nothing else).
 Every event is one line (the contract): `{"seq", "t" (this machine's monotonic s), "wall" (unix s), "kind",
 "episode" (the open episode's id or null), "detail"}`. Kinds and details: `button` (`button` A/B/X/Y, `pressed`;
 raw edges in valid frames, plus a refused A: `action`, `reason`), `armed` (`arm_seq`), `disarmed` (`reason`),
-`enabled` (`by`), `disabled` (`reason`), `episode_start` (`task`), `episode_stop`, `episode_abort` (`reason`, `why`),
+`enabled` (`by`), `disabled` (`reason`), `episode_start` (`task`, `controller`), `episode_stop`, `episode_abort` (`reason`, `why`),
 `estop` (`reason`, `source`), `fault` (`reason`), `hold` (`reason`: the WBC's hold reason when it changes),
 `stale` (`reason`: staleness / latency / rate; `why`), the tiered recovery's `held` (`reason`, `class`, `cue`: a
 transient put the client in the hold; not the WBC's `hold` above), `resumed` (`arm_seq`, `hand`, `after_s`, `cause`,
 `class`: a re-grip resumed it), `resume_refused` (`arm_seq`, `cause`, `refusals`: the WBC refused the resume; still
 holding), `escalated` (`reason`, `cause`, `class`, `cue`: the hold became a disarm, Y re-arms), `y_refused` (`reason`:
-a Y press that did not arm, e.g. input not fresh, a grip pressed, the WBC's state stale; also felt), `teleop_start` (`session`, `transport`), `teleop_stop`
+a Y press that did not arm, e.g. input not fresh, a grip pressed, the WBC's state stale; also felt), `teleop_start` (`session`, `transport`, `controller`, ...), `controller` (`from`, `to`, `session`, `transport`,
+`mapping`: a switch, "The controller"), `teleop_stop`
 (`reason`), `sim_reset` (`reset_seq`), `sim_pause` / `sim_resume` (auto pause: `reason`). Episode ids `YYYYMMDD-NNNN` (a counter per local day).
 
 One append-only file per local day, `<data dir>/events-YYYYMMDD.jsonl`; each line is flushed and fsynced as it is
@@ -550,6 +576,7 @@ per cue (plays it even when off; a level cue as a 1 s pulse). `POST /haptics/con
 | `GET /events` | SSE of `/state` |
 | `GET /fields`, `GET /stream` | rows every 50 ms: client state, sending, headset link (connected, rate, age, focus, XR state), per hand valid / engaged / gripper, engagements, targets sent, the WBC's state / base mode / limited / limited_by / row age, base pose, EE commanded / target / sent, base hint, head, stick offset; appended: `armed`, `wbc_armed`, `quest_latency`, `quest_rate_short`, `battery_pct` |
 | `POST /start`, `POST /stop` | teleop (409 with the WBC's reason); Start is not live (Y arms) |
+| `GET /controller`, `POST /controller {"use"}` | the controller (auto / wbc / ik_teleop; "The controller"): 400 unknown, 409 with the reason when a switch is refused |
 | `POST /resume {"enabled", "grace_s", "hold_max_s", "classes"}` | the tiered recovery (each field optional; 400 on an unknown class or a value out of range) |
 | `POST /estop` | the arm, the swerve and the WBC in parallel; stops teleop |
 | `POST /quest/up`, `POST /quest/down` | quest_ctl on the headset (409 while one runs) |
@@ -566,14 +593,16 @@ per cue (plays it even when off; a level cue as a 1 s pulse). `POST /haptics/con
 | `GET /haptics[?stream=1]` | the haptics state (`teleop.quest_haptics.v1`); `stream=1`: NDJSON lines, the headset's (above: "Haptics") |
 | `GET /haptics/info`, `POST /haptics/config`, `POST /haptics/test` | the cues' config, levels, ack and counters; change them; play one |
 
-`/state` also has `episode` (the open one: `{id, task, t_start, start_seq}`, else null; the contract), `episodes`
+`/state` also has `controller` ("The controller"), `episode` (the open one: `{id, task, t_start, start_seq,
+controller}`, else null; the contract), `episodes`
 (state idle / resetting / recording, pending id, task, last outcome, counts, the last refusal), `task`,
 `last_event`, `eventlog` (dir, seq, written_seq, queued, dropped, write_errors, last_error, bytes, cap_bytes,
 pruned) and `oplog` (subscribers, records per type).
 
 ## Storage
 
-Only the event log (above; events, never frames) under `--data-dir`, a deliberate small exception like
+Only the event log (above; events, never frames) and the last controller choice (`controller.json`) under
+`--data-dir`, a deliberate small exception like
 agent_interface's transcripts: no recording of its own (the client-side script records the streams, docs/nodes.md;
 in a sim stack the node runs that script as a child process, `--record`), no state files; log lines go to stderr (the journal under systemd). Constructed without a `data_dir` (tests, library use) the
 event log stays in memory. Tested: start, teleop,

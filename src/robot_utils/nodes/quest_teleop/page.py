@@ -63,6 +63,9 @@ canvas.ru-plot{width:100%;height:70px}
     <div class="ru-card" data-panel="teleop" data-role="control"><b>Teleop</b>
       <div class="ctl"><button class="ru live" id="start">Start</button><button class="ru" id="stop">Stop</button>
         <span class="ru-muted" id="sending"></span></div>
+      <div class="ctl" title="Which controller teleop drives: auto = the one running (both: the last choice, else the WBC). Running, a switch happens only while disarmed and outside an episode; it stays disarmed (Y arms).">controller
+        <button class="ru" data-ctl="auto">Auto</button><button class="ru" data-ctl="wbc">WBC</button><button class="ru" data-ctl="ik_teleop">IK teleop</button>
+        <span class="ru-muted" id="ctlnote"></span></div>
       <div class="ctl"><button class="ru" id="mode3">Third person</button><button class="ru" id="mode1">First person</button>
         <span class="ru-muted" id="modenote">applies from the next grip</span></div>
       <div class="ctl"><button class="ru" id="headless">Headless left stick: on</button>
@@ -144,6 +147,8 @@ const call = async p => { try { err(""); return await RU.api(p, {method: "POST"}
 const es = RU.estopButton($("#estop"));
 const band = RU.stateBand($("#band"));
 $("#start").onclick = () => call("start");
+document.querySelectorAll("[data-ctl]").forEach(b => b.onclick = async () => {
+  try { err(""); await RU.api("controller", {method: "POST", body: {use: b.dataset.ctl}}); } catch(e){ err(e.message); } });
 $("#stop").onclick = () => call("stop");
 $("#qup").onclick = () => call("quest/up");
 $("#qdown").onclick = () => call("quest/down");
@@ -246,6 +251,14 @@ RU.sse("events", s => {
   $("#status").textContent = s.state.replace("_", " ");
   $("#status").className = "ru-pill " + ({engaged: "ru-ok", released: "ru-ok", stale: "ru-warn", needs_release: "ru-warn", refused: "ru-warn"}[s.state] || "");
   $("#start").disabled = T.phase !== "stopped"; $("#stop").disabled = T.phase !== "running";
+  const K = s.controller;
+  if (K){
+    document.querySelectorAll("[data-ctl]").forEach(b => { b.classList.toggle("live", b.dataset.ctl === K.use);
+      b.hidden = b.dataset.ctl !== "auto" && !(b.dataset.ctl in K.instances); });
+    const av = Object.entries(K.available).map(([k, v]) => k + (v ? " up" : v === false ? " down" : " ?")).join(", ");
+    $("#ctlnote").textContent = (K.in_force ? "in force: " + K.in_force : "next Start: " + K.next + " (" + K.why + ")")
+      + " · " + av + (K.switchable ? " · switch: " + K.switchable : "") + (K.switching ? " · switching…" : "");
+  }
   $("#reg").textContent = s.config.mode !== "third" ? "first person: every grip aligns your forward to the robot's" : (T.registered ? "registered (" + T.registration + "): face where the robot faces and click the right stick to re-register" : "not registered: the first enable (Y) or a right-stick click registers (face where the robot faces)" + (T.registration ? " · " + T.registration : ""));
   headlessOn = !!s.config.headless;
   for (const [id, v] of [["#vmax", s.config.max_speed], ["#wmax", s.config.max_omega]])

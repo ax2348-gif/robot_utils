@@ -42,7 +42,7 @@ from .node import QuestTeleopNode
 log = logging.getLogger("quest_teleop")
 
 AUTO_STOP_REPEAT_S = 1.0        # an auto stop's request repeated at most this often (the server stops once)
-SLOW = ("start", "stop", "wbc", "set_top_speed")      # commands with HTTP: a thread each
+SLOW = ("start", "stop", "switch", "wbc", "set_top_speed")      # commands with HTTP: a thread each
 SETTERS = ("set_mode", "set_mirror", "set_elbow_hint", "set_hint_source", "set_tether", "set_headless",
            "set_resume", "set_top_speed")
 _UNSET = object()
@@ -401,11 +401,13 @@ class ControlNode(QuestTeleopNode):
     def cmd_frames(self, on: bool):
         self.want_frames = bool(on)
 
-    def cmd_start(self, wrist):
+    def cmd_start(self, wrist, target=None):
         with self.lock:
             if self.phase != "stopped":
                 raise RequestError(409, f"teleop is {self.phase} (the control process)")
             self.phase, self.error, self.stop_reason = "starting", None, None
+        if target:
+            self._set_target(target)                 # the controller the server chose (its stream follows)
         try:
             return self._control_start(wrist)
         except BaseException:
@@ -424,6 +426,10 @@ class ControlNode(QuestTeleopNode):
             with self.lock:
                 self.phase = "stopped"
                 self.mapping = None
+
+    def cmd_switch(self, target: str):
+        """The controller switch (``QuestTeleopNode._control_switch``): the server checked the episode."""
+        return self._control_switch(target)
 
     def cmd_stream_host(self, host: str):
         """Another path to the headset (the server's route): the reader reconnects there."""

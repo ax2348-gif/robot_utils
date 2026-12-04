@@ -50,7 +50,7 @@ MAX_RESTARTS = 5
 RESTART_WINDOW_S = 60.0
 PUMP_S = 0.02                   # the server's IPC thread wakes at least this often (rows, haptics, the watch)
 SNAP_STALE_S = 0.25             # /state asks for a fresh snapshot when the newest is older
-CALL_S = {"start": 30.0, "stop": 15.0, "wbc": 8.0, "set": 5.0, "latch": 2.0, "snapshot": 0.5}
+CALL_S = {"switch": 60.0, "start": 30.0, "stop": 15.0, "wbc": 8.0, "set": 5.0, "latch": 2.0, "snapshot": 0.5}
 
 
 class _StreamView:
@@ -388,9 +388,26 @@ class ProcQuestTeleopNode(QuestTeleopNode):
             w[0].set()
 
     def _control_start(self, wrist) -> dict:
-        out = self._call("start", wrist)
+        out = self._call("start", wrist, self.wbc_target)
         self._token = out.get("token")
         return out
+
+    def _set_target(self, target: str) -> None:
+        """The controller in force: here (the poll, the e-stop, the failsafe) and for a restarted control process;
+        the control process's own follows with each start / switch."""
+        self.wbc_target = target
+        self._ctl_kw["wbc"] = target
+
+    def _control_switch(self, target: str) -> dict:
+        out = self._call("switch", target)
+        if out.get("running"):
+            self._token = out.get("token") or self._token
+        else:
+            self._token = None
+        return out
+
+    def _latch_tier(self):
+        return self._live().get("tier")
 
     def _control_detach(self):
         return None

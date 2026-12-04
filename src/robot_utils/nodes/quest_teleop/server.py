@@ -31,6 +31,10 @@ class TaskIn(BaseModel):
     text: str = Field("", description="The task of the next episodes (in each episode_start's detail).")
 
 
+class ControllerIn(BaseModel):
+    use: str = Field(description="auto (the one running; both: the last explicit choice, else wbc) | wbc | ik_teleop")
+
+
 class TopSpeedIn(BaseModel):
     max_speed: Optional[float] = Field(None, description="m/s: the left stick's full deflection, the hint clamp and "
                                                          "(while running) the WBC's max_speed; omitted: unchanged")
@@ -244,6 +248,20 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
                                                    "(409 with the WBC's reason if it refuses)")
     async def start_teleop():
         return await asyncio.to_thread(node.start_teleop)
+
+    @app.get("/controller", tags=["control"], summary="The controller teleop drives: in force (or the next Start's), "
+             "the selector, which are running")
+    async def get_controller():
+        return node.controller_info()
+
+    @app.post("/controller", tags=["control"], summary="The selector {\"use\": \"auto\" | \"wbc\" | \"ik_teleop\"}: "
+              "stopped, the next Start uses it; running, a switch to the other only while disarmed and outside an "
+              "episode (409 with the reason), staying disarmed (Y arms)")
+    async def set_controller(body: ControllerIn):
+        try:
+            return await asyncio.to_thread(node.set_controller, body.use)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     @app.post("/mode/{mode}", tags=["control"], summary="Third or first person (`third` | `first`): where the sticks "
                                                          "enter the frame chain; applies from the next grip")

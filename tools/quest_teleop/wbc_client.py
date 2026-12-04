@@ -34,6 +34,7 @@ class WbcStream:
         self.connects = 0
         self.last_error: Optional[str] = None
         self._lock = threading.Lock()
+        self._gen = 0                   # retarget() count: rows of an older target are dropped
         self._stop = threading.Event()
         self._client: Optional[NodeClient] = None
         self._thread = threading.Thread(target=self._run, name="wbc-stream", daemon=True)
@@ -45,6 +46,22 @@ class WbcStream:
     def latest(self) -> tuple[Optional[dict], Optional[float]]:
         with self._lock:
             return self.row, self.t_recv
+
+    def retarget(self, base_url: str) -> None:
+        """Read another node's stream from now on (the teleop node's controller switch): the newest row is cleared,
+        the current connection closed (the reader reconnects there)."""
+        if base_url == self.base_url:
+            return
+        with self._lock:
+            self.base_url = base_url
+            self._gen += 1
+            self.row, self.t_recv = None, None
+        c = self._client
+        if c is not None:
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     def close(self) -> None:
         self._stop.set()
@@ -59,7 +76,9 @@ class WbcStream:
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
-                self._client = NodeClient(self.base_url)
+                with self._lock:
+                    gen, url = self._gen, self.base_url
+                self._client = NodeClient(url)
                 self.connects += 1
                 for _, rows in self._client.rows(self.path, **({"max_hz": self.max_hz} if self.max_hz else {})):
                     if self._stop.is_set():
@@ -68,6 +87,8 @@ class WbcStream:
                     last = rows[-1]
                     row = {name: float(last[name]) for name in rows.dtype.names}
                     with self._lock:
+                        if gen != self._gen:          # retargeted meanwhile: reconnect to the new node
+                            break
                         self.row, self.t_recv = row, t
                         self.rows += len(rows)
             except Exception as e:  # noqa: BLE001 (any transport error: reconnect)
@@ -79,7 +100,8 @@ class WbcStream:
                         c.close()
                     except Exception:  # noqa: BLE001
                         pass
-            self._stop.wait(0.5)
+            if gen == self._gen:
+                self._stop.wait(0.5)
 
 
 class WbcClient:

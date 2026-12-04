@@ -90,10 +90,11 @@ class Episodes:
         return {"task": self.task}
 
     def open_episode(self) -> Optional[dict]:
-        """/state's ``episode`` (the contract): the open episode ``{id, task, t_start, start_seq}``, else None."""
+        """/state's ``episode`` (the contract): the open episode ``{id, task, t_start, start_seq, controller}``,
+        else None."""
         c = self.current
         return None if c is None else {"id": c["id"], "task": c["task"], "t_start": c["t_start"],
-                                       "start_seq": c["start_seq"]}
+                                       "start_seq": c["start_seq"], "controller": c.get("controller")}
 
     def info(self) -> dict:
         c = self.current
@@ -150,9 +151,11 @@ class Episodes:
 
     def _start(self, eid: str) -> None:
         now = self.node.clock()
-        self.current = {"id": eid, "task": self.task, "t_start": now, "wall_start": time.time(), "start_seq": None}
+        ctl = getattr(self.node, "controller", None)
+        self.current = {"id": eid, "task": self.task, "t_start": now, "wall_start": time.time(), "start_seq": None,
+                        "controller": ctl}
         self.state, self.pending = "recording", None
-        line = self.node.emit("episode_start", {"task": self.task}, episode=eid)
+        line = self.node.emit("episode_start", {"task": self.task, "controller": ctl}, episode=eid)
         self.current.update(t_start=line["t"], start_seq=line["seq"])
         self.node.events.add(f"episode {eid} started" + (f": {self.task}" if self.task else ""))
 
