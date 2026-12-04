@@ -51,8 +51,9 @@ ROW_PERIOD = 0.05            # 20 Hz rows
 GC_SLOW_S = 0.05             # a garbage collection this long is logged
 CONTROLLERS = ("wbc", "ik_teleop")    # the controllers teleop can drive (the selector, "The controller")
 CONTROLLER_FILE = "controller.json"   # in the data dir: the last explicit choice
-WBC_STREAM_HZ = 50.0         # the WBC's stream thinned at the source: only its newest row is used (it decoded every
-                             # 100 Hz row: 12.5 % of a core on two arms and a base, 2026-12-01)
+WBC_STREAM_HZ = 100.0        # the WBC's stream at its full rate (the owner, 2026-12-04; was 50, thinned at the source
+                             # while teleop shared one process: decoding every 100 Hz row was 12.5 % of a core on two
+                             # arms and a base, 2026-12-01; the control process split since)
 
 
 class StallDiag:

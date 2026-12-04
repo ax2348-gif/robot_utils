@@ -35,7 +35,7 @@ CPU: the input went stale (> 200 ms) every 1–2 s and the WBC disarmed. `--cont
 (the tests' `QuestTeleopNode`; the CLI `tools/quest_teleop/teleop.py` is unaffected).
 
 - **Control process** (`control_proc.py`, spawned at node start): the headset reader and its link monitor, the WBC
-  stream (50 Hz), the loop (`TeleopClient.step`: the gate, the latch, the cores, one datagram per batch of frames to
+  stream (100 Hz), the loop (`TeleopClient.step`: the gate, the latch, the cores, one datagram per batch of frames to
   the WBC's unix socket), the WBC client (lease, caps, hints, enable, session; its lease renewals, its HTTP actions).
   The reader, the stream and the loop at SCHED_FIFO `PRIO_TELEOP` (10, below every control loop; macOS: none),
   1 ms switch interval. Nothing of HTTP, SSE, haptics, the event log or the page in it.
@@ -57,7 +57,7 @@ CPU: the input went stale (> 200 ms) every 1–2 s and the WBC disarmed. `--cont
   - shared memory: `live` (client state, armed, tier, engaged hands, pairing, operator input, the latch's X flag;
     written when it changes: haptics, sim aids, episodes, the watchdog), `snap` (the control side of `/state` and the
     teleop config; 20 Hz for 3 s after a `/state` read, else 1 Hz, and after every command), `wbc` (the newest WBC
-    row, 50 Hz: haptics' limits, the ghost, the sim reset's `est_reset`), `rows` (the 20 Hz rows).
+    row, 100 Hz: haptics' limits, the ghost, the sim reset's `est_reset`), `rows` (the 20 Hz rows).
 - **Failures.** The control process writes a heartbeat every loop iteration (≤ 20 ms). Missing for 1 s: an error
   event and `/state process.control.stalled` (the WBC already disarmed on stale input). Missing for 5 s it is killed;
   gone (killed or exited): teleop is stopped here (the episode aborted, `teleop_stop` with `control process lost`,

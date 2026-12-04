@@ -7,7 +7,7 @@
   the tier, the engaged hands, the pairing, the operator's input active, the latch's ``disabled_by_client``.
 - ``snap`` (slot, control -> server, ``SNAP_HZ`` while a page reads /state, else ``SNAP_IDLE_HZ``; after every command):
   the control side's /state (``QuestTeleopNode.control_state``) and its ``cfg``.
-- ``wbc`` (slot, control -> server, each new WBC stream row: 50 Hz): ``(t_recv, row)``.
+- ``wbc`` (slot, control -> server, each new WBC stream row: 100 Hz): ``(t_recv, row)``.
 - ``rows`` (ring, control -> server, 20 Hz): the node's own rows (``/stream``).
 
 Commands (server -> control) and their replies are pickled datagrams on one ``Port`` pair (``ready`` too). Everything
