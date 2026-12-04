@@ -47,7 +47,8 @@ class Rig:
         from robot_utils.nodes.wbc.targets import Target
         tg = {e: (None if targets.get(e) is None else
                   Target(targets[e][0], targets[e][1], np.asarray(targets[e][2] if len(targets[e]) > 2 else np.zeros(6)),
-                         1.0, None, 0.0, "reactive", targets[e][3] if len(targets[e]) > 3 else 1))
+                         1.0, None, targets[e][4] if len(targets[e]) > 4 else 0.0, "reactive",
+                         targets[e][3] if len(targets[e]) > 3 else 1))
               for e in self.m.ees}
         snap = Snapshot(self.t, tuple(self.base), self.twist.copy(),
                         {e: EEState(self.q[e].copy(), np.zeros(7), tg[e], self.hints.ee(e, self.cfg), self.posture[e],
@@ -260,3 +261,23 @@ def test_base_deadzone_and_feedforward_floor(wmodel):
     assert run(walk)[0] > 0.005
     ff = {"x": 0.0, "y": 0.0, "vx": 0.1, "vy": 0.0, "frame": "world", "tol": 0.10}
     assert run(ff)[0] > 0.05                               # a real walking feedforward passes
+
+
+def test_datagrams_slower_than_the_loop_give_a_smooth_command(wmodel):
+    """A hand at 0.15 m/s sent at 50 Hz into the 100 Hz loop, the pose held between datagrams (age grows): the
+    target is carried along its twist, so the commanded joint velocity changes little tick to tick (held, it jumped
+    0.5-1 rad/s a tick: a 50 Hz tremble through kd on the robot, 2026-12-04)."""
+    import math as _m
+    for mode in ("humanlike", "anvil"):
+        r = Rig(wmodel, IkSettings(elbow_mode=mode))
+        T0 = r.tcp("arm_right")
+        qd = []
+        for k in range(200):
+            t = k * 0.01
+            tdg = _m.floor(t * 50 + 1e-9) / 50
+            p = T0.translation + np.array([0, 0.15 * tdg, 0])
+            r.step({"arm_right": (p, T0.rotation, np.array([0, 0.15, 0, 0, 0, 0]), 1, t - tdg), "arm_left": None})
+            qd.append(r.outs[-1].qd["arm_right"].copy())
+        rough = np.abs(np.diff(np.array(qd[50:]), axis=0)).max(axis=1)
+        assert np.percentile(rough, 95) < 0.1, (mode, np.percentile(rough, 95))
+

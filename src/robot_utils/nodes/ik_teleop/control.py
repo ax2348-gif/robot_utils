@@ -44,11 +44,13 @@ import pinocchio as pin
 
 from ..wbc.controller import EEState, Output, QPController, Snapshot, shrink, wrap
 from ..wbc.spec import effective_limits
+from ..wbc.targets import Target
 
 ANVIL_LOOP_HZ = 500.0      # Anvil's control loop: their per-step rest_gain is per 2 ms tick
 MAX_STEP = math.pi / 4     # rad: no joint moves more than this in one solve step (Anvil)
 FAR = 10.0                 # m: beyond this largest world-axis position error the whole error is scaled to it (Anvil)
 LEAN_TOL = 1e-12           # rad: the lean-vs-limit tolerance (fitted, not an Anvil constant)
+POSTURE_EVERY = 4          # ticks: the human-like attractor's refresh (25 Hz at 100 Hz)
 POSTURE_DEADBAND = 1e-6    # rad: no posture step below this (Anvil, measured)
 # Anvil's OpenArm v2 rest posture (their shipped OpenArm v2 bimanual workcell, ik rest_pose_deg; read 2026-12-03)
 ANVIL_REST = {"left": np.radians([0, -10, 0, 90, 0, 0, 0]), "right": np.radians([0, 10, 0, 90, 0, 0, 0])}
@@ -159,6 +161,14 @@ def _pose_error(T: pin.SE3, p, R) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(p, float) - T.translation, pin.log3(np.asarray(R, float) @ T.rotation.T)
 
 
+def _fk(m, q: np.ndarray, *ees: str) -> None:
+    """Forward kinematics at q with only these EEs' TCP frames placed (``m.update`` places every frame of the full
+    robot model: most of a tick's cost on the Pi, 2026-12-04)."""
+    pin.forwardKinematics(m.model, m.data, q)
+    for e in ees:
+        pin.updateFramePlacement(m.model, m.data, m.tcp[e])
+
+
 def _damped_pinv(J: np.ndarray, lam2: float) -> np.ndarray:
     return J.T @ np.linalg.inv(J @ J.T + lam2 * np.eye(J.shape[0]))
 
@@ -169,7 +179,7 @@ def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi):
     qa = arms[ee]
     n = len(qa)
     q = m.config(base, arms)
-    m.update(q)
+    _fk(m, q, ee)
     ep, er = _pose_error(m.data.oMf[m.tcp[ee]], p, R)
     e = np.concatenate([ep, er])
     big = float(np.max(np.abs(ep)))
@@ -230,7 +240,7 @@ def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray
     others = {k: v for k, v in arms.items() if k != ee}
 
     def errors(qa):
-        m.update(m.config(base, {**others, ee: qa}))
+        _fk(m, m.config(base, {**others, ee: qa}), ee)
         ep, er = _pose_error(m.data.oMf[m.tcp[ee]], p, R)
         return float(np.linalg.norm(ep)), float(np.linalg.norm(er))
 
@@ -264,10 +274,13 @@ class IkController(QPController):
         super().__init__(model, cfg, wheels)
         self.ik = (settings or IkSettings()).check()
         self.sol: dict = {}            # per arm: the last IK solution (the next solve's seed)
+        self._jids: dict = {}          # per arm: its joints' ids in the model (_origins)
+        self._vp: dict = {}            # per arm: [ticks left, the human-like attractor, its diag] (POSTURE_EVERY)
 
     def reset(self) -> None:
         super().reset()
         self.sol.clear()
+        self._vp.clear()
 
     def configure(self, changes: dict) -> dict:
         """New IK settings over the current ones (``IkSettings.updated``: ValueError for unknown keys or bad values;
@@ -321,10 +334,13 @@ class IkController(QPController):
     def _origins(self, base, arms: dict, ee: str) -> np.ndarray:
         """The world positions of the arm's joint origins (j1..jn) at that configuration."""
         m = self.m
-        m.update(m.config(base, arms))
-        iv = set(int(v) for v in m.arm_v[ee])
-        return np.array([m.data.oMi[j].translation for j in range(1, m.model.njoints)
-                         if m.model.joints[j].idx_v in iv])
+        jids = self._jids.get(ee)
+        if jids is None:
+            iv = set(int(v) for v in m.arm_v[ee])
+            jids = self._jids[ee] = [j for j in range(1, m.model.njoints) if m.model.joints[j].idx_v in iv]
+        pin.forwardKinematics(m.model, m.data, m.config(base, arms))    # joint origins only: no frames
+        oMi = m.data.oMi
+        return np.array([oMi[j].translation for j in jids])
 
     def _chord_scale(self, base, arms, ee, q0, dq, lim) -> float:
         """The uniform scale of dq so every joint origin's chord (FK, not the linearised travel) is within lim
@@ -338,6 +354,20 @@ class IkController(QPController):
             k *= lim / c
         return min(k, 1.0)
 
+    @staticmethod
+    def _extrapolated(tg):
+        """The target carried along its own twist since it was received (``age``; the twist already fades with the
+        node's ff_scale past ff_timeout): datagrams come at 50-72 Hz into a 100 Hz loop, and a held pose made the
+        position IK's command move in bursts every other tick, its velocity feedforward jumping 0.5-1 rad/s a tick
+        (a 50 Hz tremble through kd; 2026-12-04 on the robot). The QP rode through it on its own feedforward."""
+        a = float(tg.age) if math.isfinite(tg.age) else 0.0
+        if a <= 0 or not np.any(tg.v):
+            return tg
+        a = min(a, 0.1)                                   # never further than ff_timeout's worth
+        R = pin.exp3(np.asarray(tg.v[3:], float) * a) @ tg.R
+        return Target(tg.p + np.asarray(tg.v[:3], float) * a, R, tg.v, tg.ff_scale, tg.gripper, tg.age, tg.kind,
+                      tg.id)
+
     def _hand_speed(self, snap: Snapshot, e: EEState, p_cmd: np.ndarray) -> float:
         """The hand's translation speed relative to the base (the target's feedforward minus the base's motion at
         the hand): what the arm has to move."""
@@ -346,8 +376,9 @@ class IkController(QPController):
         bp = np.asarray(snap.base_prev, float)
         c, s_ = math.cos(yaw), math.sin(yaw)
         vb = np.array([c * bp[0] - s_ * bp[1], s_ * bp[0] + c * bp[1], 0.0])
-        r = p_cmd - np.array([x, y, p_cmd[2]])
-        vb += np.cross([0.0, 0.0, bp[2]], r)
+        rx, ry = p_cmd[0] - x, p_cmd[1] - y
+        vb[0] -= bp[2] * ry                                  # w x r, w about z
+        vb[1] += bp[2] * rx
         return float(np.linalg.norm(v - vb))
 
     def _posture_step(self, snap, name, e, q_full, qa, diag, dt) -> np.ndarray:
@@ -355,8 +386,7 @@ class IkController(QPController):
         m, s = self.m, self.ik
         iv = m.arm_v[name]
         lo, hi = m.arm_limits(name)
-        m.update(q_full)
-        J = m.jacobian(q_full, name)[:, iv]
+        J = m.jacobian(q_full, name)[:, iv]                  # (computeJointJacobians runs the kinematics)
         if s.elbow_mode == "anvil" or name not in self.human.arms:
             # Anvil's: g (I - J+ J)(rest - q), exact pseudo-inverse; nothing below the deadband; every joint origin
             # within floor dt
@@ -367,22 +397,35 @@ class IkController(QPController):
             ln = ln * self._chord_scale(snap.base, arms, name, qa, ln, s.floor * dt)
             return np.clip(qa + ln, lo, hi)
         else:
-            human, cfg = self.human, self.cfg
-            human.cfg = cfg
-            human.prepare(q_full)
-            _, sv, Vt = np.linalg.svd(J)
-            basis = Vt[int(np.sum(sv > 1e-6 * max(sv[0], 1e-12))):].T
-            terms = human.terms(name, snap.base, np.asarray(e.target.v[:3], float), dt, diag, basis, e.target,
-                                snap.t, e.swivel_hint)
-            wn = float(sum(w for w, _ in terms))
-            vp = sum((w * v for w, v in terms), np.zeros(len(qa))) / wn if wn > 0 else np.zeros(len(qa))
-            cap = cfg.null_posture_speed
-            hs = ((diag.get("swivel") or {}).get(name) or {}).get("hint")
-            if hs and hs["weight"] > 0:
-                cap += hs["weight"] * max(cfg.swivel_hint_speed - cap, 0.0)
-            nv_ = float(np.linalg.norm(vp))
-            if nv_ > cap:
-                vp *= cap / nv_
+            # the human-like attractor (a joint velocity, slow: <= null_posture_speed) is refreshed every
+            # POSTURE_EVERY ticks and applied every tick (its kinematics and gravity derivatives were half a tick)
+            cache = self._vp.get(name)
+            if cache is None or cache[0] <= 0:
+                human, cfg = self.human, self.cfg
+                human.cfg = cfg
+                human.prepare(q_full)
+                _, sv, Vt = np.linalg.svd(J)
+                basis = Vt[int(np.sum(sv > 1e-6 * max(sv[0], 1e-12))):].T
+                terms = human.terms(name, snap.base, np.asarray(e.target.v[:3], float), dt * POSTURE_EVERY, diag,
+                                    basis, e.target, snap.t, e.swivel_hint)
+                wn = float(sum(w for w, _ in terms))
+                vp = sum((w * v for w, v in terms), np.zeros(len(qa))) / wn if wn > 0 else np.zeros(len(qa))
+                cap = cfg.null_posture_speed
+                hs = ((diag.get("swivel") or {}).get(name) or {}).get("hint")
+                if hs and hs["weight"] > 0:
+                    cap += hs["weight"] * max(cfg.swivel_hint_speed - cap, 0.0)
+                nv_ = float(np.linalg.norm(vp))
+                if nv_ > cap:
+                    vp *= cap / nv_
+                cache = [POSTURE_EVERY, vp, ((diag.get("swivel") or {}).get(name)), self.human.psi_acc.get(name)]
+                self._vp[name] = cache
+            else:                                             # the stream's swivel columns between refreshes
+                if cache[2] is not None:
+                    diag.setdefault("swivel", {})[name] = cache[2]
+            if cache[3] is not None:
+                diag.setdefault("swivel_cont", {})[name] = cache[3]
+            cache[0] -= 1
+            vp = cache[1]
             N = np.eye(len(qa)) - _damped_pinv(J, s.damping_lambda_sq) @ J
             return np.clip(qa + N @ (vp * dt), lo, hi)
 
@@ -391,7 +434,7 @@ class IkController(QPController):
         m, s = self.m, self.ik
         n = len(e.q_cmd)
         q_cmd = np.asarray(e.q_cmd, float)
-        tg = e.target
+        tg = self._extrapolated(e.target)
         reseed = name not in self.sol
         if reseed:      # tracking (re)starts (arming, after a hold, a reset): from the measured joints (Anvil's
             # reseed_ik on a clutch); the target id changes with every datagram, so it is not a reseed signal
@@ -410,7 +453,7 @@ class IkController(QPController):
         # the walk (Anvil's): every joint origin's chord within (hand speed + floor) dt, then one uniform scale for
         # the joint speed caps and the TCP speed
         q_full = m.config(snap.base, arms)
-        m.update(q_full)
+        _fk(m, q_full, name)
         p_cmd = np.array(m.data.oMf[m.tcp[name]].translation)
         v_lim = self._hand_speed(snap, e, p_cmd) + s.floor
         dq = qa - q_cmd
@@ -419,7 +462,6 @@ class IkController(QPController):
         big = float(np.max(np.abs(scale * dq) / (vm * dt)))
         if big > 1.0:
             scale /= big
-        m.update(q_full)
         Jv = m.jacobian(q_full, name)[:3, m.arm_v[name]]
         tcp = float(np.linalg.norm(Jv @ (scale * dq)))
         if tcp > s.tcp_max_mps * dt:
@@ -473,6 +515,7 @@ class IkController(QPController):
             if hold or e.target is None:
                 dq[name], qd[name] = np.zeros(n), np.zeros(n)
                 self.sol.pop(name, None)
+                self._vp.pop(name, None)
                 continue
             tg = e.target
             if not (np.all(np.isfinite(tg.p)) and np.all(np.isfinite(tg.R)) and np.all(np.isfinite(tg.v))):
@@ -485,7 +528,7 @@ class IkController(QPController):
                     limited = lim
         # the commanded EE after this tick's step vs the target (the stream's err columns)
         q_next = m.config(snap.base, {k: arms[k] + dq[k] for k in arms})
-        m.update(q_next)
+        _fk(m, q_next, *[k for k, e in snap.ees.items() if e.target is not None])
         for name, e in snap.ees.items():
             if e.target is None:
                 continue
