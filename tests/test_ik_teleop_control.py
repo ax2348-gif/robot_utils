@@ -265,19 +265,56 @@ def test_base_deadzone_and_feedforward_floor(wmodel):
 
 def test_datagrams_slower_than_the_loop_give_a_smooth_command(wmodel):
     """A hand at 0.15 m/s sent at 50 Hz into the 100 Hz loop, the pose held between datagrams (age grows): the
-    target is carried along its twist, so the commanded joint velocity changes little tick to tick (held, it jumped
-    0.5-1 rad/s a tick: a 50 Hz tremble through kd on the robot, 2026-12-04)."""
+    target is carried along its twist, so the command is as smooth as with a datagram every tick (held, its velocity
+    jumped 0.5-1 rad/s a tick: a 50 Hz tremble through kd on the robot, 2026-12-04)."""
     import math as _m
-    for mode in ("humanlike", "anvil"):
+
+    def rough(mode, hz):
         r = Rig(wmodel, IkSettings(elbow_mode=mode))
         T0 = r.tcp("arm_right")
         qd = []
         for k in range(200):
             t = k * 0.01
-            tdg = _m.floor(t * 50 + 1e-9) / 50
+            tdg = _m.floor(t * hz + 1e-9) / hz
             p = T0.translation + np.array([0, 0.15 * tdg, 0])
             r.step({"arm_right": (p, T0.rotation, np.array([0, 0.15, 0, 0, 0, 0]), 1, t - tdg), "arm_left": None})
-            qd.append(r.outs[-1].qd["arm_right"].copy())
-        rough = np.abs(np.diff(np.array(qd[50:]), axis=0)).max(axis=1)
-        assert np.percentile(rough, 95) < 0.1, (mode, np.percentile(rough, 95))
+            qd.append(r.outs[-1].dq["arm_right"] / 0.01)
+        return np.abs(np.diff(np.array(qd[50:]), axis=0)).max(axis=1)
+    for mode in ("humanlike", "anvil"):
+        r50, r100 = rough(mode, 50.0), rough(mode, 100.0)
+        assert np.median(r50) < 0.05 and np.percentile(r50, 95) <= 1.2 * np.percentile(r100, 95) + 0.02, \
+            (mode, np.median(r50), np.percentile(r50, 95), np.percentile(r100, 95))
 
+def test_walk_stays_within_the_arms_acceleration_and_stops_without_overshoot(wmodel):
+    """A 10 cm target jump with a fast hand: the walk's joint velocity changes by at most the arm's acceleration
+    cap a tick, and the command settles on the solution without passing it (2026-12-04: unlimited, it outran the arm
+    node's limiter and was re-synced to the measured joints)."""
+    r = Rig(wmodel)
+    T0 = r.tcp("arm_right")
+    a = r.ctl.caps["arm_right"][1]
+    goal = {"arm_right": (T0.translation + [0.10, 0, 0], T0.rotation, np.array([1.0, 0, 0, 0, 0, 0])), "arm_left": None}
+    v = []
+    for _ in range(150):
+        r.step(goal)
+        v.append(r.outs[-1].dq["arm_right"] / 0.01)
+    dv = np.abs(np.diff(np.array(v), axis=0))
+    assert np.all(dv <= a * 0.01 * (1 + 1e-6) + 1e-9), (dv.max(0), a * 0.01)
+    err = np.linalg.norm(r.tcp("arm_right").translation - goal["arm_right"][0])
+    assert err < 2e-3, err
+    off = Rig(wmodel, IkSettings(walk_acc_scale=0.0))         # Anvil's walk: no acceleration limit
+    vo = []
+    for _ in range(5):
+        off.step(goal)
+        vo.append(off.outs[-1].dq["arm_right"] / 0.01)
+    assert np.abs(vo[0]).max() > a.max() * 0.01 * 2
+
+
+def test_base_yaw_feedforward_floor(wmodel):
+    r = Rig(wmodel, base_mode="hint", hints_extra={"target": {"heading": {"yaw": 0.0, "omega": 0.03, "frame": "world"}}})
+    for _ in range(30):
+        out = r.step({})
+    assert abs(out.base_twist[2]) < 1e-9                      # head yaw jitter: nothing
+    r = Rig(wmodel, base_mode="hint", hints_extra={"target": {"heading": {"yaw": 0.0, "omega": 0.3, "frame": "world"}}})
+    for _ in range(30):
+        out = r.step({})
+    assert out.base_twist[2] > 0.1                            # a real turn passes

@@ -76,6 +76,13 @@ class IkSettings:
     # makes the swerve re-steer back and forth (the owner, 2026-12-04: "the swerve chatters when clutched")
     base_deadzone_m: float = 0.02
     base_ff_min: float = 0.02
+    # rad/s: the hint's yaw-rate feedforward is zero below this (head yaw jitter: the base yawed back and forth on 43 %
+    # of armed ticks, ~0.05 rad/s, 2 direction changes a second, and the world-frame arms followed it; 2026-12-04)
+    base_ff_min_omega: float = 0.05
+    # the walk's joint acceleration limit, as a share of the arm's own caps (the arm node enforces those: an
+    # unlimited walk outran its limiter, the command got > 0.25 rad ahead and was re-synced to the measured joints,
+    # dozens of times; 2026-12-04). 1 = the arm's, 0 = none (Anvil's walk)
+    walk_acc_scale: float = 1.0
 
     def check(self) -> "IkSettings":
         if self.elbow_mode not in ("humanlike", "anvil"):
@@ -92,7 +99,7 @@ class IkSettings:
             raise ValueError("rest_gain: 0..1")
         if not 0.0 <= self.vel_ff <= 1.0:
             raise ValueError("vel_ff: 0..1")
-        for k in ("k_base", "base_deadzone_m", "base_ff_min"):
+        for k in ("k_base", "base_deadzone_m", "base_ff_min", "base_ff_min_omega", "walk_acc_scale"):
             v = getattr(self, k)
             if not (math.isfinite(v) and v >= 0):
                 raise ValueError(f"{k}: finite, >= 0")
@@ -134,7 +141,7 @@ class IkSettings:
 
 
 # Presets (``POST /ik/settings {"preset": ...}``): whole sets over the current settings (the base's keys are kept)
-_BASE_KEYS = ("k_base", "base_deadzone_m", "base_ff_min")
+_BASE_KEYS = ("k_base", "base_deadzone_m", "base_ff_min", "base_ff_min_omega")
 _IK_DEFAULT = {k: v for k, v in asdict(IkSettings()).items() if k not in _BASE_KEYS}
 PRESETS = {
     "defaults": _IK_DEFAULT,
@@ -142,7 +149,7 @@ PRESETS = {
     # empty: ANVIL_REST), the IK defaults, the walk floor and TCP cap, and no velocity feedforward to the motors
     # (their QuestTeleop's velocity_ff off: kd damps the measured velocity). Not here: their joint speed caps (the
     # URDF's top speeds; ours are the arm node's own), their MIT gains and gravity scales (the arm node's profile)
-    "anvil": {**_IK_DEFAULT, "elbow_mode": "anvil", "vel_ff": 0.0},
+    "anvil": {**_IK_DEFAULT, "elbow_mode": "anvil", "vel_ff": 0.0, "walk_acc_scale": 0.0},
 }
 
 
@@ -275,12 +282,16 @@ class IkController(QPController):
         self.ik = (settings or IkSettings()).check()
         self.sol: dict = {}            # per arm: the last IK solution (the next solve's seed)
         self._jids: dict = {}          # per arm: its joints' ids in the model (_origins)
+        self._sol_prev: dict = {}      # per arm: the last tick's solution (its velocity: the walk's braking)
+        self._v_walk: dict = {}        # per arm: the walk's last joint velocity (its acceleration limit)
         self._vp: dict = {}            # per arm: [ticks left, the human-like attractor, its diag] (POSTURE_EVERY)
 
     def reset(self) -> None:
         super().reset()
         self.sol.clear()
         self._vp.clear()
+        self._v_walk.clear()
+        self._sol_prev.clear()
 
     def configure(self, changes: dict) -> dict:
         """New IK settings over the current ones (``IkSettings.updated``: ValueError for unknown keys or bad values;
@@ -319,6 +330,8 @@ class IkController(QPController):
         v = np.zeros(3) if v_ref is None else np.asarray(v_ref, float).copy()
         if math.hypot(v[0], v[1]) < self.ik.base_ff_min:          # head sway: no linear feedforward
             v[:2] = 0.0
+        if abs(v[2]) < self.ik.base_ff_min_omega:                 # head yaw jitter: no yaw-rate feedforward
+            v[2] = 0.0
         k = self.ik.k_base
         if p_ref is not None:
             v[:2] += k * shrink(np.asarray(p_ref) - [x, y], self.ik.base_deadzone_m)
@@ -467,6 +480,18 @@ class IkController(QPController):
         if tcp > s.tcp_max_mps * dt:
             scale *= s.tcp_max_mps * dt / tcp
         dq = dq * scale
+        if s.walk_acc_scale > 0:                      # within the arm's acceleration caps (and able to stop in them)
+            a = self.caps[name][1] * s.walk_acc_scale
+            v_prev = self._v_walk.get(name)
+            v_prev = np.zeros(n) if v_prev is None else v_prev
+            rem = qa - q_cmd                          # still to go to the solution
+            sp = self._sol_prev.get(name)
+            v_sol = np.zeros(n) if sp is None else (qa - sp) / dt     # the solution's own motion (a moving hand)
+            v = dq / dt
+            v_stop = np.sqrt(2.0 * a * np.abs(rem))   # relative to it: no faster than it can brake to it in time
+            v = np.clip(v, v_sol - v_stop, v_sol + v_stop)
+            v = np.clip(v, v_prev - a * dt, v_prev + a * dt)
+            dq = v * dt
         limited = "none"
         lb = self._lead_bounds(name, e, -vm, vm, dt)                  # the lead bound clamps the step
         if lb is not None:
@@ -479,6 +504,8 @@ class IkController(QPController):
             diag.setdefault("lead", {})[name] = {k: [float(v) for v in vv] for k, vv in ld.items()}
         lo, hi = m.arm_limits(name)
         dq = np.clip(q_cmd + dq, lo, hi) - q_cmd
+        self._v_walk[name] = dq / dt
+        self._sol_prev[name] = qa.copy()
         if r.at_limit and limited == "none":
             limited = "joint_limit"
         if not r.converged:
@@ -516,6 +543,8 @@ class IkController(QPController):
                 dq[name], qd[name] = np.zeros(n), np.zeros(n)
                 self.sol.pop(name, None)
                 self._vp.pop(name, None)
+                self._v_walk.pop(name, None)
+                self._sol_prev.pop(name, None)
                 continue
             tg = e.target
             if not (np.all(np.isfinite(tg.p)) and np.all(np.isfinite(tg.R)) and np.all(np.isfinite(tg.v))):

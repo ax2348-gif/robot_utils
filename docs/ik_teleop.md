@@ -52,7 +52,13 @@ their SDK's shipped workcell; refused outside the arm's travel), `floor` (m/s, t
 0.09, measured), `tcp_max_mps` (the walk's TCP speed cap; Anvil's 1.5), `vel_ff` (0–1), `k_base` (1/s), `base_deadzone_m` (0.02: the
 base's position dead zone, in place of the hint's own `tol`, 0.10 from quest_teleop) and `base_ff_min` (0.02 m/s: the
 hint's linear feedforward is zero below it), so head sway while clutched does not make the swerve re-steer back and
-forth (the owner, 2026-12-04: it chattered with the hint's 10 cm and the raw feedforward). Presets keep the base keys.
+forth (the owner, 2026-12-04: it chattered with the hint's 10 cm and the raw feedforward). `base_ff_min_omega` (0.05 rad/s: the
+yaw-rate feedforward likewise; head yaw jitter had the base yawing back and forth on 43 % of armed ticks, ~0.05
+rad/s, twice a second: faster than the world-frame arms can compensate), `walk_acc_scale` (1: the walk's joint
+acceleration within the arm's own caps, braking to the solution relative to its own motion; 0: none, Anvil's walk.
+Unlimited, the walk outran the arm node's limiter, the command got > 0.25 rad ahead and was re-synced to the measured
+joints dozens of times: a sawtooth, seconds to re-track; 2026-12-04). Presets keep the base keys; `anvil` sets
+`walk_acc_scale` 0.
 
 **Anvil mode is measured, not guessed** (2026-12-03): the owner's OpenArm is an Anvil robot, and their
 `anvil-robotics` 2.1.0 SDK was run black-box (its public API only; no decompiling, per its license 2(d)). Its
