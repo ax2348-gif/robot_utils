@@ -60,6 +60,12 @@ Ours runs at 100 Hz (theirs 500): `rest_gain_match` keeps their posture time con
 
 - `GET /ik/settings`: `settings`, `defaults`, `notes` (`source`: how Anvil's rule was measured; `ours`: where ours differs), `editable` / `why_not`, `elbow_hint`, `arms` (per arm slot: `dof`, `active`, joint limits `lo` / `hi`),
   `file`, `load_error`.
+- **Presets:** `POST /ik/settings {"preset": "anvil" | "defaults", ...}` (the page's buttons): a whole set over the
+  current settings, the other keys over it; `k_base` (the base's) is kept. `anvil`: Anvil's teleop arm layer as
+  their SDK runs it: `elbow_mode` anvil with their rest pose, the IK defaults, floor 0.09 m/s, TCP cap 1.5 m/s, and
+  `vel_ff` 0 (their QuestTeleop sends no velocity target: kd damps the measured velocity). Not in it: their joint
+  speed caps (the URDF's top speeds, 10.5 / 3.8 / 12.6 rad/s; ours are the arm node's, arm_type.yaml), their MIT
+  gains and gravity scales (the arm node's profile). `GET` lists them under `presets`.
 - `POST /ik/settings` (any subset, no lease): **only while disabled** (409 while enabled or enabling); 422 with the
   reason when invalid (nothing changes); applied by the control process's controller, then saved.
 - **Persisted** in `~/.local/share/robot_utils/ik_teleop/settings.json` (loaded at start over the defaults; a bad

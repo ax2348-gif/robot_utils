@@ -8,6 +8,8 @@ from ..wbc.page import PAGE as WBC_PAGE
 CARD = r"""<div class="ru-card" data-panel="ik" data-role="config"><b>IK settings</b>
   <span class="ru-muted">only while disabled; persisted (<span id="ikfile">–</span>)</span>
   <div class="ctl"><button class="ru" id="ikapply">Apply</button><button class="ru" id="ikrevert">Revert edits</button>
+    <button class="ru" id="ikanvil" title="Anvil's teleop arm layer: their elbow rule and rest pose, the IK defaults, floor 0.09 m/s, TCP cap 1.5 m/s, no velocity feedforward (base gain kept)">Anvil preset</button>
+    <button class="ru" id="ikdefaults" title="the defaults (base gain kept)">Defaults</button>
     <span class="ru-muted" id="ikmsg"></span></div>
   <div class="cfg" id="ik"></div>
   <div class="ru-muted" id="ikhint"></div>
@@ -22,7 +24,7 @@ const deg = r => (r * 180 / Math.PI), rad = d => (d * Math.PI / 180);
 const LABEL = {elbow_mode: "elbow mode", max_iterations: "max iterations", residual_m: "residual (m)",
   residual_rad: "residual (rad)", damping_lambda_sq: "damping λ²", rest_gain: "rest gain (per solve step)",
   rest_gain_match: "rest gain at Anvil's 500 Hz time constant", floor: "walk floor (m/s)",
-  vel_ff: "velocity feedforward (0..1)", k_base: "base gain (1/s)"};
+  vel_ff: "velocity feedforward (0..1)", k_base: "base gain (1/s)", tcp_max_mps: "TCP speed cap (m/s)"};
 let doc = null;
 function render(d){
   doc = d;
@@ -35,7 +37,7 @@ function render(d){
     else if (typeof v === "boolean") parts.push(`<label title="${t}"><span>${LABEL[k] || k}</span><input type="checkbox" data-k="${k}"${v ? " checked" : ""}></label>`);
     else parts.push(`<label title="${t}"><span>${LABEL[k] || k}</span><input data-k="${k}" value="${v}"></label>`);
   }
-  parts.push(`<h4>rest_q per arm (degrees; empty = zeros, Anvil's SDK default)</h4>`);
+  parts.push(`<h4>rest_q per arm (degrees; empty = Anvil's OpenArm v2 rest, else zeros)</h4>`);
   for (const [e, a] of Object.entries(d.arms)){
     const q = s.rest_q[e];
     const lim = a.lo ? `limits ${a.lo.map(x => deg(x).toFixed(0)).join(", ")} .. ${a.hi.map(x => deg(x).toFixed(0)).join(", ")}°` : "inactive";
@@ -43,7 +45,7 @@ function render(d){
   }
   $("#ik").innerHTML = parts.join("");
   $("#ik").querySelectorAll("input,select").forEach(i => { i.disabled = !d.editable; i.oninput = i.onchange = () => i.classList.add("dirty"); });
-  $("#ikapply").disabled = !d.editable;
+  $("#ikapply").disabled = $("#ikanvil").disabled = $("#ikdefaults").disabled = !d.editable;
   $("#ikmsg").textContent = d.editable ? "" : d.why_not;
   $("#ikfile").textContent = d.file || "memory only";
   $("#ikhint").textContent = "operator elbow hint: " + d.elbow_hint + (d.load_error ? " — load error: " + d.load_error : "");
@@ -63,6 +65,12 @@ $("#ikapply").onclick = async () => {
   catch(e){ $("#err").textContent = e.message; }
 };
 $("#ikrevert").onclick = () => RU.api("ik/settings").then(render);
+const preset = async name => {
+  try { $("#err").textContent = ""; render(await RU.api("ik/settings", {method: "POST", body: {preset: name}})); $("#ikmsg").textContent = "preset applied: " + name; }
+  catch(e){ $("#err").textContent = e.message; }
+};
+$("#ikanvil").onclick = () => preset("anvil");
+$("#ikdefaults").onclick = () => preset("defaults");
 let wasEditable = null;
 const poll = () => RU.api("ik/settings").then(d => { if (d.editable !== wasEditable || !$("#ik .dirty")) { wasEditable = d.editable; render(d); } }).catch(() => {});
 poll(); setInterval(poll, 2000);

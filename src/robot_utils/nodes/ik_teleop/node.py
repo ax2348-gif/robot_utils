@@ -15,7 +15,7 @@ import numpy as np
 from ..common.lease import RequestError
 from ..wbc.node import WbcNode
 from ..wbc.proc_node import ProcNode
-from .control import IkSettings
+from .control import PRESETS, IkSettings
 
 log = logging.getLogger("ik_teleop")
 
@@ -81,6 +81,7 @@ class IkNodeMixin:
         return {"settings": settings_dict(self.ik), "defaults": settings_dict(IkSettings()), "notes": pub["notes"],
                 "editable": busy is None, "why_not": None if busy is None else f"{busy}: disable first",
                 "elbow_hint": ELBOW_HINT[self.ik.elbow_mode],
+                "presets": {k: {kk: vv for kk, vv in v.items()} for k, v in PRESETS.items()},
                 "arms": self._arm_info(),
                 "file": os.path.join(self.data_dir, SETTINGS_FILE) if self.data_dir else None,
                 "load_error": self.ik_load_error}

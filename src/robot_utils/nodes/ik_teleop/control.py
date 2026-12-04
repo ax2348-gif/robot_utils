@@ -93,10 +93,17 @@ class IkSettings:
         return self
 
     def updated(self, d: dict) -> "IkSettings":
+        """These settings changed by ``d`` (any subset). ``d["preset"]`` (``PRESETS``) is applied first, then the
+        other keys over it."""
+        d = dict(d)
+        preset = d.pop("preset", None)
+        if preset is not None and preset not in PRESETS:
+            raise ValueError(f"preset: one of {sorted(PRESETS)}, not {preset!r}")
         unknown = set(d) - set(asdict(self))
         if unknown:
             raise ValueError(f"unknown IK settings: {sorted(unknown)}")
-        s = IkSettings(**{**asdict(self), **d})
+        base = {**asdict(self), **PRESETS[preset]} if preset else asdict(self)
+        s = IkSettings(**{**base, **d})
         s.max_iterations = int(s.max_iterations)
         s.rest_q = {k: [float(x) for x in v] for k, v in s.rest_q.items()}
         return s.check()
@@ -115,6 +122,18 @@ class IkSettings:
                      "joint speed caps: the arm's own (theirs: the URDF's top speeds)",
                      "a stale target: the WBC node's hold (theirs: hold after 100 ms)"]}
         return d
+
+
+# Presets (``POST /ik/settings {"preset": ...}``): whole sets over the current settings (k_base, the base's, is kept)
+_IK_DEFAULT = {k: v for k, v in asdict(IkSettings()).items() if k != "k_base"}
+PRESETS = {
+    "defaults": _IK_DEFAULT,
+    # Anvil's teleop arm layer as their SDK runs it (measured 2026-12-03): their elbow rule and rest pose (rest_q
+    # empty: ANVIL_REST), the IK defaults, the walk floor and TCP cap, and no velocity feedforward to the motors
+    # (their QuestTeleop's velocity_ff off: kd damps the measured velocity). Not here: their joint speed caps (the
+    # URDF's top speeds; ours are the arm node's own), their MIT gains and gravity scales (the arm node's profile)
+    "anvil": {**_IK_DEFAULT, "elbow_mode": "anvil", "vel_ff": 0.0},
+}
 
 
 @dataclass

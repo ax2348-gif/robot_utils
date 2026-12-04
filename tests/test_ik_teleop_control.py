@@ -234,3 +234,13 @@ def test_settings_check():
                 {"nope": 1}, {"floor": -1}):
         with pytest.raises(ValueError):
             s.updated(bad)
+
+
+def test_presets():
+    s = IkSettings(floor=0.3, k_base=3.0)
+    a = s.updated({"preset": "anvil"})
+    assert (a.elbow_mode, a.vel_ff, a.floor, a.tcp_max_mps, a.rest_q, a.k_base) == ("anvil", 0.0, 0.09, 1.5, {}, 3.0)
+    b = a.updated({"preset": "defaults", "floor": 0.2})          # the keys beside a preset go over it
+    assert (b.elbow_mode, b.vel_ff, b.floor, b.k_base) == ("humanlike", 1.0, 0.2, 3.0)
+    with pytest.raises(ValueError):
+        s.updated({"preset": "nope"})
