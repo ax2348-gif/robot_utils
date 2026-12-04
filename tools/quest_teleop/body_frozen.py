@@ -141,6 +141,23 @@ behind a change of speed; clamped; zero while the head is lost (and its history 
 them at zero: only frames of this engagement count, and they ramp in with the window's fill (re-engaging never moves
 the robot). Released: unchanged (the riding target's twist is the base's own).
 
+**The twist's source** (``Config.twist_source``, read at each engagement): ``slope`` (the default: the EE twist is the
+fit above) or ``native``: the hand's part from the controller's native velocity (``quest_stream.hand_velocity``:
+``XrSpaceVelocity`` of the grip, LOCAL, at the pose's own time: no window lag, no differentiation noise), mapped
+exactly as the hand pose is. The grip pose is advanced by ``±NATIVE_FD_S`` along that velocity (``p ± v δ``,
+``exp(±[w] δ) R``), each side goes through the same chain as the pose (the wrist point ``p + R r_hand``: so
+``v_wrist = v + w × R r_hand``; link 2's head frame, the hand delta, the stick yaw, link 1, the stick terms:
+``_target_for``), and the central difference is the hand's twist in the world. Everything else that moves the target
+(link 1's head or body motion, link 2's frame, the sticks) holding the hand still is the **rest**: per frame the
+target from the previous hand pose on this frame's state, minus the previous target, summed and fitted like the
+slope (``rest_fit``). Twist = hand (ramped in over the same ``0.6 ff_window`` as the fit) + rest, clamped like the
+fit. Without head walking and sticks the rest is zero and the twist is the native velocity mapped. A frame whose
+native velocity is not usable (absent: an older headset build; inactive; a validity flag clear; malformed; above
+``VEL_MAX_*``) takes the slope fit for that frame (the fit is kept up in either mode): ``Status.twist`` counts both.
+Unlike the native angular velocity, the slope's angular part is the rate of ``rotvec(R R0^T)``, which equals the
+spatial rate only for a rotation about one fixed axis since the engagement (it differs by about ``|phi| / 2``
+otherwise).
+
 The gripper follows the trigger whenever the hand is valid, independent of the clutch.
 
 Two hands, two arms (``Config.hands``, e.g. ``{"left": "arm_left", "right": "arm_right"}``; ``MultiCore``): one core
@@ -200,6 +217,7 @@ from . import body as B
 from . import frames as F
 from . import swivel as SW
 from . import wrist as WR
+from .quest_stream import hand_velocity_reason
 from .arming import button, sticks_neutral
 from .hint_source import SOURCES as HINT_SOURCES, HintFilterConfig, HintSources
 
@@ -216,6 +234,9 @@ TOP_OMEGA_LIMIT = 4.0        # rad/s
 # Mirror pairing (the module docstring): Config.mirror's values, and auto's threshold on the heading difference
 MIRROR_MODES = ("off", "auto", "straight", "mirror")
 MIRROR_FACING = math.pi / 2
+# The EE twist's source (module docstring "The twist's source"): Config.twist_source's values
+TWIST_SOURCES = ("slope", "native")
+NATIVE_FD_S = 1e-3    # s, the native velocity's central difference through the pose chain (exact to second order)
 
 
 def _pl_compose(a, b) -> np.ndarray:
@@ -390,6 +411,15 @@ class Engagement:
     arm_yaw: float = 0.0                                               # the stick yaw share kept out of link 2
     wrist: Optional[np.ndarray] = None                                 # this hand's wrist offset (grip frame), fixed
                                                                        # at the capture (Config.wrist)
+    # the twist's source (module docstring "The twist's source"): Config.twist_source at the capture
+    twist_source: str = "slope"
+    native_twist: Optional[np.ndarray] = None                          # the newest frame's hand twist (None: slope)
+    native_t0: Optional[float] = None                                  # the first sample time (the ramp)
+    native_ramp: float = 0.0                                           # its ramp factor on the newest frame
+    rest_fit: Optional["VelocityFit"] = None                           # the rest's velocity (the hand held still)
+    rest_acc: np.ndarray = field(default_factory=lambda: np.zeros(6))  # the rest, summed (position, rotvec)
+    prev_hand: Optional[tuple] = None                                  # the previous frame's hand pose (wrist, LOCAL)
+    prev_target: Optional[tuple] = None                                # and its target (world)
 
 
 def body_frozen_target(eng: Engagement, hand_p_local, hand_r_local):
@@ -482,6 +512,9 @@ class Config:
     # origin. Read at each engagement's capture. The node and the CLI set the selected operator profile (default:
     # wrist.DEFAULT); the library default stays the grip origin.
     wrist: Optional[dict] = None
+    # the EE twist's source (module docstring "The twist's source"): slope (the fit) | native (the controller's own
+    # velocity, the fit as its per-frame fallback). Read at each engagement's capture.
+    twist_source: str = "slope"
 
 
 def set_top_speed(cfg: Config, max_speed: Optional[float] = None, max_omega: Optional[float] = None) -> Config:
@@ -539,6 +572,8 @@ class Status:
     hint_switches: int = 0        # fallbacks and returns (body sources)
     hint_reason: str = ""         # why the selected source is not in force
     tether: Optional[dict] = None  # engaged, tether on: per channel state and the stick's share of the lead
+    # the EE twist's source (module docstring "The twist's source"): engaged frames by the source used
+    twist: dict = field(default_factory=lambda: {"native": 0, "slope": 0, "fallback": {}})
 
 
 class TeleopCore:
@@ -1033,6 +1068,8 @@ class TeleopCore:
         eng.head_last = (eng.head_p0.copy(), eng.head_yaw0)
         eng.hand_fit = VelocityFit(self.cfg.ff_window, (self.cfg.ff_max_speed, self.cfg.ff_max_omega))
         eng.head_fit = VelocityFit(self.cfg.ff_window, (self.cfg.hint_max_speed, self.cfg.hint_max_omega))
+        eng.twist_source = self.cfg.twist_source if self.cfg.twist_source in TWIST_SOURCES else "slope"
+        eng.rest_fit = VelocityFit(self.cfg.ff_window, (float("inf"), float("inf")))
         self.offset = np.zeros(3)
         self.v_shaped = np.zeros(3)
         if eng.mode == "third":
@@ -1146,6 +1183,24 @@ class TeleopCore:
         eng.rebase_hand = True
         eng.head_fit.reset()
 
+    def _link2_frame(self) -> F.OperatorFrame:
+        """The frame link 2 reads the hand in (``_link2``): the newest tracked head's, else the engagement's."""
+        eng = self.eng
+        if self.cfg.head_walk and eng.head_last is not None:
+            # only what the base can follow moves the frame (x, y, yaw): the height stays at the head's height at
+            # engagement (or re-anchor), so a crouch or a rise moves the hand, and so the arm, up and down
+            p, yaw = eng.head_last
+            p = np.asarray(p, float) + UP_LOCAL * float(UP_LOCAL @ (eng.head_p0 - np.asarray(p, float)))
+            return F.OperatorFrame(p, yaw)
+        return eng.operator
+
+    def _target_for(self, hand_p_local, hand_r_local) -> tuple:
+        """The world target this frame's state (link 1, link 2's frame and anchors, the sticks) gives for a hand pose
+        (LOCAL, at the wrist point): ``_link2`` + ``_compose`` without changing anything (the native twist)."""
+        eng = self.eng
+        hand = self._link2_frame().pose(hand_p_local, hand_r_local)
+        return self._compose(hand_delta=F.delta(eng.hand_anchor, hand))
+
     def _link2(self, hand_p_local, hand_r_local) -> tuple:
         """Link 2: the EE target in the base reference frame, from the hand's motion relative to the head.
 
@@ -1154,15 +1209,7 @@ class TeleopCore:
         the base. Without head walking link 1 is frozen and so is the frame (the operator frame at engagement): the
         DEMO.md body-frozen formula."""
         eng = self.eng
-        if self.cfg.head_walk and eng.head_last is not None:
-            # only what the base can follow moves the frame (x, y, yaw): the height stays at the head's height at
-            # engagement (or re-anchor), so a crouch or a rise moves the hand, and so the arm, up and down
-            p, yaw = eng.head_last
-            p = np.asarray(p, float) + UP_LOCAL * float(UP_LOCAL @ (eng.head_p0 - np.asarray(p, float)))
-            frame = F.OperatorFrame(p, yaw)
-        else:
-            frame = eng.operator
-        hand = frame.pose(hand_p_local, hand_r_local)
+        hand = self._link2_frame().pose(hand_p_local, hand_r_local)
         sigma = self._sigma()
         if eng.rebase_hand:
             # the new anchor is the current link-2 pose with the third-person stick yaw taken back out (it is
@@ -1192,16 +1239,21 @@ class TeleopCore:
         # tethered: the stick's yaw share is kept out (link 2's frame has the commanded base's yaw)
         return float(self.offset[2]) - self.eng.arm_yaw if self.eng.arm_yaw else float(self.offset[2])
 
-    def _compose(self, with_sticks: bool = True) -> tuple:
+    def _compose(self, with_sticks: bool = True, hand_delta: Optional[tuple] = None) -> tuple:
         """World target = the base reference without the stick terms (``A ∘ O(t)``: base at engagement + the
         head's motion) ∘ ``ee_rel``, then the stick terms on the left: third person ``T(s)``, first person the
-        anchor correction ``C``. (The third-person stick yaw is already inside ``ee_rel``.)"""
+        anchor correction ``C``. (The third-person stick yaw is already inside ``ee_rel``.) ``hand_delta`` given:
+        the target for that hand delta instead of the engagement's, nothing stored (``_target_for``)."""
         eng = self.eng
-        if eng.hand_delta is not None:
+        ee_rel = eng.ee_rel
+        delta = eng.hand_delta if hand_delta is None else hand_delta
+        if delta is not None:
             # link 2 with this frame's stick yaw (the sticks are integrated after the hand is read)
-            eng.ee_rel = F.apply_delta(_rot_pose(eng.ee_anchor, self._sigma()), *eng.hand_delta)
+            ee_rel = F.apply_delta(_rot_pose(eng.ee_anchor, self._sigma()), *delta)
+            if hand_delta is None:
+                eng.ee_rel = ee_rel
         x, y, yaw = self._head_pose()
-        p, r = F.PlanarFrame(x, y, yaw, float(eng.robot.p[2])).to_world(*eng.ee_rel)
+        p, r = F.PlanarFrame(x, y, yaw, float(eng.robot.p[2])).to_world(*ee_rel)
         if not with_sticks:
             return p, r
         if eng.mode == "third":
@@ -1238,6 +1290,61 @@ class TeleopCore:
             # in the operator frame of the engagement; mapped to the world at use (``_map_rot``): in first person
             # the mapping turns with the stick yaw
             eng.head_fit.push(t, [eng.head_d[0], eng.head_d[1], eng.head_yaw_unwrapped])
+        if eng.twist_source == "native":
+            self._track_native(frame, t)
+        elif not eng.captured_now:
+            self.status.twist["slope"] += 1
+
+    def _track_native(self, frame: dict, t: float) -> None:
+        """The native twist's parts for this frame (module docstring "The twist's source"): the hand's, from the
+        controller's velocity through ``_target_for``; the rest's sample (the target's motion with the hand held)."""
+        eng = self.eng
+        if eng.native_t0 is None:
+            eng.native_t0 = t
+        hp = self._hand_pose(frame)
+        if hp is not None and eng.prev_hand is not None and eng.prev_target is not None and not eng.captured_now:
+            q, qr = self._target_for(*eng.prev_hand)          # the previous hand on this frame's state
+            pp, pr = eng.prev_target
+            eng.rest_acc = eng.rest_acc + np.concatenate([q - pp, rotvec(qr @ pr.T)])
+        eng.rest_fit.push(t, eng.rest_acc.copy())
+        eng.prev_hand = None if hp is None else (np.asarray(hp[0], float).copy(), np.asarray(hp[1], float).copy())
+        eng.prev_target = (np.asarray(eng.target[0], float).copy(), np.asarray(eng.target[1], float).copy())
+        eng.native_twist = None
+        nv, why = hand_velocity_reason(frame, self.cfg.hand)
+        grip = F.pose_from_matrix16(((frame.get("hands") or {}).get(self.cfg.hand) or {}).get("pose"))
+        if eng.captured_now:                                  # the capture frame: no twist yet (the ramp's 0)
+            return
+        if nv is None or grip is None:
+            why = why or "no pose"
+            fb = self.status.twist["fallback"]
+            fb[why] = fb.get(why, 0) + 1
+            self.status.twist["slope"] += 1
+            return
+        d = NATIVE_FD_S
+        g_p, g_r = grip
+        w = nv.angular
+        wn = float(np.linalg.norm(w))
+        sides = []
+        for sgn in (1.0, -1.0):
+            r = F.rot_axis(w, sgn * wn * d) @ g_r if wn > 1e-12 else g_r
+            sides.append(self._target_for(*WR.wrist_pose((g_p + sgn * d * nv.linear, r), eng.wrist)))
+        (p1, r1), (p0, r0) = sides
+        eng.native_twist = np.concatenate([(p1 - p0) / (2 * d), rotvec(r1 @ r0.T) / (2 * d)])
+        eng.native_ramp = min(1.0, (t - eng.native_t0) / (0.6 * self.cfg.ff_window)) if self.cfg.ff_window > 0 else 1.0
+        self.status.twist["native"] += 1
+
+    def _twist(self) -> np.ndarray:
+        """The EE twist (world): the native one (hand + rest, ramped, clamped) when this frame has it, else the
+        slope fit."""
+        eng = self.eng
+        if eng.twist_source != "native" or eng.native_twist is None:
+            return eng.hand_fit.velocity(6)
+        tw = eng.native_ramp * eng.native_twist + eng.rest_fit.velocity(6)
+        for k, cap in enumerate((self.cfg.ff_max_speed, self.cfg.ff_max_omega)):
+            n = float(np.linalg.norm(tw[3 * k:3 * k + 3]))
+            if n > cap:
+                tw[3 * k:3 * k + 3] *= cap / n
+        return tw
 
     def _head_pose(self) -> tuple:
         """The base reference without the stick terms, ``A ∘ O(t)``: the base at engagement (link-1 anchor) + the
@@ -1272,7 +1379,7 @@ class TeleopCore:
         eng = self.eng
         if eng is None or not self.cfg.feedforward or eng.hand_fit is None:
             return np.zeros(6), np.zeros(3)
-        tw = eng.hand_fit.velocity(6)
+        tw = self._twist()
         hv = eng.head_fit.velocity(3) if self.cfg.head_walk and eng.head_tracked else np.zeros(3)
         hv[:2] = self._map_rot() @ hv[:2]
         if self.frame is None:
@@ -1479,6 +1586,11 @@ class MultiCore:
         st.hint_in_force, st.hint_confidence, st.hint_reason = lead.hint_in_force, lead.hint_confidence, lead.hint_reason
         st.hint_switches = sum(c.status.hint_switches for c in cs)
         st.tether = lead.tether
+        st.twist = {"native": sum(c.status.twist["native"] for c in cs),
+                    "slope": sum(c.status.twist["slope"] for c in cs), "fallback": {}}
+        for c in cs:
+            for k, v in c.status.twist["fallback"].items():
+                st.twist["fallback"][k] = st.twist["fallback"].get(k, 0) + v
         return st
 
     @property

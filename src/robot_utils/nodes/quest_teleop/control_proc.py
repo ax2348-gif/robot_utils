@@ -43,7 +43,7 @@ log = logging.getLogger("quest_teleop")
 
 AUTO_STOP_REPEAT_S = 1.0        # an auto stop's request repeated at most this often (the server stops once)
 SLOW = ("start", "stop", "switch", "wbc", "set_top_speed")      # commands with HTTP: a thread each
-SETTERS = ("set_mode", "set_mirror", "set_elbow_hint", "set_hint_source", "set_tether", "set_headless",
+SETTERS = ("set_mode", "set_mirror", "set_elbow_hint", "set_hint_source", "set_tether", "set_twist_source", "set_headless",
            "set_resume", "set_top_speed")
 _UNSET = object()
 

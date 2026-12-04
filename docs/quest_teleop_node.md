@@ -46,7 +46,7 @@ CPU: the input went stale (> 200 ms) every 1–2 s and the WBC disarmed. `--cont
   their WBC part is a command.
 - **Between them** (`ipc.py`; `common/ipc.py`'s cells in a private tmpfs file and Unix datagram sockets):
   - server → control: commands, answered (start, stop, `set_mode` / `set_mirror` / `set_elbow_hint` /
-    `set_hint_source` / `set_tether` / `set_headless` / `set_resume` / `set_top_speed`, a sim reset's latch and WBC
+    `set_hint_source` / `set_tether` / `set_twist_source` / `set_headless` / `set_resume` / `set_top_speed`, a sim reset's latch and WBC
     calls, frames on / off); a refusal comes back as the same 400 / 409.
   - control → server, one ordered channel, queued in the control process (20000 records) and sent once per loop
     iteration as one datagram, after the step's datagram to the WBC: the events (with their own time), the buttons
@@ -104,6 +104,15 @@ so the arm does not reach ahead while the base accelerates and does not swing ba
 velocity is still the raw stick. Walking's lead is unchanged. `/state`: `config.tether`; `teleop.tether` (engaged,
 on): `xy`, `yaw` (`idle` / `active` / `braking`), `lead_m`, `lead_rad` (the stick's share of the lead).
 tools/quest_teleop/body_frozen.py, "The stick tether".
+
+**EE twist source** (`slope` by default; the page's "EE twist" row, `POST /twist_source/{slope|native}`; from the next
+grip). The twist each engaged target carries (ik_teleop's velocity reference, the WBC's feedforward): `slope`, the
+60 ms fit of the target (about 30 ms behind); `native`, the controllers' own velocity (headset telemetry with the
+`linear_velocity` / `angular_velocity` hand fields) mapped like the pose, the slope for any frame without it.
+`/state`: `config.twist_source`; `teleop.twist` (`selected`, `engaged_source`, engaged frames per source `native` /
+`slope`, `fallback` reasons: `absent`, `inactive`, `invalid`, `malformed`, `glitch`, `no pose`); `headset.velocity`
+(`sent`: the newest frame has the fields; `frames`: how many did). tools/quest_teleop/README.md, "The EE twist's
+source".
 
 **Top speed and the WBC caps.** `--max-speed` / `--max-omega` (or `POST /top_speed {"max_speed", "max_omega"}`,
 the page's **top speed** row) set the sticks' full deflection (the native 0.45 m/s / 0.8 rad/s rescaled; the left
@@ -572,7 +581,7 @@ per cue (plays it even when off; a level cue as a 1 s pulse). `POST /haptics/con
 
 | | |
 |---|---|
-| `GET /state` | `state` (client state), `error`, `timing` and `process` ("Processes"), `teleop` (with `armed`, `arm_seq`, `disarm_reason`, `disabled_by_x`, `tier`: `tier` armed / hold / disarmed, `why`, `hold` (`cause`, `class`, `since_s`, `cause_present_s`, `resumable`, `released`, `refusals`, `last_refused`), `resumes`, `config`; `input`: fresh, why, latency, rate), `headset` (with `battery`, `body`), `battery_pct`, `wbc` (echo of its `/state`, 1 Hz, with `armed`, `disarm_reason`, and stream age), `lease` (the WBC's), `estop` (the WBC's), `ctl` (the headset command: busy, rc, output lines), `config`, `latest` (row), `events` |
+| `GET /state` | `state` (client state), `error`, `timing` and `process` ("Processes"), `teleop` (with `armed`, `arm_seq`, `disarm_reason`, `disabled_by_x`, `tier`: `tier` armed / hold / disarmed, `why`, `hold` (`cause`, `class`, `since_s`, `cause_present_s`, `resumable`, `released`, `refusals`, `last_refused`), `resumes`, `config`; `input`: fresh, why, latency, rate), `headset` (with `battery`, `body`, `velocity`), `battery_pct`, `wbc` (echo of its `/state`, 1 Hz, with `armed`, `disarm_reason`, and stream age), `lease` (the WBC's), `estop` (the WBC's), `ctl` (the headset command: busy, rc, output lines), `config`, `latest` (row), `events` |
 | `GET /events` | SSE of `/state` |
 | `GET /fields`, `GET /stream` | rows every 50 ms: client state, sending, headset link (connected, rate, age, focus, XR state), per hand valid / engaged / gripper, engagements, targets sent, the WBC's state / base mode / limited / limited_by / row age, base pose, EE commanded / target / sent, base hint, head, stick offset; appended: `armed`, `wbc_armed`, `quest_latency`, `quest_rate_short`, `battery_pct` |
 | `POST /start`, `POST /stop` | teleop (409 with the WBC's reason); Start is not live (Y arms) |
@@ -584,6 +593,7 @@ per cue (plays it even when off; a level cue as a 1 s pulse). `POST /haptics/con
 | `POST /hint_source/{head\|chest\|hips}` | the base hint's source, from the next grip |
 | `POST /elbow_hint/{on\|off}` | the elbow-swivel hint: on from each hand's next grip, off at once |
 | `POST /tether/{on\|off}` | the stick tether, from the next grip |
+| `POST /twist_source/{slope\|native}` | the EE twist's source, from the next grip (400 otherwise) |
 | `GET /operators`, `POST /operator/{name}` | the operator profiles (`profiles`, `errors`, `file`, `selected`, `active`, `pending`); select one for the next Start (404 unknown) |
 | `GET /calibrate`, `POST /calibrate {"method", "hand", "seconds"}`, `POST /calibrate/save {"name"}`, `POST /calibrate/cancel` | the live wrist calibration (above) |
 | `POST /task {"text"}` | the task of the next episodes (in `/state.task` and each `episode_start`) |

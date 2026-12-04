@@ -323,6 +323,15 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
             raise HTTPException(400, "state must be 'on' or 'off'")
         return node.set_tether(state == "on")
 
+    @app.post("/twist_source/{source}", tags=["control"],
+              summary="The EE twist's source (`slope` | `native`): the 60 ms fit of the target, or the controllers' "
+                      "native velocity mapped like the pose (the fit as the per-frame fallback); from the next grip")
+    async def set_twist_source(source: str):
+        try:
+            return node.set_twist_source(source)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
     @app.post("/headless/{state}", tags=["control"], summary="Headless left stick (`on` | `off`, third person, "
                                                               "registered): the stick moves along the operator's facing")
     async def set_headless(state: str):

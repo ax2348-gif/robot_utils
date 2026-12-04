@@ -30,6 +30,14 @@ it drifts with the two clocks' relative drift. For the first tests the headset r
 Body tracking (``body.py``; quest_env BODY_TRACKING.md): a frame's optional ``body`` block is parsed and validated by
 the reader into ``Frame.body`` (None without one). A malformed block is counted (``counts["body_bad"]``, the
 message in ``last_body_error``) and dropped: the frame itself is delivered unchanged. The gate ignores the block.
+
+Native controller velocity (quest_env README "Controller velocity", additive): each ``hands.<side>`` record may carry
+``linear_velocity`` / ``angular_velocity`` (``[x, y, z]`` or null) with ``linear_velocity_valid`` /
+``angular_velocity_valid``: ``XrSpaceVelocity`` of the grip space at the pose's own time, the grip origin's velocity
+relative to LOCAL, **in LOCAL axes** like the pose; angular is the spatial rate (``dR/dt = [w]x R``), m/s and rad/s.
+``hand_velocity(data, hand)`` returns it (``HandVelocity``) or None with the reason (``hand_velocity_reason``):
+absent (an older headset build), inactive, a flag clear, malformed, or beyond ``VEL_MAX_LINEAR`` /
+``VEL_MAX_ANGULAR`` (a tracking glitch). The reader counts frames that carry the fields (``counts["velocity"]``).
 """
 from __future__ import annotations
 
@@ -42,6 +50,8 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Optional
+
+import numpy as np
 
 try:
     from . import body as body_mod
@@ -58,6 +68,54 @@ log = logging.getLogger("quest_teleop.reader")
 READER_GAP_LOG_S = 0.15  # a gap this long between the reader's lines is logged (stall diagnosis)
 RECOVER_S = 0.5         # good frames needed (continuously) before late / slow input counts as fresh again
 DEFAULT_PORT = 9391
+VEL_MAX_LINEAR = 10.0   # m/s: a native linear velocity beyond this is a glitch, not a hand (treated as invalid)
+VEL_MAX_ANGULAR = 40.0  # rad/s: the same for the angular one
+
+
+@dataclass(frozen=True)
+class HandVelocity:
+    """A controller's native velocity (the module docstring): the grip origin's, LOCAL axes."""
+    linear: np.ndarray    # m/s
+    angular: np.ndarray   # rad/s, spatial (dR/dt = [w]x R)
+
+
+def _vec3(x) -> Optional[np.ndarray]:
+    if not isinstance(x, (list, tuple)) or len(x) != 3:
+        return None
+    try:
+        a = np.asarray(x, float)
+    except (TypeError, ValueError):
+        return None
+    return a if np.all(np.isfinite(a)) else None
+
+
+def hand_velocity_reason(data: dict, hand: str) -> tuple:
+    """``(HandVelocity or None, reason)`` for ``hands.<hand>`` of a frame; reason "" when usable, else ``absent``
+    (no fields: an older headset build), ``inactive``, ``invalid`` (a flag clear), ``malformed`` or ``glitch``."""
+    h = (data.get("hands") or {}).get(hand)
+    if not isinstance(h, dict) or "linear_velocity" not in h or "angular_velocity" not in h:
+        return None, "absent"
+    if not h.get("active"):
+        return None, "inactive"
+    if h.get("linear_velocity_valid") is not True or h.get("angular_velocity_valid") is not True:
+        return None, "invalid"
+    v, w = _vec3(h.get("linear_velocity")), _vec3(h.get("angular_velocity"))
+    if v is None or w is None:
+        return None, "malformed"
+    if float(np.linalg.norm(v)) > VEL_MAX_LINEAR or float(np.linalg.norm(w)) > VEL_MAX_ANGULAR:
+        return None, "glitch"
+    return HandVelocity(v, w), ""
+
+
+def hand_velocity(data: dict, hand: str) -> Optional[HandVelocity]:
+    """The hand's native velocity (``hand_velocity_reason``), None when not usable."""
+    return hand_velocity_reason(data, hand)[0]
+
+
+def has_velocity(data: dict) -> bool:
+    """The frame carries the native velocity fields (a headset build that sends them), usable or not."""
+    hands = data.get("hands")
+    return isinstance(hands, dict) and any(isinstance(h, dict) and "linear_velocity" in h for h in hands.values())
 
 
 @dataclass
@@ -81,7 +139,8 @@ class QuestReader:
         self.frames: "queue.Queue[Frame]" = queue.Queue(maxsize)
         self.conn = 0
         self.connected = False
-        self.counts = {"frames": 0, "bad_lines": 0, "connects": 0, "overflow": 0, "body": 0, "body_bad": 0}
+        self.counts = {"frames": 0, "bad_lines": 0, "connects": 0, "overflow": 0, "body": 0, "body_bad": 0,
+                       "velocity": 0}
         self.last_error: Optional[str] = None
         self.last_body_error: Optional[str] = None
         self.keep_raw = False          # each Frame keeps its received line (``raw``): forwarded without re-encoding
@@ -182,6 +241,8 @@ class QuestReader:
                             self.counts["bad_lines"] += 1
                             continue
                         self.counts["frames"] += 1
+                        if has_velocity(data):
+                            self.counts["velocity"] += 1
                         self._put(Frame(data, t, self.conn, self._body(data), line if self.keep_raw else None))
             except OSError as e:
                 self.last_error = f"{type(e).__name__}: {e}"

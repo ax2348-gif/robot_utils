@@ -35,7 +35,7 @@ from ..common.server import EventLog
 from .client import (DEFAULT_PORT, MAX_LATENCY_S, MIN_RATE_HZ, STALE_S, Config, EpisodeButtons, Layout,
                      LocalWbcClient, MappingError, QuestReader, TeleopClient, WbcStream, assert_caps, close_wbc,
                      derive, open_wbc, quest_ctl,
-                     MIRROR_MODES, TRANSIENT_CLASSES, ResumeConfig, input_class, set_top_speed, top_speed_caps, x_pressed)
+                     MIRROR_MODES, TWIST_SOURCES, TRANSIENT_CLASSES, has_velocity, ResumeConfig, input_class, set_top_speed, top_speed_caps, x_pressed)
 from .episodes import RESET_TIMEOUT, Episodes
 from .haptics import Haptics, NodeSources
 from .sim_aids import AidsConfig, SimAids
@@ -370,6 +370,8 @@ class HeadsetMonitor:
                 "connects": getattr(r, "counts", {}).get("connects"),
                 "last_error": getattr(r, "last_error", None),
                 "hands": self.hands() if d else None,
+                "velocity": {"sent": bool(d) and has_velocity(d),
+                             "frames": getattr(r, "counts", {}).get("velocity", 0)},
                 "body": self.body_info(now)}
 
 
@@ -1168,6 +1170,18 @@ class QuestTeleopNode:
         self.hub.state_changed()
         return {"tether": self.cfg.tether}
 
+    def set_twist_source(self, source: str) -> dict:
+        """The EE twist's source (tools/quest_teleop/body_frozen.py "The twist's source"): ``slope`` (the 60 ms fit of
+        the target) or ``native`` (the controllers' own velocity, the fit as the per-frame fallback). Read at each
+        engagement: from the next grip."""
+        if source not in TWIST_SOURCES:
+            raise ValueError(f"twist source must be one of {', '.join(TWIST_SOURCES)}, not {source!r}")
+        old, self.cfg.twist_source = self.cfg.twist_source, source
+        if source != old:
+            self.events.add(f"EE twist source: {source} (from the next grip)")
+        self.hub.state_changed()
+        return {"twist_source": self.cfg.twist_source}
+
     def set_headless(self, on: bool) -> dict:
         """Third person, registered: the left stick moves the robot along the operator's facing (applies at once)."""
         old, self.cfg.headless = self.cfg.headless, bool(on)
@@ -1751,6 +1765,9 @@ class QuestTeleopNode:
                          "why_not": (core.status.hint_reason or None) if core else None,
                          "switches": core.status.hint_switches if core else 0},
                 "tether": core.status.tether if core else None,
+                "twist": {"selected": self.cfg.twist_source,
+                          "engaged_source": core.eng.twist_source if core and core.eng else None,
+                          **(core.status.twist if core else {"native": 0, "slope": 0, "fallback": {}})},
                 "swivel": self.swivel_info(),
                 "operator": self.operator_active if c is not None else None,
                 "sent": dict(w.sent) if w else None, "renew_errors": w.renew_errors if w else None,
@@ -1815,6 +1832,7 @@ class QuestTeleopNode:
                        "active_ees": None if cfg.active is None else list(cfg.active),
                        "head_walk": cfg.head_walk, "mode": cfg.mode, "hint_source": cfg.hint_source, "headless": cfg.headless,
                        "mirror": cfg.mirror, "elbow_hint": cfg.elbow_hint, "tether": cfg.tether,
+                       "twist_source": cfg.twist_source,
                        "operator": self.operator,
                        "max_speed": cfg.stick_max_speed, "max_omega": cfg.stick_max_omega, "gripper": cfg.gripper, "stale_ms": round(self.stale_s * 1e3, 1),
                        "ctl_timeout": self.ctl_timeout, "data_dir": self.data_dir, "sim": self.sim,

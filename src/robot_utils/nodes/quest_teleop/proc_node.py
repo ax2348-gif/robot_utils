@@ -441,6 +441,9 @@ class ProcQuestTeleopNode(QuestTeleopNode):
     def set_tether(self, on: bool) -> dict:
         return self._set("set_tether", bool(on))
 
+    def set_twist_source(self, source: str) -> dict:
+        return self._set("set_twist_source", source)
+
     def set_headless(self, on: bool) -> dict:
         return self._set("set_headless", bool(on))
 

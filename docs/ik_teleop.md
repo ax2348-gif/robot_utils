@@ -103,4 +103,5 @@ was the solution's noise times 1/dt; sent as the reference it shook the arms (ju
 saturating the arm node's slew limit on most ticks). The QP never shook: its velocity was the target's twist plus
 `k_pos` (4/s) times the error. The position command (kp) corrects every error. The twist's quality (the 12-04
 recording): still, 0 mm/s p50 and 13-16 mm/s p95; between datagrams it changes 3-5 mm/s p50 (p95 ~45 mm/s), the
-angular part 0.5 rad/s p95. **The elbow default is `anvil`** (the owner, 2026-12-04: it works better).
+angular part 0.5 rad/s p95. quest_teleop's `twist_source` `native` (from the next grip) takes the hand's part from
+the controllers' own velocity instead (no window lag; needs a headset build that sends it). **The elbow default is `anvil`** (the owner, 2026-12-04: it works better).

@@ -151,6 +151,8 @@ def test_settings_are_commands(env):
     assert http.post("/hint_source/chest").json() == {"hint_source": "chest"}
     assert http.post("/elbow_hint/off").json()["elbow_hint"] is False
     assert http.post("/tether/on").json() == {"tether": True}
+    assert http.post("/twist_source/native").json() == {"twist_source": "native"}
+    assert http.post("/twist_source/fast").status_code == 400
     assert http.post("/headless/off").json() == {"headless": False}
     assert http.post("/mirror/straight").json()["configured"] == "straight"
     assert http.post("/mirror/sideways").status_code == 400

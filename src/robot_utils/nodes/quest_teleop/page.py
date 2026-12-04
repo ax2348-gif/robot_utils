@@ -77,6 +77,8 @@ canvas.ru-plot{width:100%;height:70px}
       <div class="ru-muted" id="mapping" style="font-size:13px" title="Which hand drives which arm: derived from the WBC's arm slots (their sides) at each Start; a lone arm is driven by the hand on its side, two arms by both hands. --hand / --ee / --hands override it."></div>
       <div class="ctl">base follows <button class="ru" id="hs-head">Head</button><button class="ru" id="hs-chest">Chest</button><button class="ru" id="hs-hips">Hips</button>
         <span class="ru-muted" id="hsnote"></span></div>
+      <div class="ctl" title="The EE twist each target carries (the robot's velocity reference): Slope = the 60 ms fit of the target (about 30 ms behind); Native = the controllers' own velocity mapped like the pose, the fit for any frame without it. Applies from the next grip.">EE twist <button class="ru" id="tw-slope">Slope</button><button class="ru" id="tw-native">Native</button>
+        <span class="ru-muted" id="twnote"></span></div>
       <div class="ctl" title="Each engaged arm's elbow swivel: the operator's change since the grip (body tracking), sent to the WBC. On applies from the next grip, off at once.">elbow hint <button class="ru" id="eh-on">On</button><button class="ru" id="eh-off">Off</button>
         <span class="ru-muted" id="ehnote"></span></div>
       <div class="ru-muted" id="swivel" style="font-size:13px"></div>
@@ -159,6 +161,7 @@ $("#tether").onclick = () => call("tether/" + (tetherOn ? "off" : "on"));
 $("#mode1").onclick = () => call("mode/first");
 document.querySelectorAll("[data-mirror]").forEach(b => b.onclick = () => call("mirror/" + b.dataset.mirror));
 for (const k of ["head", "chest", "hips"]) $("#hs-" + k).onclick = () => call("hint_source/" + k);
+for (const k of ["slope", "native"]) $("#tw-" + k).onclick = () => call("twist_source/" + k);
 $("#eh-on").onclick = () => call("elbow_hint/on");
 $("#eh-off").onclick = () => call("elbow_hint/off");
 let ghostOn = true, pauseOn = false;
@@ -307,6 +310,12 @@ RU.sse("events", s => {
     $("#hsnote").textContent = !T.hint ? "from the next grip" : (hs.in_force ? "in force: " + hs.in_force : (hs.engaged_source ? "lost" : "from the next grip"))
       + (hs.confidence === null || hs.confidence === undefined ? "" : " · conf " + f(hs.confidence, 2))
       + (hs.why_not && hs.selected !== "head" ? " · " + hs.why_not : ""); }
+  for (const k of ["slope", "native"]) $("#tw-" + k).classList.toggle("live", s.config.twist_source === k);
+  { const TW = T.twist || {}, V = (s.headset || {}).velocity || {}, fb = Object.entries(TW.fallback || {});
+    $("#twnote").textContent = (TW.engaged_source ? "engaged: " + TW.engaged_source : "from the next grip")
+      + (TW.native ? " · native " + TW.native + ", slope " + TW.slope + " frames" : "")
+      + (fb.length ? " · fallback " + fb.map(([k, v]) => k + " " + v).join(", ") : "")
+      + (s.config.twist_source === "native" && s.headset && s.headset.connected && !V.sent ? " · the headset sends no velocity (older build)" : ""); }
   $("#eh-on").classList.toggle("live", !!s.config.elbow_hint); $("#eh-off").classList.toggle("live", !s.config.elbow_hint);
   $("#ehnote").textContent = s.config.elbow_hint && s.config.body === "off" ? "needs body tracking (--body)" : "";
   { const SW = T.swivel || {}, deg = x => x === null || x === undefined ? "–" : (x * 180 / Math.PI).toFixed(1) + "°";

@@ -31,6 +31,12 @@ Haptics (quest_env HAPTICS.md): ``--haptics URL`` (the node's ``GET /haptics?str
 ``http://127.0.0.1:8080/nodes/quest_teleop/haptics?stream=1``) reads the node's ``teleop.quest_haptics.v1`` lines
 like the headset (``HapticsStream``) and plays them with ``HapticsPlayer``, a port of the headset's player, ticked
 once per frame; every frame then carries the ``haptics`` block (the ack). Without it: an older build, no block.
+
+Native controller velocity (quest_env README "Controller velocity"; ``quest_stream.hand_velocity``):
+``Headset.frame(s, t, vel)`` adds each hand's ``linear_velocity`` / ``angular_velocity`` (LOCAL, the grip origin's,
+angular spatial) and their ``*_valid`` flags; ``vel`` ``{hand: (v, w)}`` comes from ``scripted_velocity(keyframes, t)``,
+the scripted motion's own derivative (a central difference of ``sample``: exact inside a keyframe segment). ``play``
+sends it; ``--no-velocity`` (or ``vel`` None) emulates an older build: no fields. An untracked hand: flags false, null.
 """
 from __future__ import annotations
 
@@ -269,7 +275,7 @@ class Headset:
         self.session = None
         self.last_t: Optional[float] = None
 
-    def frame(self, s: HeadsetState, t: float) -> dict:
+    def frame(self, s: HeadsetState, t: float, vel: Optional[dict] = None) -> dict:
         sid = self.session_base + s.session
         if sid != self.session:
             self.session, self.seq = sid, 0
@@ -304,6 +310,12 @@ class Headset:
                 "trigger": hs.trigger, "grip": hs.grip, "joystick": list(hs.stick),
                 "buttons": {"primary": (name == "right" and s.align) or hs.primary, "secondary": hs.secondary,
                             "thumb_rest": False, "stick": hs.click}}
+            if vel is not None:
+                v = vel.get(name) if hs.tracked else None
+                frame["hands"][name].update({
+                    "linear_velocity_valid": v is not None, "angular_velocity_valid": v is not None,
+                    "linear_velocity": None if v is None else _r(v[0]),
+                    "angular_velocity": None if v is None else _r(v[1])})
         self.seq += 1
         return frame
 
@@ -384,6 +396,30 @@ def sample(keyframes: list, t: float) -> HeadsetState:
             u = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
             return HeadsetState(*(_lerp(getattr(s0, k), getattr(s1, k), u) for k in s0.__dataclass_fields__))
     return keyframes[-1][1]
+
+
+def hand_local(h: HandState) -> tuple:
+    """A hand's grip pose in LOCAL (what ``Headset.frame`` sends)."""
+    return to_local(h.pos, _rpy(*h.rpy))
+
+
+def state_velocity(s0: HeadsetState, s1: HeadsetState, dt: float) -> dict:
+    """``{hand: (v, w)}`` (LOCAL, m/s and spatial rad/s) taking each hand from ``s0`` to ``s1`` in ``dt``."""
+    out = {}
+    for name in ("left", "right"):
+        (p0, r0), (p1, r1) = hand_local(getattr(s0, name)), hand_local(getattr(s1, name))
+        w = F.rotation_angle(r1 @ r0.T)
+        m = r1 @ r0.T
+        axis = np.array([m[2, 1] - m[1, 2], m[0, 2] - m[2, 0], m[1, 0] - m[0, 1]])
+        n = float(np.linalg.norm(axis))
+        out[name] = ((p1 - p0) / dt, (axis / n * w / dt) if n > 1e-12 else np.zeros(3))
+    return out
+
+
+def scripted_velocity(keyframes: list, t: float, h: float = 1e-4) -> dict:
+    """The scripted motion's velocity at ``t`` (``state_velocity`` over ``t ± h``): what a headset's
+    ``XrSpaceVelocity`` reports for that motion."""
+    return state_velocity(sample(keyframes, t - h), sample(keyframes, t + h), 2 * h)
 
 
 def demo_scenario() -> list:
@@ -846,9 +882,10 @@ class FakeHeadsetServer:
 def play(server: FakeHeadsetServer, keyframes: list, rate: float = 72.0, *, loop: bool = False,
          headset: Optional[Headset] = None, stop: Optional[threading.Event] = None,
          pause: Callable[[float], bool] = lambda t: False,
-         on_tick: Optional[Callable[[float], None]] = None) -> Headset:
+         on_tick: Optional[Callable[[float], None]] = None, velocity: bool = True) -> Headset:
     """Send the scenario in real time at ``rate``; ``pause(t)`` True withholds the frame (a network outage: the
-    headset itself sees no gap). ``on_tick(t)`` runs before each frame (tests: drop the clients, ...)."""
+    headset itself sees no gap). ``on_tick(t)`` runs before each frame (tests: drop the clients, ...). ``velocity``
+    False: no native velocity fields (an older headset build)."""
     hs = headset or Headset()
     stop = stop or threading.Event()
     end = keyframes[-1][0]
@@ -862,7 +899,8 @@ def play(server: FakeHeadsetServer, keyframes: list, rate: float = 72.0, *, loop
             t0, k, t = time.monotonic(), 0, 0.0
         if on_tick is not None:
             on_tick(t)
-        frame = hs.frame(sample(keyframes, t), time.monotonic())   # the headset runs on during an outage
+        vel = scripted_velocity(keyframes, t) if velocity else None
+        frame = hs.frame(sample(keyframes, t), time.monotonic(), vel)   # the headset runs on during an outage
         if not pause(t):
             server.send(frame)
         k += 1
@@ -887,6 +925,8 @@ def main():
     ap.add_argument("--haptics", metavar="URL",
                     help="play the node's haptics like the headset: its GET /haptics?stream=1 URL (e.g. "
                          "http://127.0.0.1:8080/nodes/quest_teleop/haptics?stream=1)")
+    ap.add_argument("--no-velocity", dest="velocity", action="store_false",
+                    help="no native controller velocity in the hands (a headset build before it)")
     ap.add_argument("--wait-client", action="store_true",
                     help="start the scenario only once a client is connected")
     args = ap.parse_args()
@@ -896,7 +936,7 @@ def main():
     try:
         while args.wait_client and server.n_clients == 0:
             time.sleep(0.05)
-        play(server, SCENARIOS[args.scenario](), args.rate, loop=args.loop,
+        play(server, SCENARIOS[args.scenario](), args.rate, loop=args.loop, velocity=args.velocity,
              headset=Headset(not args.standard, ar=ar, body=None if args.body == "off" else args.body))
     except KeyboardInterrupt:
         pass
