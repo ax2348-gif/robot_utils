@@ -248,8 +248,10 @@ Telemetry = create_model("Telemetry", __doc__="The last control tick's row, as i
 
 
 class SwerveState(BaseModel):
-    state: str = Field(description="Drive status: starting | running | error | no drive.")
+    state: str = Field(description="Drive status: starting | running | error | reconnecting (the adapter was lost: "
+                                   "reopened every 2 s, ending disabled) | no drive.")
     error: Optional[str] = Field(description="Why the drive failed to start or the control loop stopped; null if fine.")
+    reconnects: int = Field(0, description="Lost adapters reopened on their own since the node started.")
     interface: str = Field(description="CAN interface, e.g. `can0`.")
     enabled: bool = Field(description="Commands may move the base (POST /enable).")
     chocked: bool = Field(description="A chock lock covers this node: stopped, and enabling is refused (423).")
