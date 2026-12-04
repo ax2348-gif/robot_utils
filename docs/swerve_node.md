@@ -190,6 +190,15 @@ commit b3c256c; JSON in [swerve_node_profile/](swerve_node_profile/). Clocks syn
 - A module whose steering reading goes stale (older than 0.1 s) is left out of the heartbeat
   (disabled) for that tick; its drive gets 0.
 - After a control-loop error the node reports `state: "error"` with the exception; `POST /reset`
-  rebuilds the drive.
+  rebuilds the drive (also on a dead adapter: the old bus is closed, not disabled).
+- **Adapter lost.** A loop error that is an `OSError` (the serial port vanished: ENODEV, EIO) closes the bus at once
+  (its receive thread stops; the SPARKs time out without heartbeats), and the node's watcher rebuilds the drive from
+  the interface every 2 s until it runs (the by-id path follows the re-enumerated ttyACM): `state` `reconnecting`
+  meanwhile, events "adapter lost" / "adapter back", `/state.reconnects` counts them. It ends **disabled**: the
+  holder (the WBC) enables again; nothing resumes on its own. Any other loop error stays `error` until `POST /reset`.
+  Why (2026-12-04, the robot): the kernel disabled the CANable's USB port on link errors ("disabled by hub (EMI?)")
+  during teleop, 4 of 4 times on the swerve adapter; the loop died and the cached bus kept the dead fd, so only a
+  node restart reconnected. The electrical cause is the owner's to chase (the left arm's adapter shared that xHCI
+  controller and stalled about 1 s after each drop).
 - Not yet: the streaming fast path for commands (plug-in point: [nodes.md](nodes.md#command-paths-actuated-nodes)),
   and the direction + magnitude command (open direction in `src/robot_utils/nodes/swerve/README.md`).
