@@ -191,19 +191,16 @@ class IkController(QPController):
         super().__init__(model, cfg, wheels)
         self.ik = (settings or IkSettings()).check()
         self.sol: dict = {}            # per arm: the last IK solution (the next solve's seed)
-        self.seed_id: dict = {}        # per arm: the target id the solution follows (a new one: reseed)
 
     def reset(self) -> None:
         super().reset()
         self.sol.clear()
-        self.seed_id.clear()
 
     def configure(self, changes: dict) -> dict:
         """New IK settings over the current ones (``IkSettings.updated``: ValueError for unknown keys or bad values;
         the node's generic controller-settings hook); the next solve reseeds."""
         self.ik = self.ik.updated(changes)
         self.sol.clear()
-        self.seed_id.clear()
         return self.ik.public()
 
     def rest(self, ee: str) -> np.ndarray:
@@ -302,8 +299,9 @@ class IkController(QPController):
         n = len(e.q_cmd)
         q_cmd = np.asarray(e.q_cmd, float)
         tg = e.target
-        reseed = name not in self.sol or self.seed_id.get(name) != tg.id
-        if reseed:      # a new target stream (an engagement, arming): from the measured joints (Anvil's reseed_ik)
+        reseed = name not in self.sol
+        if reseed:      # tracking (re)starts (arming, after a hold, a reset): from the measured joints (Anvil's
+            # reseed_ik on a clutch); the target id changes with every datagram, so it is not a reseed signal
             seed = np.asarray(e.q_meas, float) if e.q_meas is not None and np.all(np.isfinite(e.q_meas)) else q_cmd
         else:
             seed = self.sol[name]
@@ -313,7 +311,7 @@ class IkController(QPController):
         qa = r.q
         if n > 6:                                                    # one posture step a tick
             qa = self._posture_step(snap, name, e, m.config(snap.base, {**arms, name: qa}), qa, diag, dt)
-        self.sol[name], self.seed_id[name] = qa.copy(), tg.id
+        self.sol[name] = qa.copy()
         # the walk: every link within (hand speed + floor) dt, the joints within their caps
         q_full = m.config(snap.base, arms)
         m.update(q_full)
