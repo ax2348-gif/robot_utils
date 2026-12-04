@@ -59,7 +59,7 @@ ANVIL_REST = {"left": np.radians([0, -10, 0, 90, 0, 0, 0]), "right": np.radians(
 @dataclass
 class IkSettings:
     """The IK teleop's own settings (page / API). Anvil's ``IkParams`` defaults where they exist."""
-    elbow_mode: str = "humanlike"          # humanlike | anvil
+    elbow_mode: str = "anvil"              # anvil (the default since 2026-12-04, the owner: it works better) | humanlike
     max_iterations: int = 50               # Anvil: 1..200
     residual_m: float = 0.001
     residual_rad: float = 0.01
@@ -69,7 +69,7 @@ class IkSettings:
     rest_q: dict = field(default_factory=dict)    # per arm (rad); missing: Anvil's OpenArm v2 rest (ANVIL_REST)
     floor: float = 0.09                    # m/s: the walk's floor above the hand speed (Anvil: 0.09, measured)
     tcp_max_mps: float = 1.5               # m/s: the TCP speed cap of the walk (Anvil's OpenArm v2: 1.5)
-    vel_ff: float = 1.0                    # share of the command's rate sent as its velocity (Anvil's default: 0)
+    vel_ff: float = 1.0                    # share of the hand's twist (through J) sent as the velocity reference
     k_base: float = 2.0                    # 1/s: base pose / heading error gain
     # the base's position dead zone (m): replaces the hint's own `tol` (quest_teleop sends 0.10 m, the WBC's); and
     # the hint's linear velocity feedforward is zero below base_ff_min (m/s): head sway while clutched no longer
@@ -381,18 +381,22 @@ class IkController(QPController):
         return Target(tg.p + np.asarray(tg.v[:3], float) * a, R, tg.v, tg.ff_scale, tg.gripper, tg.age, tg.kind,
                       tg.id)
 
-    def _hand_speed(self, snap: Snapshot, e: EEState, p_cmd: np.ndarray) -> float:
-        """The hand's translation speed relative to the base (the target's feedforward minus the base's motion at
-        the hand): what the arm has to move."""
-        v = np.asarray(e.target.v[:3], float)
+    def _hand_twist(self, snap: Snapshot, e: EEState, p_cmd: np.ndarray) -> np.ndarray:
+        """The hand's twist relative to the base (world axes, [v; w]): the target's feedforward (quest_teleop's
+        60 ms least-squares slope of the hand) minus the base's rigid-body motion at the hand."""
+        v = np.asarray(e.target.v, float).copy()
         x, y, yaw = snap.base
         bp = np.asarray(snap.base_prev, float)
         c, s_ = math.cos(yaw), math.sin(yaw)
-        vb = np.array([c * bp[0] - s_ * bp[1], s_ * bp[0] + c * bp[1], 0.0])
         rx, ry = p_cmd[0] - x, p_cmd[1] - y
-        vb[0] -= bp[2] * ry                                  # w x r, w about z
-        vb[1] += bp[2] * rx
-        return float(np.linalg.norm(v - vb))
+        v[0] -= c * bp[0] - s_ * bp[1] - bp[2] * ry          # base linear + w x r, w about z
+        v[1] -= s_ * bp[0] + c * bp[1] + bp[2] * rx
+        v[5] -= bp[2]
+        return v
+
+    def _hand_speed(self, snap: Snapshot, e: EEState, p_cmd: np.ndarray) -> float:
+        """The hand's translation speed relative to the base: what the arm has to move."""
+        return float(np.linalg.norm(self._hand_twist(snap, e, p_cmd)[:3]))
 
     def _posture_step(self, snap, name, e, q_full, qa, diag, dt) -> np.ndarray:
         """One posture step on the solution, in the tip's null space (module docstring, 2)."""
@@ -515,7 +519,17 @@ class IkController(QPController):
                                            "restarted": r.restarted, "reseed": reseed, "walk_scale": scale,
                                            "v_lim": v_lim}
         diag["solves"] = diag.get("solves", 0) + r.iterations
-        return dq, s.vel_ff * dq / dt, limited
+        # the velocity feedforward: the operator's intended motion, the relative hand twist through the arm's
+        # Jacobian (damped), never a velocity derived from position steps (a one-tick chase: solution noise x 1/dt,
+        # the 2026-12-04 shake); the position command and kp correct every error. Within the joint speed caps
+        qd = np.zeros(n)
+        if s.vel_ff > 0:
+            J = m.jacobian(q_full, name)[:, m.arm_v[name]]
+            qd = s.vel_ff * (_damped_pinv(J, s.damping_lambda_sq) @ self._hand_twist(snap, e, p_cmd))
+            big = float(np.max(np.abs(qd) / vm))
+            if big > 1.0:
+                qd /= big
+        return dq, qd, limited
 
     # -- the tick ------------------------------------------------------------------------------------
 

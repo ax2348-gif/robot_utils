@@ -302,24 +302,24 @@ def iknode(model, tmp_path):
 
 def test_settings_doc_defaults_and_notes(iknode):
     d = iknode.node.ik_settings_doc()
-    assert d["settings"] == d["defaults"] and d["settings"]["elbow_mode"] == "humanlike"
-    assert d["editable"] and d["notes"]["ours"] and d["notes"]["source"] and "used" in d["elbow_hint"]
+    assert d["settings"] == d["defaults"] and d["settings"]["elbow_mode"] == "anvil"
+    assert d["editable"] and d["notes"]["ours"] and d["notes"]["source"] and "ignored" in d["elbow_hint"]
     assert d["arms"]["arm"]["dof"] == 6 and len(d["arms"]["arm"]["lo"]) == 6
     st = iknode.node.state_dict()
-    assert st["controller"] == "ik_teleop" and st["ik"]["elbow_mode"] == "humanlike"
+    assert st["controller"] == "ik_teleop" and st["ik"]["elbow_mode"] == "anvil"
 
 
 def test_settings_apply_persist_and_load(iknode, model, tmp_path):
     node = iknode.node
     rest = [0.0, -0.5, -0.8, 0.0, 0.4, 0.0]
-    d = node.set_ik_settings({"elbow_mode": "anvil", "floor": 0.05, "rest_q": {"arm": rest}})
-    assert d["settings"]["elbow_mode"] == "anvil" and "ignored" in d["elbow_hint"]
-    assert node.ctl.ik.elbow_mode == "anvil" and node.ctl.ik.floor == 0.05      # the controller has them
+    d = node.set_ik_settings({"elbow_mode": "humanlike", "floor": 0.05, "rest_q": {"arm": rest}})
+    assert d["settings"]["elbow_mode"] == "humanlike" and "ignored" not in d["elbow_hint"]
+    assert node.ctl.ik.elbow_mode == "humanlike" and node.ctl.ik.floor == 0.05      # the controller has them
     saved = json.loads((tmp_path / "data" / SETTINGS_FILE).read_text())
-    assert saved["elbow_mode"] == "anvil" and saved["rest_q"] == {"arm": rest}
+    assert saved["elbow_mode"] == "humanlike" and saved["rest_q"] == {"arm": rest}
     node2 = IkThreadNode(model, data_dir=str(tmp_path / "data"), arm=None, swerve=None, estimator=None,
                          udp_host=None, unix_socket="")
-    assert node2.ik.elbow_mode == "anvil" and node2.ctl.ik.rest_q == {"arm": rest} and node2.ctl.ik.floor == 0.05
+    assert node2.ik.elbow_mode == "humanlike" and node2.ctl.ik.rest_q == {"arm": rest} and node2.ctl.ik.floor == 0.05
 
 
 def test_settings_change_only_while_disabled(iknode):
@@ -327,8 +327,8 @@ def test_settings_change_only_while_disabled(iknode):
     iknode.lease_enable()
     assert not node.ik_settings_doc()["editable"]
     with pytest.raises(RequestError) as e:
-        node.set_ik_settings({"elbow_mode": "anvil"})
-    assert e.value.status == 409 and node.ctl.ik.elbow_mode == "humanlike"
+        node.set_ik_settings({"elbow_mode": "humanlike"})
+    assert e.value.status == 409 and node.ctl.ik.elbow_mode == "anvil"
     node.disable("test")
     node.set_ik_settings({"elbow_mode": "anvil"})
     assert node.ctl.ik.elbow_mode == "anvil"

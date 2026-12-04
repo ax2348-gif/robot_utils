@@ -92,3 +92,15 @@ per arm in degrees (their limits in the tooltip), the other settings, Apply / Re
 `src/robot_utils/nodes/ik_teleop/`: `control.py` (the controller), `node.py` (`IkProcNode` / `IkThreadNode`: the
 WBC's node classes with the IK settings), `server.py` (the WBC's app + `/ik/settings`, its page, `/meta`,
 `/health`), `page.py` (the WBC's page + the settings card), `__main__.py`.
+
+## Velocity reference (2026-12-04)
+
+The MIT velocity reference sent with each command is the operator's **hand twist** (the target's feedforward:
+quest_teleop's 60 ms least-squares slope of the hand, the base's rigid-body motion at the hand subtracted) through the
+arm's damped Jacobian pseudo-inverse at the current command, times `vel_ff`, within the joint speed caps: zero for a
+still hand. It is never derived from the position steps: the walk chases the IK solution within a tick, so its rate
+was the solution's noise times 1/dt; sent as the reference it shook the arms (jumps of 0.5-1.3 rad/s a tick,
+saturating the arm node's slew limit on most ticks). The QP never shook: its velocity was the target's twist plus
+`k_pos` (4/s) times the error. The position command (kp) corrects every error. The twist's quality (the 12-04
+recording): still, 0 mm/s p50 and 13-16 mm/s p95; between datagrams it changes 3-5 mm/s p50 (p95 ~45 mm/s), the
+angular part 0.5 rad/s p95. **The elbow default is `anvil`** (the owner, 2026-12-04: it works better).

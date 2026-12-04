@@ -196,7 +196,7 @@ def test_humanlike_elbow_hint_turns_the_swivel_hand_still(wmodel):
     from robot_utils.nodes.wbc.swivel_geom import HintInput
 
     def run(hint):
-        r = Rig(wmodel)
+        r = Rig(wmodel, IkSettings(elbow_mode="humanlike"))
         T0 = r.tcp("arm_right")
         goal = {"arm_right": (T0.translation.copy(), T0.rotation.copy()), "arm_left": None}
         psi = []
@@ -242,7 +242,7 @@ def test_presets():
     a = s.updated({"preset": "anvil"})
     assert (a.elbow_mode, a.vel_ff, a.floor, a.tcp_max_mps, a.rest_q, a.k_base) == ("anvil", 0.0, 0.09, 1.5, {}, 3.0)
     b = a.updated({"preset": "defaults", "floor": 0.2})          # the keys beside a preset go over it
-    assert (b.elbow_mode, b.vel_ff, b.floor, b.k_base) == ("humanlike", 1.0, 0.2, 3.0)
+    assert (b.elbow_mode, b.vel_ff, b.floor, b.k_base) == ("anvil", 1.0, 0.2, 3.0)
     with pytest.raises(ValueError):
         s.updated({"preset": "nope"})
 
@@ -318,3 +318,24 @@ def test_base_yaw_feedforward_floor(wmodel):
     for _ in range(30):
         out = r.step({})
     assert out.base_twist[2] > 0.1                            # a real turn passes
+
+
+def test_velocity_feedforward_is_the_hand_twist_through_the_jacobian(wmodel):
+    """The velocity reference is the operator's hand twist mapped to the joints, not the position steps' rate: zero
+    for a still hand however the command moves; for a hand at 0.15 m/s, the TCP velocity it implies is that twist
+    (2026-12-04: the step / dt version shook the arm)."""
+    r = Rig(wmodel)
+    T0 = r.tcp("arm_right")
+    goal = {"arm_right": (T0.translation + [0.03, 0, 0], T0.rotation), "arm_left": None}    # a still, offset hand
+    for _ in range(20):
+        out = r.step(goal)
+        assert np.allclose(out.qd["arm_right"], 0.0)          # the walk moves the command; no feedforward
+    r = Rig(wmodel)
+    tw = np.array([0.0, 0.15, 0.0, 0.0, 0.0, 0.0])
+    for k in range(30):
+        out = r.step({"arm_right": (T0.translation + np.array([0, 0.15 * k * 0.01, 0]), T0.rotation, tw, 1, 0.0),
+                      "arm_left": None})
+    m = wmodel
+    J = m.jacobian(m.config(tuple(r.base), r.q), "arm_right")[:, m.arm_v["arm_right"]]
+    v = J @ out.qd["arm_right"]
+    assert np.linalg.norm(v[:3] - tw[:3]) < 0.01 and np.linalg.norm(v[3:]) < 0.02, v
