@@ -153,10 +153,11 @@ class ControlCore(WbcNode):
 
     def __init__(self, model, shm: ipc.Shared, port: ipc.Port, *, arm, swerve, estimator, config, udp_host,
                  udp_port, unix_socket, arm_socket, name, arms=None, arm_sockets=None, slots=None,
-                 profile_specs=None):
+                 profile_specs=None, controller=None, ctl_settings=None):
         super().__init__(model, arm=arm, swerve=swerve, estimator=estimator, config=config, udp_host=udp_host,
                          udp_port=udp_port, unix_socket=unix_socket, arm_socket=arm_socket, name=name, arms=arms,
-                         arm_sockets=arm_sockets, slots=slots, profile_specs=profile_specs)
+                         arm_sockets=arm_sockets, slots=slots, profile_specs=profile_specs, controller=controller,
+                         ctl_settings=ctl_settings)
         self.shm, self.port = shm, port
         self.events = _Events(port)
         self.hub = _Hub(shm.rows)
@@ -330,6 +331,11 @@ class ControlCore(WbcNode):
             self._apply_config_locked(changes, new)
         return {"cfg": new}
 
+    def cmd_ctl_settings(self, changes: dict):
+        """The controller's own settings (``WbcNode.set_ctl_settings``)."""
+        with self.lock:
+            return self._ctl_settings_locked(changes)
+
     def cmd_slots(self, new):
         """A slot change (slots.py), checked by the server: the model of the active EEs, the controller, the buffers,
         the arm and base targets. Only while disabled (409)."""
@@ -474,7 +480,8 @@ def control_main(params: dict) -> None:
                            estimator=params["estimator"], config=params["config"], udp_host=params["udp_host"],
                            udp_port=params["udp_port"], unix_socket=params["unix_socket"],
                            arm_socket=params["arm_socket"], name=params["name"], arms=params.get("arms"),
-                           arm_sockets=params.get("arm_sockets"), slots=slots, profile_specs=params["ees"])
+                           arm_sockets=params.get("arm_sockets"), slots=slots, profile_specs=params["ees"],
+                           controller=params.get("controller"), ctl_settings=params.get("ctl_settings"))
         if core.fields != params["fields"]:
             raise RuntimeError("the control process's stream fields differ from the server's")
     except Exception as e:  # noqa: BLE001

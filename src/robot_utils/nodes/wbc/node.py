@@ -262,12 +262,15 @@ class WbcNode:
                  udp_port: int = 9410, unix_socket: Optional[str] = None, arm_socket: Optional[str] = None,
                  name: str = "wbc", arms: Optional[dict] = None, arm_sockets: Optional[dict] = None,
                  robot: Optional[str] = None, empty=(), profile_specs: Optional[tuple] = None,
-                 slots: Optional[Slots] = None):
+                 slots: Optional[Slots] = None, controller=None, ctl_settings: Optional[dict] = None):
         """``arm`` / ``arm_socket``: the one arm (one-EE model); ``arms`` / ``arm_sockets``: EE -> arm node target /
         joint socket (``resolve_arms``); ``robot``: the robot profile the model's EEs come from (``load_model``).
         ``empty``: the slots that start empty (EE names, ``base``; slots.py); ``profile_specs``: every slot's EESpec
         (default: the given model's, else the robot profile's); ``slots``: the slot state as is (the control
-        process)."""
+        process). ``controller``: the controller class (``make_controller``; default the QP); ``ctl_settings``: its
+        own settings (``ctl.configure``), applied whenever it is built."""
+        self.controller = controller
+        self.ctl_settings: Optional[dict] = None if ctl_settings is None else dict(ctl_settings)
         self.cfg: Config = make_config({**robot_wbc_defaults(robot), **(config or {})})
         specs = profile_specs or (model.ee_specs if model is not None else ())
         other = any(getattr(e, "arm_type", None) not in (None, "rebot") for e in specs)   # (the control process
@@ -425,7 +428,9 @@ class WbcNode:
         """What follows the active EEs and the base slot: the controller, the EE list, the arm and base targets, the
         target buffers (at start and after a slot change)."""
         from ..swerve.constants import MODULES
-        self.ctl = QPController(self.model, self.cfg, [(m.x, m.y) for m in MODULES])
+        self.ctl = make_controller(self.controller, self.model, self.cfg, [(m.x, m.y) for m in MODULES])
+        if self.ctl_settings is not None:
+            self.ctl.configure(self.ctl_settings)
         self.ees = list(self.model.ees)
         self.arm_targets, self.arm_sockets = self.slots.arm_targets(), self.slots.arm_sockets()
         self.swerve_target, self.estimator_target = self.slots.swerve_target, self.slots.estimator_target
@@ -436,6 +441,19 @@ class WbcNode:
         self.model = WbcModel(urdf, self.profile_specs or ee_specs(self.robot))
         self.model_info = how
         self._setup_model()
+
+    def set_ctl_settings(self, changes: dict):
+        """The controller's own settings (``ctl.configure``; kept for a rebuild). ValueError (422) when it refuses
+        them; 404 for a controller without settings (the QP)."""
+        with self.lock:
+            return self._ctl_settings_locked(changes)
+
+    def _ctl_settings_locked(self, changes: dict):
+        if self.ctl is None or not hasattr(self.ctl, "configure"):
+            raise RequestError(404, "this controller has no settings of its own")
+        out = self.ctl.configure(dict(changes))
+        self.ctl_settings = {**(self.ctl_settings or {}), **changes}
+        return out
 
     # -- slots (slots.py; docs/wbc.md "Slots") -------------------------------------------------------------------
 
@@ -1663,6 +1681,18 @@ class _Discard:
         pass
 
     put_nowait = put
+
+
+def make_controller(spec, model, cfg, wheels):
+    """The controller: ``spec`` None (the QP), a class / callable ``(model, cfg, wheels)``, or its dotted path
+    (``package.module:Name``; picklable for the control process)."""
+    if spec is None:
+        return QPController(model, cfg, wheels)
+    if isinstance(spec, str):
+        import importlib
+        mod, _, attr = spec.partition(":") if ":" in spec else spec.rpartition(".")
+        spec = getattr(importlib.import_module(mod), attr)
+    return spec(model, cfg, wheels)
 
 
 def refuse_while_enabled(enabled: bool, state: str, reconfiguring: bool) -> None:

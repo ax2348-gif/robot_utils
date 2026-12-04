@@ -198,6 +198,14 @@ class IkController(QPController):
         self.sol.clear()
         self.seed_id.clear()
 
+    def configure(self, changes: dict) -> dict:
+        """New IK settings over the current ones (``IkSettings.updated``: ValueError for unknown keys or bad values;
+        the node's generic controller-settings hook); the next solve reseeds."""
+        self.ik = self.ik.updated(changes)
+        self.sol.clear()
+        self.seed_id.clear()
+        return self.ik.public()
+
     def rest(self, ee: str) -> np.ndarray:
         n = len(self.m.arm_q[ee])
         r = self.ik.rest_q.get(ee)

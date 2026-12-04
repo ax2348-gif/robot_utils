@@ -77,8 +77,13 @@ class ProcNode:
                  config: Optional[dict] = None, udp_host: Optional[str] = "127.0.0.1", udp_port: int = 9410,
                  unix_socket: Optional[str] = None, arm_socket: Optional[str] = None, name: str = "wbc",
                  log_level: int = logging.INFO, arms: Optional[dict] = None, arm_sockets: Optional[dict] = None,
-                 robot: Optional[str] = None, empty=(), profile_specs: Optional[tuple] = None):
+                 robot: Optional[str] = None, empty=(), profile_specs: Optional[tuple] = None,
+                 controller: Optional[str] = None, ctl_settings: Optional[dict] = None):
+        """``controller``: the control process's controller, a dotted path (``node.make_controller``; default the
+        QP); ``ctl_settings``: its own settings (``set_ctl_settings``)."""
         from .node import robot_wbc_defaults
+        self.controller = controller
+        self.ctl_settings: Optional[dict] = None if ctl_settings is None else dict(ctl_settings)
         self.config_in = {**robot_wbc_defaults(robot), **(config or {})}     # the robot profile's, overridden
         self.cfg = make_config(self.config_in)
         warn = check_startup_lead_torque(self.cfg.lead_torque, robot)
@@ -199,7 +204,8 @@ class ProcNode:
                   "swerve": self.swerve_target, "estimator": self.estimator_target,
                   "config": self.config_in, "udp_host": self.udp_host, "udp_port": self.udp_port,
                   "unix_socket": self.unix_socket, "arm_socket": self.arm_socket, "name": self.name,
-                  "ppid": os.getpid(), "log_level": self.log_level}
+                  "ppid": os.getpid(), "log_level": self.log_level,
+                  "controller": self.controller, "ctl_settings": self.ctl_settings}
         ctx = multiprocessing.get_context("spawn")
         self.proc = ctx.Process(target=control_main, args=(params,), name=f"{self.name}-control", daemon=True)
         self.proc.start()
@@ -634,6 +640,17 @@ class ProcNode:
 
     def get_config(self) -> dict:
         return config_doc(self.cfg, self.base)
+
+    def set_ctl_settings(self, changes: dict):
+        """As ``WbcNode.set_ctl_settings``, applied by the control process's controller (422 / 404 from it)."""
+        try:
+            out = self._call("ctl_settings", dict(changes))
+        except RequestError as e:
+            if e.status == 422:
+                raise ValueError(str(e)) from None
+            raise
+        self.ctl_settings = {**(self.ctl_settings or {}), **changes}
+        return out
 
     def set_config(self, changes: dict) -> dict:
         """As ``WbcNode.set_config``: validated here (the control state from its snapshot), the swerve's limits
