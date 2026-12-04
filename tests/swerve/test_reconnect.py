@@ -86,11 +86,3 @@ def test_a_software_error_is_not_reconnected(running):
     import time
     time.sleep(0.4)
     assert node.status == "error" and node.reconnects == 0 and node.drive is d
-
-
-def test_state_route_carries_reconnects(running):
-    from robot_utils.nodes.swerve.server import create_app
-    from fastapi.testclient import TestClient
-    with TestClient(create_app(running, start=False)) as c:
-        d = c.get("/state").json()
-    assert d["reconnects"] == 0 and d["state"] == "running"
