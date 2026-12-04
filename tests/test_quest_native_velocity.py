@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
@@ -16,8 +17,7 @@ from quest_teleop import frames as F  # noqa: E402
 from quest_teleop.body_frozen import Config, MultiCore, RobotState, TeleopCore  # noqa: E402
 from quest_teleop.fake_headset import (FakeHeadsetServer, Headset, HeadsetState, hand_local, play,  # noqa: E402
                                        sample, scripted_velocity, state_velocity)
-from quest_teleop.quest_stream import (Frame, QuestGate, QuestReader, has_velocity, hand_velocity,  # noqa: E402
-                                       hand_velocity_reason)
+from quest_teleop.quest_stream import Frame, QuestGate, QuestReader, has_velocity, hand_velocity  # noqa: E402
 
 R_HAND = (0.03, 0.05, 0.02)          # a wrist offset (grip frame): its w x R r term shows
 IDLE = HeadsetState()
@@ -38,18 +38,19 @@ def _hand(**kw):
 
 
 def test_hand_velocity_parses_and_refuses():
-    v = hand_velocity(_hand(), "right")
+    v, why = hand_velocity(_hand(), "right")
+    assert why == ""
     assert np.allclose(v.linear, [0.1, -0.2, 0.3]) and np.allclose(v.angular, [1.0, 0.0, -0.5])
-    assert hand_velocity_reason({"hands": {"right": {"active": True, "pose": None}}}, "right") == (None, "absent")
-    assert hand_velocity_reason({}, "right") == (None, "absent")
-    assert hand_velocity_reason(_hand(active=False), "right")[1] == "inactive"
-    assert hand_velocity_reason(_hand(angular_velocity_valid=False), "right")[1] == "invalid"
-    assert hand_velocity_reason(_hand(linear_velocity_valid=False, linear_velocity=None), "right")[1] == "invalid"
-    assert hand_velocity_reason(_hand(linear_velocity=[0.1, 0.2]), "right")[1] == "malformed"
-    assert hand_velocity_reason(_hand(linear_velocity=[0.1, "x", 0.0]), "right")[1] == "malformed"
-    assert hand_velocity_reason(_hand(linear_velocity=[float("nan"), 0, 0]), "right")[1] == "malformed"
-    assert hand_velocity_reason(_hand(linear_velocity=[30.0, 0, 0]), "right")[1] == "glitch"
-    assert hand_velocity_reason(_hand(angular_velocity=[0, 90.0, 0]), "right")[1] == "glitch"
+    assert hand_velocity({"hands": {"right": {"active": True, "pose": None}}}, "right") == (None, "absent")
+    assert hand_velocity({}, "right") == (None, "absent")
+    assert hand_velocity(_hand(active=False), "right")[1] == "inactive"
+    assert hand_velocity(_hand(angular_velocity_valid=False), "right")[1] == "invalid"
+    assert hand_velocity(_hand(linear_velocity_valid=False, linear_velocity=None), "right")[1] == "invalid"
+    assert hand_velocity(_hand(linear_velocity=[0.1, 0.2]), "right")[1] == "malformed"
+    assert hand_velocity(_hand(linear_velocity=[0.1, "x", 0.0]), "right")[1] == "malformed"
+    assert hand_velocity(_hand(linear_velocity=[float("nan"), 0, 0]), "right")[1] == "malformed"
+    assert hand_velocity(_hand(linear_velocity=[30.0, 0, 0]), "right")[1] == "glitch"
+    assert hand_velocity(_hand(angular_velocity=[0, 90.0, 0]), "right")[1] == "glitch"
     assert has_velocity(_hand(active=False)) and not has_velocity({"hands": {"right": {"active": True}}})
 
 
@@ -188,6 +189,30 @@ def test_native_and_slope_twists_agree_on_scripted_motion():
     assert rig.core.status.twist["fallback"] == {} and rig.core.status.twist["native"] > 300
     first = next(b for t, b, e in native if e)
     assert np.allclose(first, 0)
+
+
+@pytest.mark.parametrize("mode,head_walk", [("third", True), ("first", True), ("third", False)])
+def test_hand_map_is_the_chain_s_rotation(mode, head_walk):
+    """``Q`` (``_hand_map``) against the chain itself (``_link2`` + ``_compose``) on an engaged state with every term
+    set: a walked and turned head, the stick offset and yaw, the correction, the tethered yaw share."""
+    import copy
+    rig = Rig(mode=mode, head_walk=head_walk)
+    for k in range(6):
+        rig.frame(grip(IDLE) if k > 2 else IDLE, 100.0 + 0.01 * k)
+    core, eng = rig.core, rig.core.eng
+    eng.head_last, eng.head_d, eng.head_dyaw = (np.array([0.2, 1.5, -0.3]), 0.9), np.array([0.3, -0.1, 0.0]), 0.6
+    core.offset, eng.correction, eng.arm_yaw = np.array([0.2, -0.4, 0.5]), np.array([0.1, 0.3, -0.7]), 0.25
+
+    def target(p, r):
+        c = copy.deepcopy(core)
+        c.eng.ee_rel = c._link2(p, r)
+        return c._compose()
+
+    p, r = np.array([0.1, 1.2, -0.4]), F.rot_axis((0.3, -1, 0.2), 0.8)
+    dp, dr = np.array([0.03, -0.02, 0.05]), F.rot_axis((1, 0.5, -0.2), 0.3)
+    q = core._hand_map()
+    (p0, r0), (p1, r1) = target(p, r), target(p + dp, dr @ r)
+    assert np.allclose(p1 - p0, q @ dp) and np.allclose(r1 @ r0.T, q @ dr @ q.T)
 
 
 def test_falls_back_to_the_slope_per_frame():

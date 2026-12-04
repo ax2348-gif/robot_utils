@@ -35,7 +35,7 @@ Native controller velocity (quest_env README "Controller velocity", additive): e
 ``linear_velocity`` / ``angular_velocity`` (``[x, y, z]`` or null) with ``linear_velocity_valid`` /
 ``angular_velocity_valid``: ``XrSpaceVelocity`` of the grip space at the pose's own time, the grip origin's velocity
 relative to LOCAL, **in LOCAL axes** like the pose; angular is the spatial rate (``dR/dt = [w]x R``), m/s and rad/s.
-``hand_velocity(data, hand)`` returns it (``HandVelocity``) or None with the reason (``hand_velocity_reason``):
+``hand_velocity(data, hand)`` returns it (``HandVelocity``) and "", or None and the reason:
 absent (an older headset build), inactive, a flag clear, malformed, or beyond ``VEL_MAX_LINEAR`` /
 ``VEL_MAX_ANGULAR`` (a tracking glitch). The reader counts frames that carry the fields (``counts["velocity"]``).
 """
@@ -89,7 +89,7 @@ def _vec3(x) -> Optional[np.ndarray]:
     return a if np.all(np.isfinite(a)) else None
 
 
-def hand_velocity_reason(data: dict, hand: str) -> tuple:
+def hand_velocity(data: dict, hand: str) -> tuple:
     """``(HandVelocity or None, reason)`` for ``hands.<hand>`` of a frame; reason "" when usable, else ``absent``
     (no fields: an older headset build), ``inactive``, ``invalid`` (a flag clear), ``malformed`` or ``glitch``."""
     h = (data.get("hands") or {}).get(hand)
@@ -105,11 +105,6 @@ def hand_velocity_reason(data: dict, hand: str) -> tuple:
     if float(np.linalg.norm(v)) > VEL_MAX_LINEAR or float(np.linalg.norm(w)) > VEL_MAX_ANGULAR:
         return None, "glitch"
     return HandVelocity(v, w), ""
-
-
-def hand_velocity(data: dict, hand: str) -> Optional[HandVelocity]:
-    """The hand's native velocity (``hand_velocity_reason``), None when not usable."""
-    return hand_velocity_reason(data, hand)[0]
 
 
 def has_velocity(data: dict) -> bool:

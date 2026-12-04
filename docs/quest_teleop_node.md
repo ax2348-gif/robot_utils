@@ -110,7 +110,7 @@ grip). The twist each engaged target carries (ik_teleop's velocity reference, th
 60 ms fit of the target (about 30 ms behind); `native`, the controllers' own velocity (headset telemetry with the
 `linear_velocity` / `angular_velocity` hand fields) mapped like the pose, the slope for any frame without it.
 `/state`: `config.twist_source`; `teleop.twist` (`selected`, `engaged_source`, engaged frames per source `native` /
-`slope`, `fallback` reasons: `absent`, `inactive`, `invalid`, `malformed`, `glitch`, `no pose`); `headset.velocity`
+`slope`, `fallback` reasons: `absent`, `inactive`, `invalid`, `malformed`, `glitch`); `headset.velocity`
 (`sent`: the newest frame has the fields; `frames`: how many did). tools/quest_teleop/README.md, "The EE twist's
 source".
 

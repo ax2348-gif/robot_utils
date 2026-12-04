@@ -226,16 +226,17 @@ behind, the base about 18 mm (the same QP test). `Config(feedforward=False)` tur
 **The EE twist's source** (`Config.twist_source`, read at each grip; the node's `POST /twist_source/{slope|native}`).
 `slope` (the default): the fit above. `native`: the hand's part from the controllers' own velocity (quest_env README
 "Controller velocity": `XrSpaceVelocity` of the grip, LOCAL, at the pose's time; `quest_stream.hand_velocity`),
-mapped exactly as the hand pose is: the grip pose is advanced by ±1 ms along `(v, w)` and both go through the pose's
-chain (the wrist point, so `v_wrist = v + w × R r_hand`; link 2's head frame; the hand delta; link 1; the stick
-terms), the central difference being the hand's twist in the world. The rest of the target's motion (the head or
-body through link 1 and link 2's frame, the sticks), with the hand held, is still a 60 ms slope; it is zero without
-walking and sticks. The native part ramps in over the fit's 36 ms after a grip. A frame without a usable native
-velocity (an older headset build, inactive, a flag clear, malformed, beyond 10 m/s or 40 rad/s) takes the slope
-for that frame. On the fake headset's scripted motion the two agree within 0.6 mm/s (the slope's lag on an arc) once
-the window is full; at a change of speed native has no 30 ms lag. The slope's angular part is the rate of
-`rotvec(R R0^T)`: it is the spatial angular velocity only while the target has turned about one axis since the grip
-(off by about `|phi| / 2` otherwise); native's is the spatial one.
+mapped exactly as the hand pose is: on one frame's state the chain (link 2's head frame, link 1's yaw, the stick
+terms) is one rotation `Q` of the wrist point's motion, so the twist is `(Q (v + w × R r_hand), Q w)`. The rest of the
+target's motion (the head or body through link 1 and link 2's frame, the sticks), with the hand held, is still a 60 ms
+slope; it is zero without walking and sticks. The native part ramps in over the fit's 36 ms after a grip. A frame
+without a usable native velocity (an older headset build, inactive, a flag clear, malformed, beyond 10 m/s or
+40 rad/s) takes the slope for that frame. On the fake headset's scripted motion the two agree within 3 mm/s (the
+slope's lag on an arc) once the window is full; at a change of speed native has no 30 ms lag. Cost on the Mac
+(`TeleopCore.on_frame` + `command`, one hand engaged, walking): slope 171 µs per frame, native 194 µs.
+
+The slope's angular part is the rate of `rotvec(R R0^T)`: it is the spatial angular velocity only while the target
+has turned about one axis since the grip (off by about `|phi| / 2` otherwise); native's is the spatial one.
 
 ## The base
 
@@ -430,8 +431,10 @@ consumer rules (stale, unfocused, session, revision, out of order, reconnect, st
 estimator reset); the commanded anchor; released targets riding with a stick-driven base (pose and twist); released sticks, the engaged hint (head, sticks, both), the
 offset restart, the release/re-engage rule across operator motions, `est_reset`, gripper.
 `test_quest_native_velocity.py`: the native velocity's parsing and refusals, the fake headset's, the native twist
-against the analytic mapping (multi-axis, the wrist term), native and slope agreeing on scripted motion (a reach
-with a turn, walking, a head turn), the per-frame fallback, the setting read at the grip, the node's API and page.
+against the analytic mapping (multi-axis, the wrist term), `Q` against the chain (both modes, every stick term),
+native and slope agreeing on scripted motion (a reach with a turn, walking, a head turn), the per-frame
+fallback, the setting read at the grip, the node's
+API and page.
 `test_quest_teleop_e2e.py`: the client against the fake headset and a fake WBC peer (`tests/quest_teleop_fakes.py`:
 HTTP, a rows stream, UDP) through engagement, stick, release, a network outage and a reconnect (about 5 s).
 `test_quest_ctl.py`: `quest_up/down/status` against a fake SSH runner and the fake headset stream; the path
