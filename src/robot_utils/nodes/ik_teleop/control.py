@@ -8,23 +8,27 @@ targets never move the base.
 
 **Arms**, each tick per arm with a target:
 
-1. ``solve_ik``: damped least squares from the previous solution (or the measured joints on a reseed), the base pose
-   fixed, so the world target is reached relative to wherever the base is (the arm absorbs base motion within its
-   workspace). Anvil's documented solver (``anvil.kinematics.solve_ik``, ``IkParams``; developer.anvil.bot, read
-   2026-12-03): each step a DLS step with ``λ² = damping_lambda_sq + |e|²`` (meters and radians), then a lean of
-   ``rest_gain`` of each joint's distance to ``rest_q`` projected into the tip's null space; a joint that would leave
-   its limits is held on it and the step redone without it; no joint more than π/4 a step; a target farther than
-   10 m stepped toward as one 10 m off; stops within ``residual_m`` / ``residual_rad`` or at ``max_iterations``;
-   ended short with a joint on its limit: solved again from ``rest_q``, kept if that reaches.
-2. One posture step a tick (null space, tip fixed): ``elbow_mode`` ``anvil``: the lean toward ``rest_q``; ``humanlike``:
-   the WBC's human-like attractors (``wbc/humanlike.py``: the swivel model + the operator's elbow hint).
-3. The command walks toward the solution no faster than the hand (its speed relative to the base) plus ``floor``:
-   every arm link's origin and the TCP within ``(hand_speed + floor) dt`` a tick, the step scaled uniformly; within
-   the joint speed caps.
+1. ``solve_ik``: Anvil's solver (anvil-robotics 2.1.0 ``anvil.kinematics.solve_ik``), as measured black-box on the
+   owner's Anvil OpenArm (2026-12-03; 1466 of 1500 random single steps to < 1e-9, the rest near a straight elbow), from
+   the previous solution (the measured joints on a reseed), the base pose fixed, so the world target is reached
+   wherever the base is (the arm absorbs base motion within its workspace). Each step: ``e = [p_t - p; log3(R_t Rᵀ)]``
+   (world axes, m and rad 1:1), the whole e scaled by ``10 / max|ep_i|`` beyond 10 m; ``dq = Jᵀ(JJᵀ + λ²I)⁻¹ e``,
+   ``λ² = damping_lambda_sq + |e|²``; a joint past its limit (the worst one a pass) held on it and the others re-solved
+   for ``e - J_held dq_held``; the lean ``g (rest - q - dq)`` projected by the exact ``I - J⁺J`` (a joint on its limit
+   that it pushes out fixed, the lean re-projected), shortened to stay inside the limits; the total scaled to
+   ≤ π/4 per joint, clipped. Converged within ``residual_m`` / ``residual_rad`` (no step if already); ended short with
+   a joint on its limit: solved again from ``rest_q``, kept if that converges (iterations add).
+2. One posture step a tick on the solution: ``elbow_mode`` ``anvil``: ``g (I - J⁺J)(rest - q)``, none below 1e-6 rad,
+   scaled so every joint origin moves ≤ ``floor`` dt; ``humanlike``: the WBC's human-like attractors
+   (``wbc/humanlike.py``: the swivel model + the operator's elbow hint), in the damped null space.
+3. The walk (Anvil's): the command moves along the joint-space line to the solution, scaled so every joint origin's
+   chord is ≤ (hand speed + ``floor``) dt (the hand's speed relative to the base; floor 0.09 m/s), then one uniform
+   scale for the joint speed caps and the TCP speed (``tcp_max_mps`` 1.5).
 4. The lead bound (the WBC's window around the measured joints) clamps the step.
 
-Our reading where Anvil's reference is silent (``IkSettings`` notes): the null-space projection, the limit handling,
-the floor, the per-tick posture gain at 100 Hz (``rest_gain_match``: their 500 Hz time constant kept).
+Where ours differs (``IkSettings.public`` notes): 100 Hz, not 500 (``rest_gain_match`` keeps their posture time
+constant; the floor caps scale with dt), the hand speed's source, the joint speed caps (the arm's own), a stale target
+(the node's hold).
 """
 from __future__ import annotations
 
@@ -41,7 +45,11 @@ from ..wbc.spec import effective_limits
 
 ANVIL_LOOP_HZ = 500.0      # Anvil's control loop: their per-step rest_gain is per 2 ms tick
 MAX_STEP = math.pi / 4     # rad: no joint moves more than this in one solve step (Anvil)
-FAR = 10.0                 # m: a target farther off is stepped toward as one this far (Anvil)
+FAR = 10.0                 # m: beyond this largest world-axis position error the whole error is scaled to it (Anvil)
+LEAN_TOL = 1e-12           # rad: the lean-vs-limit tolerance (fitted, not an Anvil constant)
+POSTURE_DEADBAND = 1e-6    # rad: no posture step below this (Anvil, measured)
+# Anvil's OpenArm v2 rest posture (their shipped OpenArm v2 bimanual workcell, ik rest_pose_deg; read 2026-12-03)
+ANVIL_REST = {"left": np.radians([0, -10, 0, 90, 0, 0, 0]), "right": np.radians([0, 10, 0, 90, 0, 0, 0])}
 
 
 @dataclass
@@ -54,8 +62,9 @@ class IkSettings:
     damping_lambda_sq: float = 4e-4        # Anvil: >= 1e-6
     rest_gain: float = 0.02                # Anvil: share of the way to rest per solve step, 0..1
     rest_gain_match: bool = True           # the per-tick posture step keeps Anvil's 500 Hz time constant at our rate
-    rest_q: dict = field(default_factory=dict)    # per arm (rad); missing: zeros (Anvil's SDK default)
-    floor: float = 0.1                     # m/s: the walk's floor above the hand speed (Anvil's value is not public)
+    rest_q: dict = field(default_factory=dict)    # per arm (rad); missing: Anvil's OpenArm v2 rest (ANVIL_REST)
+    floor: float = 0.09                    # m/s: the walk's floor above the hand speed (Anvil: 0.09, measured)
+    tcp_max_mps: float = 1.5               # m/s: the TCP speed cap of the walk (Anvil's OpenArm v2: 1.5)
     vel_ff: float = 1.0                    # share of the command's rate sent as its velocity (Anvil's default: 0)
     k_base: float = 2.0                    # 1/s: base pose / heading error gain
 
@@ -64,7 +73,7 @@ class IkSettings:
             raise ValueError(f"elbow_mode: humanlike | anvil, not {self.elbow_mode!r}")
         if not 1 <= int(self.max_iterations) <= 200:
             raise ValueError("max_iterations: 1..200")
-        for k in ("residual_m", "residual_rad", "floor"):
+        for k in ("residual_m", "residual_rad", "floor", "tcp_max_mps"):
             v = getattr(self, k)
             if not (math.isfinite(v) and v > 0):
                 raise ValueError(f"{k}: finite and > 0")
@@ -93,12 +102,16 @@ class IkSettings:
     def public(self) -> dict:
         d = asdict(self)
         d["notes"] = {
-            "documented": "Anvil's solve_ik / IkParams / EePoseController reference (developer.anvil.bot)",
-            "our_reading": ["the lean projected into the tip Jacobian's null space (damped)",
-                            "a joint at its limit: clamped, its column dropped, the step redone",
-                            "floor: Anvil's value is not public",
-                            "rest_gain_match: the per-tick posture step at Anvil's 500 Hz time constant",
-                            "rest_q for the OpenArm: Anvil's description is not public (zeros: their SDK default)"]}
+            "source": "Anvil's anvil-robotics 2.1.0 SDK, measured black-box (the owner's OpenArm is an Anvil robot): "
+                      "solve_ik reproduced to machine precision on 1466 of 1500 random steps; the controller's walk, "
+                      "posture step and speed caps by ticking its EePoseController (2026-12-03)",
+            "ours": ["100 Hz, not their 500 Hz: rest_gain_match keeps their posture time constant; the floor caps "
+                     "scale with dt",
+                     "near a straight elbow with a joint on its limit their lean can differ (16 of 1111 measured steps)",
+                     "the hand speed: the target's feedforward relative to the base (their QuestTeleop's estimate is "
+                     "not measured)",
+                     "joint speed caps: the arm's own (theirs: the URDF's top speeds)",
+                     "a stale target: the WBC node's hold (theirs: hold after 100 ms)"]}
         return d
 
 
@@ -121,64 +134,95 @@ def _damped_pinv(J: np.ndarray, lam2: float) -> np.ndarray:
     return J.T @ np.linalg.inv(J @ J.T + lam2 * np.eye(J.shape[0]))
 
 
+def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi):
+    """One solve step, Anvil's as measured (module docstring, "Anvil's solver")."""
+    iq, iv = m.arm_q[ee], m.arm_v[ee]
+    qa = arms[ee]
+    n = len(qa)
+    q = m.config(base, arms)
+    m.update(q)
+    ep, er = _pose_error(m.data.oMf[m.tcp[ee]], p, R)
+    e = np.concatenate([ep, er])
+    big = float(np.max(np.abs(ep)))
+    if big > FAR:                                      # the whole 6-vector, by the largest world-axis position error
+        e = e * (FAR / big)
+    J = m.jacobian(q, ee)[:, iv]
+    lam2 = d + float(e @ e)
+    free = np.ones(n, bool)
+    dq = np.zeros(n)
+    for _ in range(n + 1):                             # hold one joint a pass: the one furthest past its limit
+        task = e - J[:, ~free] @ dq[~free]
+        dq[free] = _damped_pinv(J[:, free], lam2) @ task
+        x = qa + dq
+        viol = np.where(free, np.maximum(x - hi, lo - x), -np.inf)
+        if not (viol > 0).any():
+            break
+        k = int(np.argmax(viol))
+        dq[k] = float(np.clip(x[k], lo[k], hi[k])) - qa[k]
+        free[k] = False
+        if not free.any():
+            break
+    if g > 0:                                          # the lean toward rest: exact null space of J(q)
+        r = g * (rest - qa - dq)
+        x = qa + dq
+        fixed = np.zeros(n, bool)
+        ln = np.zeros(n)
+        for _ in range(n + 1):
+            fr = ~fixed
+            ln = np.zeros(n)
+            if fr.any():
+                Jf = J[:, fr]
+                ln[fr] = (np.eye(int(fr.sum())) - np.linalg.pinv(Jf) @ Jf) @ r[fr]
+            push = fr & (((x >= hi) & (ln > LEAN_TOL)) | ((x <= lo) & (ln < -LEAN_TOL)))
+            if not push.any():
+                break
+            fixed |= push
+        beta = 1.0
+        for i in range(n):
+            if ln[i] > 0 and x[i] + ln[i] > hi[i] + LEAN_TOL:
+                beta = min(beta, (hi[i] - x[i]) / ln[i])
+            if ln[i] < 0 and x[i] + ln[i] < lo[i] - LEAN_TOL:
+                beta = min(beta, (lo[i] - x[i]) / ln[i])
+        dq = dq + max(beta, 0.0) * ln
+    b = float(np.max(np.abs(dq)))
+    if b > MAX_STEP:
+        dq = dq * (MAX_STEP / b)
+    return np.clip(qa + dq, lo, hi)
+
+
 def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray, lean: bool = True,
              max_iterations: Optional[int] = None) -> IkResult:
-    """Anvil's documented solve (module docstring), for arm ``ee`` with the base and the other arms fixed. ``arms``:
+    """Anvil's solve, as measured (module docstring), for arm ``ee`` with the base and the other arms fixed. ``arms``:
     every arm's joints (the seed for ``ee``). ``lean``: the rest lean in each step (``elbow_mode`` anvil)."""
-    iq, iv = m.arm_q[ee], m.arm_v[ee]
     lo, hi = m.arm_limits(ee)
-    rest = np.clip(np.asarray(rest, float), lo, hi)
+    rest = np.asarray(rest, float)
     n_it = int(max_iterations or s.max_iterations)
+    g = s.rest_gain if lean else 0.0
+    others = {k: v for k, v in arms.items() if k != ee}
+
+    def errors(qa):
+        m.update(m.config(base, {**others, ee: qa}))
+        ep, er = _pose_error(m.data.oMf[m.tcp[ee]], p, R)
+        return float(np.linalg.norm(ep)), float(np.linalg.norm(er))
 
     def run(seed):
-        qa = np.clip(np.asarray(seed, float), lo, hi)            # a seed outside the limits: the nearest inside
-        others = {k: v for k, v in arms.items() if k != ee}
-        it, ep, er = 0, None, None
-        while True:
-            q = m.config(base, {**others, ee: qa})
-            m.update(q)
-            ep, er = _pose_error(m.data.oMf[m.tcp[ee]], p, R)
-            if (np.linalg.norm(ep) <= s.residual_m and np.linalg.norm(er) <= s.residual_rad) or it >= n_it:
-                break
-            n = float(np.linalg.norm(ep))
-            if n > FAR:
-                ep = ep * (FAR / n)
-            e = np.concatenate([ep, er])
-            J = m.jacobian(q, ee)[:, iv]
-            lam2 = s.damping_lambda_sq + float(e @ e)
-            free = np.ones(len(qa), bool)
-            for _ in range(len(qa)):                               # hold joints on their limits, the others make up
-                Jf = J[:, free]
-                dq = np.zeros(len(qa))
-                dq[free] = _damped_pinv(Jf, lam2) @ e
-                if lean and s.rest_gain > 0:
-                    Nf = np.eye(int(free.sum())) - _damped_pinv(Jf, s.damping_lambda_sq) @ Jf
-                    dq[free] += Nf @ (s.rest_gain * (rest - qa)[free])
-                big = float(np.max(np.abs(dq)))
-                if big > MAX_STEP:
-                    dq *= MAX_STEP / big
-                q_new = qa + dq
-                hit = free & ((q_new < lo) | (q_new > hi))
-                if not hit.any():
-                    break
-                free &= ~hit
-                qa = np.where(hit, np.clip(q_new, lo, hi), qa)     # held on its limit
-                if not free.any():
-                    q_new = qa
-                    break
-            qa = np.clip(q_new, lo, hi)
+        qa = np.clip(np.asarray(seed, float), lo, hi)
+        it = 0
+        em, ea = errors(qa)
+        while it < n_it and not (em <= s.residual_m and ea <= s.residual_rad):
+            qa = _step(m, base, {**others, ee: qa}, ee, p, R, s.damping_lambda_sq, g, rest, lo, hi)
             it += 1
-        at_lim = bool(np.any((qa <= lo + 1e-9) | (qa >= hi - 1e-9)))
-        return IkResult(qa, bool(np.linalg.norm(ep) <= s.residual_m and np.linalg.norm(er) <= s.residual_rad), it,
-                        float(np.linalg.norm(ep)), float(np.linalg.norm(er)), at_lim)
+            em, ea = errors(qa)
+        return qa, it, em <= s.residual_m and ea <= s.residual_rad, em, ea
 
-    r = run(arms[ee])
-    if not r.converged and r.at_limit:                             # the bend may not reach: start over from rest
-        r2 = run(rest)
-        if r2.converged:
-            r2.restarted = True
-            return r2
-    return r
+    qa, it, ok, em, ea = run(arms[ee])
+    at_lim = bool(np.any((qa <= lo) | (qa >= hi)))
+    if not ok and at_lim:                              # the bend may not reach: start over from rest
+        q2, it2, ok2, em2, ea2 = run(np.clip(rest, lo, hi))
+        if ok2:
+            return IkResult(q2, True, it + it2, em2, ea2, bool(np.any((q2 <= lo) | (q2 >= hi))), True)
+        it += it2
+    return IkResult(qa, ok, it, em, ea, at_lim)
 
 
 class IkController(QPController):
@@ -206,7 +250,12 @@ class IkController(QPController):
     def rest(self, ee: str) -> np.ndarray:
         n = len(self.m.arm_q[ee])
         r = self.ik.rest_q.get(ee)
-        return np.zeros(n) if r is None else np.asarray(r, float)[:n]
+        if r is not None:
+            return np.asarray(r, float)[:n]
+        side = "left" if "left" in ee else "right" if "right" in ee else None
+        if n == 7 and side and (self.m.ees[ee].arm_type or "").startswith("openarm"):
+            return ANVIL_REST[side].copy()
+        return np.zeros(n)
 
     def posture_gain(self) -> float:
         g = self.ik.rest_gain
@@ -238,18 +287,25 @@ class IkController(QPController):
 
     # -- the arms ------------------------------------------------------------------------------------
 
-    def _link_jacobians(self, q: np.ndarray, ee: str) -> list:
-        """3 x n position Jacobians (arm columns) of the arm's joint origins and its TCP, at q."""
+    def _origins(self, base, arms: dict, ee: str) -> np.ndarray:
+        """The world positions of the arm's joint origins (j1..jn) at that configuration."""
         m = self.m
-        pin.computeJointJacobians(m.model, m.data, q)
-        pin.updateFramePlacements(m.model, m.data)
-        iv = m.arm_v[ee]
-        out = []
-        for jid in range(1, m.model.njoints):
-            if m.model.joints[jid].idx_v in iv:
-                out.append(pin.getJointJacobian(m.model, m.data, jid, pin.LOCAL_WORLD_ALIGNED)[:3, iv])
-        out.append(pin.getFrameJacobian(m.model, m.data, m.tcp[ee], pin.LOCAL_WORLD_ALIGNED)[:3, iv])
-        return out
+        m.update(m.config(base, arms))
+        iv = set(int(v) for v in m.arm_v[ee])
+        return np.array([m.data.oMi[j].translation for j in range(1, m.model.njoints)
+                         if m.model.joints[j].idx_v in iv])
+
+    def _chord_scale(self, base, arms, ee, q0, dq, lim) -> float:
+        """The uniform scale of dq so every joint origin's chord (FK, not the linearised travel) is within lim
+        (Anvil's walk and posture caps); two refinements of the linear estimate."""
+        o0 = self._origins(base, {**arms, ee: q0}, ee)
+        k = 1.0
+        for _ in range(3):
+            c = float(np.max(np.linalg.norm(self._origins(base, {**arms, ee: q0 + k * dq}, ee) - o0, axis=1)))
+            if c <= lim * (1 + 1e-9) or c <= 0:
+                break
+            k *= lim / c
+        return min(k, 1.0)
 
     def _hand_speed(self, snap: Snapshot, e: EEState, p_cmd: np.ndarray) -> float:
         """The hand's translation speed relative to the base (the target's feedforward minus the base's motion at
@@ -270,9 +326,15 @@ class IkController(QPController):
         lo, hi = m.arm_limits(name)
         m.update(q_full)
         J = m.jacobian(q_full, name)[:, iv]
-        N = np.eye(len(qa)) - _damped_pinv(J, s.damping_lambda_sq) @ J
         if s.elbow_mode == "anvil" or name not in self.human.arms:
-            d = self.posture_gain() * (self.rest(name) - qa)
+            # Anvil's: g (I - J+ J)(rest - q), exact pseudo-inverse; nothing below the deadband; every joint origin
+            # within floor dt
+            ln = self.posture_gain() * (np.eye(len(qa)) - np.linalg.pinv(J) @ J) @ (self.rest(name) - qa)
+            if float(np.max(np.abs(ln))) < POSTURE_DEADBAND:
+                return qa
+            arms = {k: e_.q_cmd for k, e_ in snap.ees.items()}
+            ln = ln * self._chord_scale(snap.base, arms, name, qa, ln, s.floor * dt)
+            return np.clip(qa + ln, lo, hi)
         else:
             human, cfg = self.human, self.cfg
             human.cfg = cfg
@@ -290,8 +352,8 @@ class IkController(QPController):
             nv_ = float(np.linalg.norm(vp))
             if nv_ > cap:
                 vp *= cap / nv_
-            d = vp * dt
-        return np.clip(qa + N @ d, lo, hi)
+            N = np.eye(len(qa)) - _damped_pinv(J, s.damping_lambda_sq) @ J
+            return np.clip(qa + N @ (vp * dt), lo, hi)
 
     def _arm(self, snap: Snapshot, name: str, e: EEState, arms: dict, diag: dict, dt: float) -> tuple:
         """(dq, qd, limited) for one arm this tick."""
@@ -312,18 +374,23 @@ class IkController(QPController):
         if n > 6:                                                    # one posture step a tick
             qa = self._posture_step(snap, name, e, m.config(snap.base, {**arms, name: qa}), qa, diag, dt)
         self.sol[name] = qa.copy()
-        # the walk: every link within (hand speed + floor) dt, the joints within their caps
+        # the walk (Anvil's): every joint origin's chord within (hand speed + floor) dt, then one uniform scale for
+        # the joint speed caps and the TCP speed
         q_full = m.config(snap.base, arms)
         m.update(q_full)
         p_cmd = np.array(m.data.oMf[m.tcp[name]].translation)
         v_lim = self._hand_speed(snap, e, p_cmd) + s.floor
         dq = qa - q_cmd
-        moved = max((float(np.linalg.norm(Jk @ dq)) for Jk in self._link_jacobians(q_full, name)), default=0.0)
-        scale = 1.0 if moved <= v_lim * dt else v_lim * dt / moved
+        scale = self._chord_scale(snap.base, arms, name, q_cmd, dq, v_lim * dt) if np.any(dq) else 1.0
         vm = self.caps[name][0]
-        big = float(np.max(np.abs(dq) / (vm * dt)))
+        big = float(np.max(np.abs(scale * dq) / (vm * dt)))
         if big > 1.0:
-            scale = min(scale, 1.0 / big)
+            scale /= big
+        m.update(q_full)
+        Jv = m.jacobian(q_full, name)[:3, m.arm_v[name]]
+        tcp = float(np.linalg.norm(Jv @ (scale * dq)))
+        if tcp > s.tcp_max_mps * dt:
+            scale *= s.tcp_max_mps * dt / tcp
         dq = dq * scale
         limited = "none"
         lb = self._lead_bounds(name, e, -vm, vm, dt)                  # the lead bound clamps the step

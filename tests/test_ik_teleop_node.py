@@ -303,7 +303,7 @@ def iknode(model, tmp_path):
 def test_settings_doc_defaults_and_notes(iknode):
     d = iknode.node.ik_settings_doc()
     assert d["settings"] == d["defaults"] and d["settings"]["elbow_mode"] == "humanlike"
-    assert d["editable"] and d["notes"]["our_reading"] and "used" in d["elbow_hint"]
+    assert d["editable"] and d["notes"]["ours"] and d["notes"]["source"] and "used" in d["elbow_hint"]
     assert d["arms"]["arm"]["dof"] == 6 and len(d["arms"]["arm"]["lo"]) == 6
     st = iknode.node.state_dict()
     assert st["controller"] == "ik_teleop" and st["ik"]["elbow_mode"] == "humanlike"

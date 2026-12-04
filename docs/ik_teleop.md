@@ -47,11 +47,18 @@ hint** (the datagram's `swivel`, as on the WBC); **anvil** leans to `rest_q` and
 
 `IkSettings` (control.py): `elbow_mode` (humanlike | anvil), Anvil's IK parameters (`max_iterations` 1–200,
 `residual_m`, `residual_rad`, `damping_lambda_sq` ≥ 1e-6, `rest_gain` 0–1, `rest_gain_match`), `rest_q` per arm
-(rad; missing = zeros, Anvil's SDK default; refused outside the arm's travel), `floor` (m/s, the walk above the hand
-speed), `vel_ff` (0–1), `k_base` (1/s).
+(rad; missing = Anvil's OpenArm v2 rest: left (0, −10, 0, 90, 0, 0, 0)°, right (0, +10, 0, 90, 0, 0, 0)°, read from
+their SDK's shipped workcell; refused outside the arm's travel), `floor` (m/s, the walk above the hand speed; Anvil's
+0.09, measured), `tcp_max_mps` (the walk's TCP speed cap; Anvil's 1.5), `vel_ff` (0–1), `k_base` (1/s).
 
-- `GET /ik/settings`: `settings`, `defaults`, `notes` (`documented`; `our_reading`: what Anvil's reference leaves
-  open), `editable` / `why_not`, `elbow_hint`, `arms` (per arm slot: `dof`, `active`, joint limits `lo` / `hi`),
+**Anvil mode is measured, not guessed** (2026-12-03): the owner's OpenArm is an Anvil robot, and their
+`anvil-robotics` 2.1.0 SDK was run black-box (its public API only; no decompiling, per its license 2(d)). Its
+`solve_ik` is reproduced to < 1e-9 on 1466 of 1500 random single steps (the rest: a nearly straight elbow with a
+joint on its limit), and its EePoseController's walk (joint-origin chords ≤ (hand speed + 0.09 m/s) dt), posture step
+(capped at 0.09 m/s, 1e-6 rad deadband) and speed caps by ticking it. The algorithm is in control.py's docstring.
+Ours runs at 100 Hz (theirs 500): `rest_gain_match` keeps their posture time constant.
+
+- `GET /ik/settings`: `settings`, `defaults`, `notes` (`source`: how Anvil's rule was measured; `ours`: where ours differs), `editable` / `why_not`, `elbow_hint`, `arms` (per arm slot: `dof`, `active`, joint limits `lo` / `hi`),
   `file`, `load_error`.
 - `POST /ik/settings` (any subset, no lease): **only while disabled** (409 while enabled or enabling); 422 with the
   reason when invalid (nothing changes); applied by the control process's controller, then saved.

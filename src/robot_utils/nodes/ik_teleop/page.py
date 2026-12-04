@@ -47,7 +47,7 @@ function render(d){
   $("#ikmsg").textContent = d.editable ? "" : d.why_not;
   $("#ikfile").textContent = d.file || "memory only";
   $("#ikhint").textContent = "operator elbow hint: " + d.elbow_hint + (d.load_error ? " — load error: " + d.load_error : "");
-  $("#iknotes").innerHTML = "Our reading where Anvil's reference is silent: " + d.notes.our_reading.join("; ") + ". Documented: " + d.notes.documented + ".";
+  $("#iknotes").textContent = "Anvil mode: " + d.notes.source + ". Where ours differs: " + d.notes.ours.join("; ") + ".";
 }
 $("#ikapply").onclick = async () => {
   const ch = {};
