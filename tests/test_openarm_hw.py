@@ -22,8 +22,8 @@ from robot_utils.robots.arm_types import hw_config, joint_limits
 ROOT = Path(__file__).resolve().parents[1]
 SAFE_KP = [12.0, 12.0, 12.0, 12.0, 18.0, 18.0, 18.0]
 SAFE_KD = [2.75, 2.5, 0.7, 0.4, 0.7, 0.6, 0.5]   # Anvil's homing kd (the reBot's 8 / 2 chattered)
-GRAVITY = {"left": [0.90, 0.90, 0.91, 0.94, 0.86, 0.80, 0.80],   # measured 2026-12-03 (robots/openarm/README.md)
-           "right": [0.92, 0.90, 0.94, 0.94, 0.80, 0.86, 0.80]}
+GRAVITY = {"left": [0.9, 0.9, 0.8, 1.0, 0.8, 0.8, 0.8],   # Anvil's (the owner, 2026-12-04; robots/openarm/README.md)
+           "right": [0.9, 0.9, 0.8, 1.0, 0.8, 0.8, 0.8]}
 MODELS = ["8009", "8009", "4340", "4340", "4310", "4310", "4310", "4310"]
 
 

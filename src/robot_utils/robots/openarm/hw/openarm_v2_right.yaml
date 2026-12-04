@@ -123,7 +123,9 @@ gravity_compensation:
   # J2 is not a scale: its residual is a near-constant +0.45 N m at every |g| (0.9 to 3.4 N m; likely the 12-02 J2
   # sag); a scale above 1 would overcompensate the high-g poses, so Anvil's 0.9 stays. The offset is open (not
   # gravity: a harness, or a model error that does not scale with g). The sim keeps 1.0.
-  tau_scale: [0.92, 0.90, 0.94, 0.94, 0.80, 0.86, 0.80]
+  # In force (2026-12-04, the owner): Anvil's legacy teleop scales. The measured fit above, as a vector, for a trial:
+  #   [0.92, 0.90, 0.94, 0.94, 0.80, 0.86, 0.80]
+  tau_scale: [0.9, 0.9, 0.8, 1.0, 0.8, 0.8, 0.8]
 
 stiction:
   # the stiction boost (nodes/arm/stiction.py), every profile: a torque toward the command, linear in the MIT error

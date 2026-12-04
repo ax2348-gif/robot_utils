@@ -20,8 +20,8 @@ from robot_utils.nodes.arm.node import DT, FIELDS, ArmNode
 from robot_utils.nodes.common.locks import LockStore
 
 ROOT = Path(__file__).resolve().parents[1]
-OPENARM = {"left": [0.90, 0.90, 0.91, 0.94, 0.86, 0.80, 0.80],
-           "right": [0.92, 0.90, 0.94, 0.94, 0.80, 0.86, 0.80]}
+OPENARM = {"left": [0.9, 0.9, 0.8, 1.0, 0.8, 0.8, 0.8],      # Anvil's legacy teleop scales (the owner, 2026-12-04)
+           "right": [0.9, 0.9, 0.8, 1.0, 0.8, 0.8, 0.8]}
 Q0 = (0.0, -0.6, -0.9, 0.0, 0.5, 0.0)
 
 
@@ -65,7 +65,7 @@ def test_rebot_profiles_and_a_scalar_file_load(tmp_path, monkeypatch):
 # -- the OpenArm files ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("side", ["left", "right"])
-def test_openarm_files_carry_the_measured_vector_in_every_profile(side):
+def test_openarm_files_carry_anvils_vector_in_every_profile(side):
     from robot_utils import robots
     from robot_utils.robots.arm_types import hw_config, hw_profile_names
     arm = robots.load("openarm_bimanual").arm(f"arm_{side}")
@@ -76,7 +76,7 @@ def test_openarm_files_carry_the_measured_vector_in_every_profile(side):
         s = raw["gravity_compensation"]["tau_scale"]
         assert s == OPENARM[side], (prof, s)
         assert C.gravity_scale(s, 7).tolist() == OPENARM[side]
-        assert max(s) <= 0.95 and min(s) >= 0.8                     # within Anvil's legacy range, none above 0.95
+        assert max(s) <= 1.0 and min(s) >= 0.8                      # never over-compensating
 
 
 def _env() -> dict:

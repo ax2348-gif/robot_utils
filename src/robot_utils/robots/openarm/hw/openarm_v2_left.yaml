@@ -120,7 +120,9 @@ gravity_compensation:
   # Rule: Anvil's legacy [0.9, 0.9, 0.8, 1.0, 0.8, 0.8, 0.8] unless that interval excludes it, then the estimate
   # (rounded). Single poses are ambiguous (|residual| < friction in 40-95%); the fit is the mean over many poses and
   # both approach signs. Was 0.85 on every joint (2026-11-28, the owner's estimate). The sim keeps 1.0.
-  tau_scale: [0.90, 0.90, 0.91, 0.94, 0.86, 0.80, 0.80]
+  # In force (2026-12-04, the owner): Anvil's legacy teleop scales. The measured fit above, as a vector, for a trial:
+  #   [0.90, 0.90, 0.91, 0.94, 0.86, 0.80, 0.80]
+  tau_scale: [0.9, 0.9, 0.8, 1.0, 0.8, 0.8, 0.8]
 
 stiction:
   # the stiction boost (nodes/arm/stiction.py), every profile: a torque toward the command, linear in the MIT error
