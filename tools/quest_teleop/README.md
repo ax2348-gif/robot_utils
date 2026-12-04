@@ -235,8 +235,10 @@ without a usable native velocity (an older headset build, inactive, a flag clear
 slope's lag on an arc) once the window is full; at a change of speed native has no 30 ms lag. Cost on the Mac
 (`TeleopCore.on_frame` + `command`, one hand engaged, walking): slope 171 µs per frame, native 194 µs.
 
-The slope's angular part is the rate of `rotvec(R R0^T)`: it is the spatial angular velocity only while the target
-has turned about one axis since the grip (off by about `|phi| / 2` otherwise); native's is the spatial one.
+Both fits' angular samples are the target's per-frame spatial rotations summed, so the slope's angular part is the
+spatial angular velocity at any orientation. Before 2026-12-04 it was the rate of `rotvec(R R0^T)`: off by about
+`|phi| / 2` once the target had turned about more than one axis since the grip (1.2 rad/s on a 2 rad/s turn after a
+1.2 rad tilt), and a `2 pi` jump past a half turn (the stick yaw or walking can turn it that far).
 
 ## The base
 
@@ -432,9 +434,9 @@ estimator reset); the commanded anchor; released targets riding with a stick-dri
 offset restart, the release/re-engage rule across operator motions, `est_reset`, gripper.
 `test_quest_native_velocity.py`: the native velocity's parsing and refusals, the fake headset's, the native twist
 against the analytic mapping (multi-axis, the wrist term), `Q` against the chain (both modes, every stick term),
-native and slope agreeing on scripted motion (a reach with a turn, walking, a head turn), the per-frame
-fallback, the setting read at the grip, the node's
-API and page.
+native and slope agreeing on scripted motion (a reach with a turn, walking, a head turn, the sticks), the slope's
+spatial angular rate (multi-axis, past a half turn), the per-frame fallback, the setting read at the grip, the
+node's API and page.
 `test_quest_teleop_e2e.py`: the client against the fake headset and a fake WBC peer (`tests/quest_teleop_fakes.py`:
 HTTP, a rows stream, UDP) through engagement, stick, release, a network outage and a reconnect (about 5 s).
 `test_quest_ctl.py`: `quest_up/down/status` against a fake SSH runner and the fake headset stream; the path

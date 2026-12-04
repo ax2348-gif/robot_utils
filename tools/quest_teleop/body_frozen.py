@@ -154,9 +154,10 @@ still is the **rest**: per frame the target the previous hand gives on this fram
 Without head walking and sticks the rest is zero and the twist is the native velocity mapped. A frame whose native
 velocity is not usable (absent: an older headset build; inactive; a validity flag clear; malformed; above
 ``VEL_MAX_*``) takes the slope fit for that frame (the fit is kept up in either mode): ``Status.twist`` counts both.
-Unlike the native angular velocity, the slope's angular part is the rate of ``rotvec(R R0^T)``, which equals the
-spatial rate only for a rotation about one fixed axis since the engagement (it differs by about ``|phi| / 2``
-otherwise).
+The fits' angular samples are the target's per-frame spatial rotations summed (``rotvec(R_k R_{k-1}^T)``), so their
+slope is the spatial angular velocity (``dR/dt = [w] R``) at any orientation; the rate of ``rotvec(R R0^T)`` (before
+2026-12-04) differed from it by about ``|phi| / 2`` once the target had turned about more than one axis since the
+grip, and jumped by ``2 pi`` past a half turn.
 
 The gripper follows the trigger whenever the hand is valid, independent of the clutch.
 
@@ -387,7 +388,8 @@ class Engagement:
     head_dyaw: float = 0.0                                             # last head yaw change
     head_yaw_unwrapped: float = 0.0                                    # continuous (the velocity fit)
     head_tracked: bool = True                                          # the newest frame had the head
-    target_r0: Optional[np.ndarray] = None                             # the first target orientation (fit origin)
+    prev_target: Optional[tuple] = None                                # the target of the newest fit sample (world)
+    rot_acc: np.ndarray = field(default_factory=lambda: np.zeros(3))   # its spatial rotations since capture, summed
     hand_fit: Optional["VelocityFit"] = None                           # the target's velocity
     swivel_seq: Optional[int] = None                                   # the swivel object's seq (swivel.py)
     swivel_on: bool = False                                            # Config.elbow_hint at the capture
@@ -413,7 +415,6 @@ class Engagement:
     # the twist's source (module docstring "The twist's source"): Config.twist_source at the capture
     twist_source: str = "slope"
     hand: Optional[tuple] = None                                       # the newest hand pose (wrist point, LOCAL)
-    prev_target: Optional[tuple] = None                                # the target of the newest fit sample (native)
     prev_hand: Optional[tuple] = None                                  # the hand at the newest fit sample (native)
     native_twist: Optional[np.ndarray] = None                          # the newest frame's hand twist (None: slope)
     native_t0: Optional[float] = None                                  # the capture's sample time (the ramp)
@@ -1280,19 +1281,19 @@ class TeleopCore:
             return
         t = ns * 1e-9
         p, r = eng.target
-        eng.hand_fit.push(t, np.concatenate([p, rotvec(r @ eng.target_r0.T) if eng.target_r0 is not None else
-                                             np.zeros(3)]))
-        if eng.target_r0 is None:
-            eng.target_r0 = r.copy()
+        prev = eng.prev_target
+        if prev is not None:                       # the spatial rotation since the last sample (the slope is w)
+            eng.rot_acc = eng.rot_acc + rotvec(r @ prev[1].T)
+        eng.hand_fit.push(t, np.concatenate([p, eng.rot_acc]))
         if self.cfg.head_walk and eng.head_tracked:
             # in the operator frame of the engagement; mapped to the world at use (``_map_rot``): in first person
             # the mapping turns with the stick yaw
             eng.head_fit.push(t, [eng.head_d[0], eng.head_d[1], eng.head_yaw_unwrapped])
         if eng.twist_source == "native":
-            self._track_native(frame, t, eng.prev_target)
-            eng.prev_target = eng.target
+            self._track_native(frame, t, prev)
         elif not eng.captured_now:
             self.status.twist["slope"] += 1
+        eng.prev_target = eng.target
 
     def _track_native(self, frame: dict, t: float, prev: Optional[tuple]) -> None:
         """The native twist's parts for this frame (module docstring "The twist's source"): the hand's, the

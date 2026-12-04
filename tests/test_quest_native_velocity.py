@@ -191,6 +191,29 @@ def test_native_and_slope_twists_agree_on_scripted_motion():
     assert np.allclose(first, 0)
 
 
+@pytest.mark.parametrize("mode", ["third", "first"])
+def test_native_and_slope_agree_with_the_sticks(mode):
+    """The stick terms (third person: the yaw inside link 2 and the translation; first person: the correction) enter
+    ``Q`` and the rest: walking, reaching and turning with the right stick (untethered: the fake base stands still),
+    native and the slope agree once the stick's ramp and the window have settled. (In steady motion the rest absorbs
+    an error of ``Q``: ``test_hand_map_is_the_chain_s_rotation`` checks ``Q`` itself.)"""
+    g = grip(IDLE)
+    a = replace(g, head_pos=(0.3, 0.0, 0.0), right=replace(g.right, pos=(0.55, -0.15, -0.2), rpy=(0.3, 0.2, 0.4),
+                                                          stick=(0.6, 0.0)))
+    b = replace(a, head_pos=(0.6, 0.1, 0.0), right=replace(a.right, pos=(0.45, 0.05, -0.1), rpy=(0.0, 0.4, -0.2)))
+    keys = [(0.0, IDLE), (0.5, IDLE), (0.51, g), (1.0, g), (1.01, replace(g, right=replace(g.right, stick=(0.6, 0.0)))),
+            (3.0, a), (5.0, b)]
+    _, slope = _run(keys, mode=mode, tether=False)
+    rig, native = _run(keys, mode=mode, tether=False, twist_source="native")
+    n = 0
+    for (t, a_, _), (_, b_, _) in zip(slope, native):
+        if 1.8 <= t <= 2.9 or 3.2 <= t <= 4.9:
+            assert np.linalg.norm(a_[:3] - b_[:3]) < 5e-3, (t, a_, b_)
+            assert np.linalg.norm(a_[3:] - b_[3:]) < 5e-3, (t, a_, b_)
+            n += 1
+    assert n > 100 and abs(b_[5]) > 0.2 and rig.core.status.twist["fallback"] == {}
+
+
 @pytest.mark.parametrize("mode,head_walk", [("third", True), ("first", True), ("third", False)])
 def test_hand_map_is_the_chain_s_rotation(mode, head_walk):
     """``Q`` (``_hand_map``) against the chain itself (``_link2`` + ``_compose``) on an engaged state with every term
@@ -213,6 +236,25 @@ def test_hand_map_is_the_chain_s_rotation(mode, head_walk):
     q = core._hand_map()
     (p0, r0), (p1, r1) = target(p, r), target(p + dp, dr @ r)
     assert np.allclose(p1 - p0, q @ dp) and np.allclose(r1 @ r0.T, q @ dr @ q.T)
+
+
+def test_slope_angular_is_the_spatial_rate():
+    """The slope's angular part is the spatial w at any orientation: tilted 1.2 rad about one axis, then turning
+    2 rad/s about another, through more than a half turn (the rate of ``rotvec(R R0^T)``, before, was off by about
+    ``|phi| / 2`` and jumped by 2 pi there). Native is the reference: the scripted motion's own velocity."""
+    g = grip(IDLE)
+    a = replace(g, right=replace(g.right, rpy=(1.2, 0.0, 0.0)))
+    b = replace(a, right=replace(a.right, rpy=(1.2, 0.0, 4.0)))
+    keys = [(0.0, IDLE), (0.5, IDLE), (0.51, g), (1.0, g), (1.5, a), (2.0, a), (4.0, b), (4.5, b)]
+    _, slope = _run(keys)
+    _, native = _run(keys, twist_source="native")
+    n = 0
+    for (t, a_, _), (_, b_, _) in zip(slope, native):
+        if 2.1 <= t <= 3.9:
+            assert abs(np.linalg.norm(b_[3:]) - 2.0) < 1e-3, (t, b_)
+            assert np.linalg.norm(a_[3:] - b_[3:]) < 3e-3, (t, a_, b_)
+            n += 1
+    assert n > 100
 
 
 def test_falls_back_to_the_slope_per_frame():
