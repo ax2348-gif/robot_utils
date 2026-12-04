@@ -73,7 +73,9 @@ Each tick:
    passes zero freely, only its part past zero is limited. Which joints were held back is streamed
    per joint (`j<i>_acc_lim`). `joint_acc` is configurable (`POST /limits`, within the hard caps).
 3. Floating: kp = kd = 0, no position or velocity reference.
-4. Gravity, whenever the motors are on: `tau = g(q_out) · tau_scale` (profile; 0.84 on joints 4, 5). Servoing,
+4. Gravity, whenever the motors are on: `tau = g(q_out) · tau_scale`, per joint (the hardware file's
+   `gravity_compensation.tau_scale`: one number or one per joint, each 0 to 1.5; absent = 1; the reBot: 0.84 on joints
+   4, 5; the OpenArm: measured per joint, 2026-12-03, robots/openarm/README.md). Servoing,
    plus the **stiction boost** when the hardware file has one (`stiction:`; the OpenArm's): per joint a torque
    toward the command, linear in the MIT error `|q_cmd − q_mot|` from `e_on` (one encoder count) to full at `e_full`
    (3 mrad), capped beyond; faded out between `v_still` and `v_off` (0.15 → 0.4 rad/s) of the low-passed `|qd|`

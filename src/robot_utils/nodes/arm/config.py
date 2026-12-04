@@ -152,10 +152,30 @@ def load_profile(name: str) -> Profile:
     joints = {j.name: j for j in cfg["joints"]}
     arm = [joints[f"joint{i}"] for i in range(1, N + 1)]
     raw = yaml.safe_load(_resolve_hw_cfg_path(file).read_text()) or {}
-    scale = (raw.get("gravity_compensation") or {}).get("tau_scale") or [1.0] * N
+    scale = gravity_scale((raw.get("gravity_compensation") or {}).get("tau_scale"), N, file)
     return Profile(name, file, np.array([j.kp for j in arm], float), np.array([j.kd for j in arm], float),
-                   float(joints["gripper"].kp), float(joints["gripper"].kd), np.array(scale[:N], float),
+                   float(joints["gripper"].kp), float(joints["gripper"].kd), scale,
                    Stiction.from_config(raw.get("stiction"), N))
+
+
+TAU_SCALE_MAX = 1.5      # a gravity scale above this is a typo, not a calibration
+
+
+def gravity_scale(value, n: int = N, where: str = "gravity_compensation") -> np.ndarray:
+    """A hardware file's ``gravity_compensation.tau_scale`` as one scale per joint (n,): absent = 1.0 (the model's
+    torque); one number = every joint; a list = per joint, exactly n. Each finite, 0 to TAU_SCALE_MAX."""
+    if value is None:
+        return np.ones(n)
+    if isinstance(value, bool) or (not isinstance(value, (int, float, list, tuple))):
+        raise ValueError(f"{where}: tau_scale must be a number or {n} numbers, not {value!r}")
+    if isinstance(value, (int, float)):
+        value = [value] * n
+    if len(value) != n or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in value):
+        raise ValueError(f"{where}: tau_scale must be a number or {n} numbers, not {value!r}")
+    s = np.array(value, float)
+    if not np.all(np.isfinite(s)) or np.any(s < 0) or np.any(s > TAU_SCALE_MAX):
+        raise ValueError(f"{where}: tau_scale must be finite, 0 to {TAU_SCALE_MAX}: {value!r}")
+    return s
 
 
 # the hard joint caps: the reBot's, or the arm type's

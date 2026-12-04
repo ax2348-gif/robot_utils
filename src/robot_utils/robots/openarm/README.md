@@ -27,7 +27,15 @@ python -m robot_utils.nodes.arm --name arm_left --robot openarm_bimanual      # 
   it. Reads are synchronous on SocketCAN (docs/arm.md "Transport and position source").
 - **Limits:** the per-arm URDF's (J1 Enactic's window, J6 Anvil's per side); torques `arm_type.yaml` `torque_max`,
   never above the models' (DM8009 40 N m, DM4340 27, DM4310 7).
-- **Gravity:** the per-arm URDF, gravity -z in base_link (the torso mount); `tau_scale` 0.85 on every joint (the owner's estimate on the real arm; the full model torque overcompensated), not yet measured per joint.
+- **Gravity:** the per-arm URDF, gravity -z in base_link (the torso mount); `tau_scale` per joint (the hardware
+  file), measured 2026-12-03 from the 12-02 recordings (~4.8 h, soft profile, then 0.85 everywhere): left
+  `[0.90, 0.90, 0.91, 0.94, 0.86, 0.80, 0.80]`, right `[0.92, 0.90, 0.94, 0.94, 0.80, 0.86, 0.80]`. Method: still
+  periods while servoing (234 / 188 runs, ~100 poses per arm), residual `kp e + kd (qd_ff - v) + tau_s` fitted as
+  `(s - 0.85) g(q) + b · approach sign` (b absorbs friction: single poses sit inside ±friction 40-95% of the time);
+  Anvil's legacy `[0.9, 0.9, 0.8, 1.0, 0.8, 0.8, 0.8]` kept wherever the run-bootstrap 95% interval includes it.
+  Where the data moved it: J3 0.91 / 0.94 (Anvil 0.8), J4 0.94 (Anvil 1.0; both arms [0.90, 0.97]), right J1 0.92,
+  left J5 0.86, right J6 0.86. **Right J2** is a near-constant +0.45 N m residual at every |g| (0.9-3.4 N m), not a
+  scale (likely the 12-02 J2 sag): kept at 0.9; its cause is open. The 0.85 of 2026-11-28 was the owner's estimate. Not yet run on the robot.
 - **Stiction boost:** each hardware file's `stiction:` (docs/arm.md): 0.8 × Anvil's identified joint friction (the URDF's `<dynamics friction>`), linear in the MIT error (full at 3 mrad), faded out above 0.15–0.4 rad/s of filtered joint speed; the soft kp alone left the hand ~6 mm short of fine moves.
 
 Gains (the hardware file; the sim keeps `arm_type.yaml`'s): two profiles, `soft` (production, the default on hardware,
@@ -50,7 +58,7 @@ reBot-mapped kd 8 / 2 chattered (8 is beyond the MIT kd range 0..5).
 2. **Gripper**, the same readout: closed reads 0, open by hand negative (fully open -2.783 rad measured). Calipers:
    the gap against the printed mm (35.0 mm per rad, the Anvil law; not yet caliper-checked).
 3. **Safe gains** (the default; `--profile soft` is refused), the arm hanging, clear of people, one hand on the
-   power. Enable, check it holds against gravity (`tau_scale` 0.85, an estimate), then small moves.
+   power. Enable, check it holds against gravity (`tau_scale` per joint, measured 2026-12-03), then small moves.
 
 ## Source and licence
 

@@ -110,10 +110,17 @@ joints:
       kd: 0.1
 
 gravity_compensation:
-  # the arm node's gravity feedforward scale per joint (nodes/arm/config.py Profile.tau_scale): 0.85 on every joint,
-  # the owner's estimate on the real left arm (2026-11-28: the model's full torque overcompensated); not yet measured per
-  # joint (the reBot's was: 0.84 on two joints). The sim keeps 1.0 (its physics has the model's masses).
-  tau_scale: [0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85]
+  # the arm node's gravity feedforward scale per joint (nodes/arm/config.py gravity_scale: one number or 7), measured
+  # 2026-12-03 from the 12-02 recordings (~/robot_data/20261202-*, soft kp 40 / 18, scale 0.85): still periods while
+  # servoing (filtered |qd| and command speed < 5 mrad/s, >= 0.5 s), residual = kp e + kd (qd_ff - v) + tau_s (v: q_mot's
+  # derivative; the feedback qd reads half a step low at rest) against the model g(q), fitted as
+  # residual = (s - 0.85) g + b * approach sign (b: friction, ~ Anvil's). Scale s, 95% bootstrap over runs:
+  #   J1 0.912 [0.88, 0.94], J2 0.894 [0.87, 0.92], J3 0.909 [0.86, 0.97], J4 0.935 [0.90, 0.97],
+  #   J5 0.861 [0.82, 0.90], J6 0.813 [0.78, 0.85], J7 0.68 [0.57, 0.96] (234 still runs, 100 poses).
+  # Rule: Anvil's legacy [0.9, 0.9, 0.8, 1.0, 0.8, 0.8, 0.8] unless that interval excludes it, then the estimate
+  # (rounded). Single poses are ambiguous (|residual| < friction in 40-95%); the fit is the mean over many poses and
+  # both approach signs. Was 0.85 on every joint (2026-11-28, the owner's estimate). The sim keeps 1.0.
+  tau_scale: [0.90, 0.90, 0.91, 0.94, 0.86, 0.80, 0.80]
 
 stiction:
   # the stiction boost (nodes/arm/stiction.py), every profile: a torque toward the command, linear in the MIT error
@@ -134,7 +141,7 @@ stiction:
 # robots/arm_types.py hw_config into a file of their own. "soft" is production and the arm node's default on hardware
 # (the owner, 2026-12-01): J1-J4 kp 40 with Anvil's teleop kd 3.0 (anvil-loader; arm_type.yaml notes), J5-J7 as safe,
 # the gripper the sim's tune (robots/grippers.py anvil: kp 4.78) with kd 0.04 (Anvil's teleop gripper kd). The gravity
-# scale is the file's (0.85) in every profile.
+# scale is the file's (gravity_compensation) in every profile.
 profiles:
   soft:
     joint1: {kp: 40.0, kd: 3.0}

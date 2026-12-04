@@ -22,6 +22,8 @@ from robot_utils.robots.arm_types import hw_config, joint_limits
 ROOT = Path(__file__).resolve().parents[1]
 SAFE_KP = [12.0, 12.0, 12.0, 12.0, 18.0, 18.0, 18.0]
 SAFE_KD = [2.75, 2.5, 0.7, 0.4, 0.7, 0.6, 0.5]   # Anvil's homing kd (the reBot's 8 / 2 chattered)
+GRAVITY = {"left": [0.90, 0.90, 0.91, 0.94, 0.86, 0.80, 0.80],   # measured 2026-12-03 (robots/openarm/README.md)
+           "right": [0.92, 0.90, 0.94, 0.94, 0.80, 0.86, 0.80]}
 MODELS = ["8009", "8009", "4340", "4340", "4310", "4310", "4310", "4310"]
 
 
@@ -59,7 +61,7 @@ def test_hw_files_ids_models_gains_channel_urdf(side, channel):
     # homing 0.1 (the scaled 4.78 buzzed on the real gripper)
     scale = (0.100 / 2.858 / 2 / 0.008) ** 2
     assert js[7].kp == pytest.approx(0.5 * scale, abs=0.005) and js[7].kd == 0.1
-    assert raw["gravity_compensation"]["tau_scale"] == [0.85] * 7
+    assert raw["gravity_compensation"]["tau_scale"] == GRAVITY[side]
     assert raw["position_source"] == "feedback" and raw["verify_mapping"] is True
     # the URDF is the arm's own (the profile's component file), made absolute for RebotArm
     assert Path(cfg["urdf_path"]).is_absolute() and Path(cfg["urdf_path"]) == Path(arm.urdf_path())
@@ -239,10 +241,10 @@ print(json.dumps({"N": C.N, "profiles": list(C.PROFILES), "default": C.DEFAULT_P
     "gap_max": C.GAP_MAX, "limits_j1": list(bus.setpoint_limits['joint1'])}))
 """)
     assert out["N"] == 7 and out["profiles"] == ["safe", "soft"] and out["default"] == "soft" and out["file_is_hw"]
-    assert out["kp"] == SAFE_KP and out["kd"] == SAFE_KD and out["g"] == [2.39, 0.1] and out["tau_scale"] == [0.85] * 7
+    assert out["kp"] == SAFE_KP and out["kd"] == SAFE_KD and out["g"] == [2.39, 0.1] and out["tau_scale"] == GRAVITY["left"]
     # soft (production, 2026-12-01): J1-J4 kp 40 kd 3.0 (Anvil's teleop kd), J5-J7 as safe, the gripper 4.78 / 0.04
     assert out["soft"] == {"kp": [40.0] * 4 + SAFE_KP[4:], "kd": [3.0] * 4 + SAFE_KD[4:], "g": [4.78, 0.04],
-                           "tau_scale": [0.85] * 7}
+                           "tau_scale": GRAVITY["left"]}
     assert out["tau"] == [40.0, 40.0, 27.0, 27.0, 7.0, 7.0, 7.0] and out["g_tau"] == 7.0
     assert out["func"] == "HardwareBus" and out["before"] == []               # building it touches nothing
     assert out["made"] == [["socketcan", "can_arm_l"]]                             # SocketCAN can_arm_l, one controller

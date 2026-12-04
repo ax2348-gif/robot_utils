@@ -398,7 +398,7 @@ class GainsOut(BaseModel):
     kp: list[float] = Field(description="Position gain per joint (6, Nm/rad).")
     kd: list[float] = Field(description="Damping gain per joint (6, Nm·s/rad).")
     gripper: GripperGains
-    tau_scale: list[float] = Field(description="Gravity feedforward scale per joint (6; 1 = the model's torque).")
+    tau_scale: list[float] = Field(description="Gravity feedforward scale per joint (1 = the model's torque).")
     stiction: Optional[StictionOut] = Field(None, description="The stiction boost of the arm's hardware file; null: none.")
 
 
