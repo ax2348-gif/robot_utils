@@ -468,7 +468,8 @@ It runs the landing page (`robot_utils.frontend --config nodes/sim/stack_nodes.y
 proxy: no nginx needed) and asks it to start, in order and each once its socket answers: `description`
 (data dir `~/.local/share/robot_utils/sim/description`, so a sim never touches real calibrations), `sim`, `arm`,
 `swerve`, `camera`, `wrist_camera` (`--sim world`), `power` (`--fake`), `estimator`, `pose_servo`, `wbc` (target
-datagrams on UDP 127.0.0.1:9410, for a teleop client on the same machine). The registry
+datagrams on UDP 127.0.0.1:9410, for a teleop client on the same machine), `ik_teleop` (the split IK teleop beside it,
+UDP 9411, docs/ik_teleop.md; quest_teleop picks one: its page's controller selector). The registry
 also lists `3d_perception` (`--allow-nominal`) and `agent_interface` (`--no-require-imu`) with Start buttons. The
 landing page then works as on the robot: tiles, pages, e-stop all, Start / Stop / logs per node (child processes
 of the landing page on the Mac; systemd user units where a user session exists, e.g. erid). Same instance names
@@ -489,10 +490,10 @@ python -m robot_utils.nodes.sim.stack --robot rebot_bimanual --port 8095 --runti
 
 `--robot NAME` (robot profiles, `src/robot_utils/robots/`; default `$ROBOT_UTILS_ROBOT`, else `rebot`) runs that
 robot: the stack writes a registry for it (`<runtime dir>/robot/stack_nodes.<robot>.yaml`): the nodes that read the
-profile (description, sim, wbc, agent_interface) get `--robot` (quest_teleop maps its hands from the WBC), the `arm` instance becomes one arm node
+profile (description, sim, wbc, ik_teleop, agent_interface) get `--robot` (quest_teleop maps its hands from the WBC), the `arm` instance becomes one arm node
 per arm of the robot (`arm_left`, `arm_right`; `arm` in `--nodes` means all of them), and the instances the robot
 cannot run (its profile's `stack.without`; none for the bimanual robot) are left out. `--wbc-udp-port` moves the WBC's
-datagrams off 9410, `--quest` points quest_teleop at another headset stream, and its AR view follows `--port`. The world simulates every arm of the model (the description's `arms`, in
+datagrams off 9410 (ik_teleop's to the next port), `--quest` points quest_teleop at another headset stream, and its AR view follows `--port`. The world simulates every arm of the model (the description's `arms`, in
 model.json): one `Arm` each, one backend socket each (`<arm>.sock`; the one-arm robot keeps `arm.sock`),
 `/state` `arms` (and `arm`: the primary one), robot_state.v1 overlay `arms`. Per-arm sim config:
 `components.arms.<name>` over `components.arm`. docs/plans/bimanual_and_robot_swap.md.

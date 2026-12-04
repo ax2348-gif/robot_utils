@@ -1,0 +1,81 @@
+"""The ik_teleop page: the WBC's page (the same state, plots, control, slots and config cards) with its own title and
+an **IK settings** card (``GET`` / ``POST /ik/settings``): the elbow mode, rest_q per arm in degrees, the IK
+parameters, the walk floor, the velocity feedforward and the base gain, with the notes where Anvil's reference is
+silent. Relative URLs only."""
+
+from ..wbc.page import PAGE as WBC_PAGE
+
+CARD = r"""<div class="ru-card" data-panel="ik" data-role="config"><b>IK settings</b>
+  <span class="ru-muted">only while disabled; persisted (<span id="ikfile">–</span>)</span>
+  <div class="ctl"><button class="ru" id="ikapply">Apply</button><button class="ru" id="ikrevert">Revert edits</button>
+    <span class="ru-muted" id="ikmsg"></span></div>
+  <div class="cfg" id="ik"></div>
+  <div class="ru-muted" id="ikhint"></div>
+  <div class="ru-muted" id="iknotes" style="font-size:12px"></div>
+</div>
+"""
+
+SCRIPT = r"""<script>
+(() => {
+const $ = s => document.querySelector(s);
+const deg = r => (r * 180 / Math.PI), rad = d => (d * Math.PI / 180);
+const LABEL = {elbow_mode: "elbow mode", max_iterations: "max iterations", residual_m: "residual (m)",
+  residual_rad: "residual (rad)", damping_lambda_sq: "damping λ²", rest_gain: "rest gain (per solve step)",
+  rest_gain_match: "rest gain at Anvil's 500 Hz time constant", floor: "walk floor (m/s)",
+  vel_ff: "velocity feedforward (0..1)", k_base: "base gain (1/s)"};
+let doc = null;
+function render(d){
+  doc = d;
+  const s = d.settings, parts = [];
+  for (const k of Object.keys(s)){
+    if (k === "rest_q") continue;
+    const v = s[k], t = `${k}; default ${d.defaults[k]}`;
+    if (k === "elbow_mode") parts.push(`<label title="${t}"><span>${LABEL[k]}</span><select data-k="${k}">` +
+      ["humanlike", "anvil"].map(o => `<option${o === v ? " selected" : ""}>${o}</option>`).join("") + `</select></label>`);
+    else if (typeof v === "boolean") parts.push(`<label title="${t}"><span>${LABEL[k] || k}</span><input type="checkbox" data-k="${k}"${v ? " checked" : ""}></label>`);
+    else parts.push(`<label title="${t}"><span>${LABEL[k] || k}</span><input data-k="${k}" value="${v}"></label>`);
+  }
+  parts.push(`<h4>rest_q per arm (degrees; empty = zeros, Anvil's SDK default)</h4>`);
+  for (const [e, a] of Object.entries(d.arms)){
+    const q = s.rest_q[e];
+    const lim = a.lo ? `limits ${a.lo.map(x => deg(x).toFixed(0)).join(", ")} .. ${a.hi.map(x => deg(x).toFixed(0)).join(", ")}°` : "inactive";
+    parts.push(`<label style="grid-column:1/-1" title="${lim}"><span>${e} (${a.dof} joints)</span><input style="width:60%" data-rest="${e}" value="${q ? q.map(x => deg(x).toFixed(1)).join(", ") : ""}"></label>`);
+  }
+  $("#ik").innerHTML = parts.join("");
+  $("#ik").querySelectorAll("input,select").forEach(i => { i.disabled = !d.editable; i.oninput = i.onchange = () => i.classList.add("dirty"); });
+  $("#ikapply").disabled = !d.editable;
+  $("#ikmsg").textContent = d.editable ? "" : d.why_not;
+  $("#ikfile").textContent = d.file || "memory only";
+  $("#ikhint").textContent = "operator elbow hint: " + d.elbow_hint + (d.load_error ? " — load error: " + d.load_error : "");
+  $("#iknotes").innerHTML = "Our reading where Anvil's reference is silent: " + d.notes.our_reading.join("; ") + ". Documented: " + d.notes.documented + ".";
+}
+$("#ikapply").onclick = async () => {
+  const ch = {};
+  $("#ik").querySelectorAll("[data-k].dirty").forEach(i => { const k = i.dataset.k, cur = doc.settings[k];
+    ch[k] = i.type === "checkbox" ? i.checked : (typeof cur === "number" ? Number(i.value) : i.value); });
+  const rest = {...doc.settings.rest_q}; let restCh = false;
+  $("#ik").querySelectorAll("[data-rest].dirty").forEach(i => { restCh = true;
+    const t = i.value.trim(); if (t === "") delete rest[i.dataset.rest];
+    else rest[i.dataset.rest] = t.split(/[ ,]+/).filter(Boolean).map(x => rad(Number(x))); });
+  if (restCh) ch.rest_q = rest;
+  if (!Object.keys(ch).length){ $("#ikmsg").textContent = "nothing changed"; return; }
+  try { $("#err").textContent = ""; render(await RU.api("ik/settings", {method: "POST", body: ch})); $("#ikmsg").textContent = "applied: " + Object.keys(ch).join(", "); }
+  catch(e){ $("#err").textContent = e.message; }
+};
+$("#ikrevert").onclick = () => RU.api("ik/settings").then(render);
+let wasEditable = null;
+const poll = () => RU.api("ik/settings").then(d => { if (d.editable !== wasEditable || !$("#ik .dirty")) { wasEditable = d.editable; render(d); } }).catch(() => {});
+poll(); setInterval(poll, 2000);
+})();
+</script></body></html>"""
+
+_MARKS = ("<title>Whole-body control</title>", '<h2 style="margin:6px 0">Whole-body control ',
+          '<div class="ru-card" data-panel="config" data-role="config">', "</script></body></html>")
+for _m in _MARKS:                                  # the WBC page changed under us: fail at import, not in the browser
+    assert _m in WBC_PAGE, f"ik_teleop page: the WBC page has no {_m!r}"
+
+PAGE = (WBC_PAGE.replace(_MARKS[0], "<title>IK teleop</title>")
+        .replace(_MARKS[1], '<h2 style="margin:6px 0">IK teleop ')
+        .replace('data-page="wbc"', 'data-page="ik_teleop"')
+        .replace(_MARKS[2], CARD + _MARKS[2], 1)
+        .replace(_MARKS[3], "</script>" + SCRIPT))

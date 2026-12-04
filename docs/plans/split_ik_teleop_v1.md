@@ -1,6 +1,7 @@
 # Split IK teleop (experimental, v1)
 
-Status: plan (2026-12-03). An alternative to the whole-body QP for Quest teleop: **the operator drives the base
+Status: plan (2026-12-03); steps 1 and 3 built (the node: docs/ik_teleop.md; its settings are `/ik/settings`, not
+`/config`; the controller selector: docs/quest_teleop_node.md "The controller"). An alternative to the whole-body QP for Quest teleop: **the operator drives the base
 directly** (head walking, sticks) and **each arm tracks its world target by IK on top of the base pose, which the arm
 cannot move**. A separate node, `ik_teleop`, beside the WBC (not inside it); the Quest teleop node picks one.
 Prompted by Anvil's SDK (docs.anvil.bot, developer.anvil.bot/sdk; anvil-web `drivers/quest.py`, its settings page and

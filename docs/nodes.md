@@ -16,6 +16,7 @@ origin: `http://<robot>/nodes/<instance>/` (Routing, below).
 | description (frames + calibration; yaw routine drives the base) | `robot_utils.nodes.description` | `description` → `/nodes/description/` | yes | [description_node.md](description_node.md) |
 | 3d_perception (colour + registered depth, motion-compensated; pixel → 3D point) | `robot_utils.nodes.perception3d` | `3d_perception` → `/nodes/3d_perception/` | no | [perception3d_node.md](perception3d_node.md) |
 | quest_teleop (Quest whole-body teleop through the WBC: the tools/quest_teleop client run as a node; headset up / down over ssh) | `robot_utils.nodes.quest_teleop` | `quest_teleop` → `/nodes/quest_teleop/` | yes (via the WBC lease) | [quest_teleop_node.md](quest_teleop_node.md) |
+| ik_teleop (split IK teleop: the WBC's client contract, the base by its reference alone, each arm by IK; quest_teleop drives it or the WBC) | `robot_utils.nodes.ik_teleop` | `ik_teleop` → `/nodes/ik_teleop/` | yes (via the arm and swerve leases) | [ik_teleop.md](ik_teleop.md) |
 | agent_interface (Agent MoMa: the agent ↔ robot boundary for mobile manipulation; agents read `/nodes/agent_interface/guide.md`) | `robot_utils.nodes.agent_interface` | `agent_interface` → `/nodes/agent_interface/` | yes (via pose_servo and the arm lease) | [agent_interface.md](agent_interface.md) |
 
 ## Routing: one origin on port 80

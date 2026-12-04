@@ -20,6 +20,12 @@ robot's tick overruns much worse), `--name`, `--port`.
 Registered in `frontend/nodes.yaml` as `wbc`; page at the node root (state, base mode, EE commanded / measured /
 target, tracking error, base twist, solve time, events).
 
+**Another controller** (the only generic hooks; docs/ik_teleop.md uses them): `WbcNode` / `ProcNode` take
+`controller` (a class or its dotted path `package.module:Name`, built as `(model, cfg, wheels)`; default None = the
+QP) and `ctl_settings` (passed to `ctl.configure` whenever the controller is built); `set_ctl_settings(dict)` (the
+control process's `ctl_settings` command) changes them (404 without `configure`, 422 when refused). The WBC itself
+passes neither.
+
 ### Processes
 
 The 100 Hz control loop runs **in its own process**, alone with its GIL. Measured on the Pi (2026-11-21/22) with the
