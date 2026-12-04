@@ -1,0 +1,236 @@
+"""The split IK teleop controller (nodes/ik_teleop/control.py; docs/plans/split_ik_teleop_v1.md): Anvil's documented
+IK, the walk at the hand's speed + a floor, the base driven by its reference alone, world targets held through base
+motion, the two elbow modes."""
+import math
+
+import numpy as np
+import pinocchio as pin
+import pytest
+
+from robot_utils.nodes.ik_teleop.control import IkController, IkSettings, solve_ik
+
+POSTURE = [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
+
+
+@pytest.fixture(scope="module")
+def wmodel():
+    from robot_utils.nodes.wbc.model import WbcModel, ee_specs, fetch_urdf
+    urdf, _ = fetch_urdf("local", "openarm_bimanual")
+    return WbcModel(urdf, ee_specs("openarm_bimanual"))
+
+
+class Rig:
+    """The controller in a loop with perfect tracking: per tick the node's integration (q_cmd += dq), the base pose
+    integrated from the commanded twist (or given), a target per EE from ``goal(t)`` (world SE3)."""
+
+    def __init__(self, m, settings=None, base_mode="locked", hints_extra=None, q0=None, cfg_over=None):
+        from robot_utils.nodes.swerve.constants import MODULES
+        from robot_utils.nodes.wbc.node import posture_of, robot_wbc_defaults
+        from robot_utils.nodes.wbc.spec import make_config, parse_hints
+        self.m = m
+        self.cfg = make_config({**robot_wbc_defaults("openarm_bimanual"), **(cfg_over or {})})
+        self.ctl = IkController(m, self.cfg, [(mo.x, mo.y) for mo in MODULES], settings)
+        self.q = {e: np.array(q0 or POSTURE, float) for e in m.ees}
+        self.posture = {e: posture_of("ready", m.ees[e], 7) for e in m.ees}
+        self.base = np.zeros(3)
+        self.twist = np.zeros(3)
+        self.hints = parse_hints({"base": {"mode": base_mode, **(hints_extra or {})}}, self.cfg, list(m.ees), {},
+                                 {e: 7 for e in m.ees})
+        self.t = 0.0
+        self.outs = []
+
+    def tcp(self, e):
+        return self.m.fk(self.m.config(tuple(self.base), self.q), e)
+
+    def step(self, targets, base_override=None, swivel=None, hint_age=0.0):
+        from robot_utils.nodes.wbc.controller import EEState, Snapshot
+        from robot_utils.nodes.wbc.targets import Target
+        tg = {e: (None if targets.get(e) is None else
+                  Target(targets[e][0], targets[e][1], np.asarray(targets[e][2] if len(targets[e]) > 2 else np.zeros(6)),
+                         1.0, None, 0.0, "reactive", targets[e][3] if len(targets[e]) > 3 else 1))
+              for e in self.m.ees}
+        snap = Snapshot(self.t, tuple(self.base), self.twist.copy(),
+                        {e: EEState(self.q[e].copy(), np.zeros(7), tg[e], self.hints.ee(e, self.cfg), self.posture[e],
+                                    q_meas=self.q[e].copy(), qd_meas=np.zeros(7), meas_age=0.0,
+                                    swivel_hint=(swivel or {}).get(e))
+                         for e in self.m.ees}, self.hints, hold=False, velocity_age=0.0, hint_age=hint_age)
+        out = self.ctl.step(snap)
+        assert out.status == "ok", out.reason
+        for e in self.m.ees:
+            self.q[e] = self.q[e] + out.dq[e]
+        self.twist = out.base_twist
+        dt = self.cfg.dt
+        if base_override is not None:
+            self.base = np.asarray(base_override, float)
+        else:
+            c, s = math.cos(self.base[2]), math.sin(self.base[2])
+            self.base = self.base + dt * np.array([c * self.twist[0] - s * self.twist[1],
+                                                   s * self.twist[0] + c * self.twist[1], self.twist[2]])
+        self.t += dt
+        self.outs.append(out)
+        return out
+
+
+def test_solve_ik_converges_from_a_warm_seed(wmodel):
+    m, s = wmodel, IkSettings()
+    q = {e: np.array(POSTURE) for e in m.ees}
+    T = m.fk(m.config((0, 0, 0), q), "arm_right")
+    goal = T.translation + [0.05, -0.04, 0.06]
+    R = pin.exp3(np.array([0.2, -0.1, 0.15])) @ T.rotation
+    r = solve_ik(m, (0, 0, 0), q, "arm_right", goal, R, s, np.zeros(7))
+    assert r.converged and r.iterations < 20, r
+    Tg = m.fk(m.config((0, 0, 0), {**q, "arm_right": r.q}), "arm_right")
+    assert np.linalg.norm(Tg.translation - goal) <= s.residual_m
+    lo, hi = m.arm_limits("arm_right")
+    assert np.all(r.q >= lo) and np.all(r.q <= hi)
+
+
+def test_unreachable_target_is_best_effort_and_within_limits(wmodel):
+    m, s = wmodel, IkSettings()
+    q = {e: np.array(POSTURE) for e in m.ees}
+    T = m.fk(m.config((0, 0, 0), q), "arm_left")
+    r = solve_ik(m, (0, 0, 0), q, "arm_left", T.translation + [2.0, 0, 0], T.rotation, s, np.zeros(7))
+    lo, hi = m.arm_limits("arm_left")
+    assert not r.converged and np.all(np.isfinite(r.q)) and np.all(r.q >= lo) and np.all(r.q <= hi)
+
+
+@pytest.mark.parametrize("mode", ["humanlike", "anvil"])
+def test_tracks_a_step_and_holds_still_once_there(wmodel, mode):
+    r = Rig(wmodel, IkSettings(elbow_mode=mode))
+    T0 = {e: r.tcp(e) for e in wmodel.ees}
+    goal = {e: (T0[e].translation + [0.04, 0.03 * (1 if e == "arm_left" else -1), -0.03], T0[e].rotation)
+            for e in wmodel.ees}
+    for _ in range(300):
+        out = r.step(goal)
+    for e in wmodel.ees:
+        assert out.diag["err_pos"][e] < 2e-3, (e, out.diag["err_pos"][e])
+    for _ in range(700):                                   # the elbow settles (humanlike: at <= 0.3 rad/s)
+        r.step(goal)
+    q_end = {e: r.q[e].copy() for e in wmodel.ees}
+    for _ in range(100):                                   # settled: no self-motion
+        r.step(goal)
+    for e in wmodel.ees:
+        assert np.max(np.abs(r.q[e] - q_end[e])) < (0.02 if mode == "anvil" else 5e-3), (e, r.q[e] - q_end[e])
+
+
+def test_walk_follows_the_hand_speed_plus_the_floor(wmodel):
+    """A target jump with the hand still (no feedforward): the hand closes at about the floor; with the hand's speed
+    in the feedforward, as fast as that."""
+    slow = Rig(wmodel, IkSettings(floor=0.05))
+    T0 = slow.tcp("arm_right")
+    goal = {"arm_right": (T0.translation + [0.05, 0, 0], T0.rotation), "arm_left": None}
+    for _ in range(20):                                    # 0.2 s at <= 0.05 m/s: <= 10 mm of the 50
+        slow.step(goal)
+    d_slow = np.linalg.norm(slow.tcp("arm_right").translation - T0.translation)
+    assert d_slow < 0.0125, d_slow
+    fast = Rig(wmodel, IkSettings(floor=0.05))
+    goal_ff = {"arm_right": (T0.translation + [0.05, 0, 0], T0.rotation, np.array([0.5, 0, 0, 0, 0, 0])),
+               "arm_left": None}
+    for _ in range(20):
+        fast.step(goal_ff)
+    d_fast = np.linalg.norm(fast.tcp("arm_right").translation - T0.translation)
+    assert d_fast > 0.045, d_fast
+
+
+def test_world_target_held_through_base_motion(wmodel):
+    """The base drifts 3 cm and turns 3 deg under a still world target: the hand stays (the arm absorbs it)."""
+    r = Rig(wmodel)
+    T0 = r.tcp("arm_right")
+    goal = {"arm_right": (T0.translation.copy(), T0.rotation.copy()), "arm_left": None}
+    for k in range(200):
+        a = min(k / 100, 1.0)
+        r.step(goal, base_override=(0.03 * a, -0.01 * a, math.radians(3) * a))
+    T = r.tcp("arm_right")
+    assert np.linalg.norm(T.translation - T0.translation) < 2e-3
+    assert np.linalg.norm(pin.log3(T.rotation @ T0.rotation.T)) < 0.02
+
+
+def test_base_follows_its_reference_and_ignores_the_ee(wmodel):
+    """mode commanded 0.3 m/s forward: the base reaches it within the accel limit; an EE target far ahead does not
+    pull the base (locked: stays at zero)."""
+    r = Rig(wmodel, base_mode="commanded", hints_extra={"velocity": {"vx": 0.3, "vy": 0, "omega": 0,
+                                                                      "frame": "base", "ttl": 1.0}})
+    T0 = r.tcp("arm_right")
+    goal = {"arm_right": (T0.translation + [0.5, 0, 0], T0.rotation), "arm_left": None}
+    for _ in range(100):
+        out = r.step(goal)
+    assert abs(out.base_twist[0] - 0.3) < 1e-6 and abs(out.base_twist[1]) < 1e-9
+    lk = Rig(wmodel, base_mode="locked")
+    for _ in range(100):
+        out = lk.step(goal)
+    assert np.allclose(out.base_twist, 0) and out.limited_by == "reach"
+
+
+def test_base_hint_pose_with_feedforward(wmodel):
+    r = Rig(wmodel, base_mode="hint", hints_extra={"target": {"pose": {"x": 0.2, "y": 0.1, "frame": "world",
+                                                                        "tol": 0.0},
+                                                               "heading": {"yaw": 0.2, "frame": "world", "tol": 0.0}}})
+    for _ in range(600):
+        r.step({})
+    assert np.allclose(r.base, [0.2, 0.1, 0.2], atol=5e-3), r.base
+
+
+def test_anvil_elbow_leans_to_rest_with_the_hand_still(wmodel):
+    """elbow_mode anvil: the elbow settles toward rest_q in about a second (Anvil's time constant kept), the tip
+    within its residual."""
+    rest = [0.3, 0.1, 0.4, 1.2, 0.0, 0.0, 0.0]
+    r = Rig(wmodel, IkSettings(elbow_mode="anvil", rest_q={"arm_right": rest}))
+    T0 = r.tcp("arm_right")
+    goal = {"arm_right": (T0.translation.copy(), T0.rotation.copy()), "arm_left": None}
+    q_start = r.q["arm_right"].copy()
+    for _ in range(150):
+        r.step(goal)
+    q15 = r.q["arm_right"].copy()
+    for _ in range(150):
+        r.step(goal)
+    T = r.tcp("arm_right")
+    assert np.linalg.norm(T.translation - T0.translation) < 2e-3
+    assert np.linalg.norm(q15 - q_start) > 0.05                         # it leaned
+    assert np.linalg.norm(r.q["arm_right"] - q15) < 0.25 * np.linalg.norm(q15 - q_start)   # mostly settled at 1.5 s
+
+
+def test_humanlike_elbow_hint_turns_the_swivel_hand_still(wmodel):
+    """elbow_mode humanlike: the operator's elbow hint (dpsi 0 -> 0.5 rad) turns the right elbow, the hand within
+    2 mm; without the hint the elbow goes elsewhere."""
+    from robot_utils.nodes.wbc.swivel_geom import HintInput
+
+    def run(hint):
+        r = Rig(wmodel)
+        T0 = r.tcp("arm_right")
+        goal = {"arm_right": (T0.translation.copy(), T0.rotation.copy()), "arm_left": None}
+        psi = []
+        for k in range(300):
+            d = 0.5 * min(max((k * 0.01 - 0.2) / 0.5, 0.0), 1.0)
+            out = r.step(goal, swivel={"arm_right": HintInput(1, d, 2.0, 1.0, 0.0)} if hint else None)
+            psi.append(r.ctl.human.psi_acc.get("arm_right", math.nan))
+        return r, T0, np.array(psi)
+    r, T0, psi = run(True)
+    _, _, psi0 = run(False)
+    assert np.linalg.norm(r.tcp("arm_right").translation - T0.translation) < 2e-3
+    assert abs((psi[-1] - psi[0]) - 0.5) < 0.05, psi[-1] - psi[0]
+    assert abs(psi0[-1] - psi[-1]) > 0.1                  # the model alone goes elsewhere
+
+
+def test_two_arms_solve_fast(wmodel):
+    import time
+    r = Rig(wmodel)
+    T0 = {e: r.tcp(e) for e in wmodel.ees}
+    ts = []
+    for k in range(200):
+        goal = {e: (T0[e].translation + 0.05 * np.array([math.sin(k / 30), math.cos(k / 40) - 1, 0]), T0[e].rotation,
+                    0.05 * np.array([math.cos(k / 30) / 30 / 0.01, -math.sin(k / 40) / 40 / 0.01, 0, 0, 0, 0]))
+                for e in wmodel.ees}
+        t0 = time.perf_counter()
+        r.step(goal)
+        ts.append(time.perf_counter() - t0)
+    print(f"\nsolve p50 {np.median(ts) * 1e3:.2f} ms, p99 {np.percentile(ts, 99) * 1e3:.2f} ms")
+    assert np.percentile(ts, 99) < 0.010
+
+
+def test_settings_check():
+    s = IkSettings()
+    assert s.updated({"elbow_mode": "anvil", "floor": 0.2}).elbow_mode == "anvil"
+    for bad in ({"elbow_mode": "x"}, {"max_iterations": 0}, {"rest_gain": 2}, {"damping_lambda_sq": 0},
+                {"nope": 1}, {"floor": -1}):
+        with pytest.raises(ValueError):
+            s.updated(bad)
