@@ -479,3 +479,21 @@ def test_load_the_control_tick_stays_on_time_while_the_server_is_hammered(capsys
         # every core busy: both are preempted (no SCHED_FIFO on a Mac; the robot's control process has it), the
         # thread also waits for the GIL behind preempted threads of its own process
         assert p["p99"] <= t["p99"] + 1.0 and p["lat_p99"] <= t["lat_p99"] + 2.0, res
+
+
+def test_profile_reload_refreshes_the_servers_gains(rig, monkeypatch):
+    """POST /profile re-reads the gain file in the control process; GET /gains (the server process) must show the
+    reloaded gains too, not its cache from start (2026-12-05: a reloaded kp 50 / kd 5 showed as 40 / 3, and ik_teleop
+    sized its lead bound from the stale kp)."""
+    import dataclasses
+    from robot_utils.nodes.arm import config as C
+    c, h = rig.http, None
+    rig.enable()
+    h = rig.h
+    assert c.post("/disable", headers=h).json()["enabled"] is False
+    name = c.get("/gains").json()["name"]
+    real = C.load_profile
+    monkeypatch.setattr(C, "load_profile", lambda n: dataclasses.replace(real(n), kp=real(n).kp + 7.0))
+    r = c.post("/profile", headers=h, json={"name": name})
+    assert r.status_code == 200
+    assert c.get("/gains").json()["kp"] == [float(v) + 7.0 for v in real(name).kp]

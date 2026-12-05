@@ -485,7 +485,9 @@ class ProcNode(ArmRequests):
         return self._fwd("gripper_cmd", token, gap_mm, max_force_n)
 
     def set_profile(self, token, name: str) -> dict:
-        return self._fwd("set_profile", token, name)
+        out = self._fwd("set_profile", token, name)
+        self._profiles[name] = C.load_profile(name)      # the control process re-read the file: so does /gains
+        return out
 
     def set_tcp(self, token, offset) -> dict:
         out = self._fwd("set_tcp", token, offset)
