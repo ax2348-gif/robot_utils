@@ -38,6 +38,7 @@ class Rig:
                                  {e: 7 for e in m.ees})
         self.t = 0.0
         self.outs = []
+        self.qd_meas = {e: np.zeros(7) for e in m.ees}      # perfect tracking: the arm moves as commanded
 
     def tcp(self, e):
         return self.m.fk(self.m.config(tuple(self.base), self.q), e)
@@ -52,13 +53,14 @@ class Rig:
               for e in self.m.ees}
         snap = Snapshot(self.t, tuple(self.base), self.twist.copy(),
                         {e: EEState(self.q[e].copy(), np.zeros(7), tg[e], self.hints.ee(e, self.cfg), self.posture[e],
-                                    q_meas=self.q[e].copy(), qd_meas=np.zeros(7), meas_age=0.0,
+                                    q_meas=self.q[e].copy(), qd_meas=self.qd_meas[e].copy(), meas_age=0.0,
                                     swivel_hint=(swivel or {}).get(e))
                          for e in self.m.ees}, self.hints, hold=False, velocity_age=0.0, hint_age=hint_age)
         out = self.ctl.step(snap)
         assert out.status == "ok", out.reason
         for e in self.m.ees:
             self.q[e] = self.q[e] + out.dq[e]
+            self.qd_meas[e] = out.dq[e] / self.cfg.dt
         self.twist = out.base_twist
         dt = self.cfg.dt
         if base_override is not None:
@@ -117,14 +119,14 @@ def test_tracks_a_step_and_holds_still_once_there(wmodel, mode):
 def test_walk_follows_the_hand_speed_plus_the_floor(wmodel):
     """A target jump with the hand still (no feedforward): the hand closes at about the floor; with the hand's speed
     in the feedforward, as fast as that."""
-    slow = Rig(wmodel, IkSettings(floor=0.05))
+    slow = Rig(wmodel, IkSettings(floor=0.05, walk="anvil"))       # Anvil's walk
     T0 = slow.tcp("arm_right")
     goal = {"arm_right": (T0.translation + [0.05, 0, 0], T0.rotation), "arm_left": None}
     for _ in range(20):                                    # 0.2 s at <= 0.05 m/s: <= 10 mm of the 50
         slow.step(goal)
     d_slow = np.linalg.norm(slow.tcp("arm_right").translation - T0.translation)
     assert d_slow < 0.0125, d_slow
-    fast = Rig(wmodel, IkSettings(floor=0.05))
+    fast = Rig(wmodel, IkSettings(floor=0.05, walk="anvil"))
     goal_ff = {"arm_right": (T0.translation + [0.05, 0, 0], T0.rotation, np.array([0.5, 0, 0, 0, 0, 0])),
                "arm_left": None}
     for _ in range(20):
@@ -285,29 +287,75 @@ def test_datagrams_slower_than_the_loop_give_a_smooth_command(wmodel):
         assert np.median(r50) < 0.05 and np.percentile(r50, 95) <= 1.2 * np.percentile(r100, 95) + 0.02, \
             (mode, np.median(r50), np.percentile(r50, 95), np.percentile(r100, 95))
 
-def test_walk_stays_within_the_arms_acceleration_and_stops_without_overshoot(wmodel):
-    """A 10 cm target jump with a fast hand: the walk's joint velocity changes by at most the arm's acceleration
-    cap a tick, and the command settles on the solution without passing it (2026-12-04: unlimited, it outran the arm
-    node's limiter and was re-synced to the measured joints)."""
+def _step_run(wmodel, path, settings=None, ticks=200):
+    """The right arm following a world target path p(t) (offset from the start TCP, with its twist): the commanded
+    joints, the solutions and the steps per tick."""
+    r = Rig(wmodel, settings)
+    T0 = r.tcp("arm_right")
+    q, sol, steps = [], [], []
+    for k in range(ticks):
+        off, v = path(k * 0.01)
+        r.step({"arm_right": (T0.translation + off, T0.rotation, np.r_[v, 0, 0, 0], 1, 0.0), "arm_left": None})
+        q.append(r.q["arm_right"].copy())
+        sol.append(r.ctl.sol["arm_right"].copy())
+        steps.append(r.outs[-1].dq["arm_right"].copy())
+    return r, np.array(q), np.array(sol), np.array(steps)
+
+
+def test_step_limiter_never_crosses_the_solution(wmodel):
+    """A hand moving out fast and reversing: per joint the command never ends a tick past the solution it stepped
+    toward (it may move with the hand, away from it, but never across it)."""
+    def path(t):
+        x = 0.25 * np.sin(2 * np.pi * 0.8 * t)
+        return np.array([x, 0, 0]), np.array([0.25 * 2 * np.pi * 0.8 * np.cos(2 * np.pi * 0.8 * t), 0, 0])
+    r, q, sol, _ = _step_run(wmodel, path)
+    before = np.vstack([q[:1] * 0 + Rig(wmodel).q["arm_right"], q[:-1]])
+    e0 = sol - before                     # the gap each tick started with
+    e1 = sol - q                          # and ended with
+    assert np.all(e0 * e1 >= -1e-12), np.min(e0 * e1)
+
+
+def test_step_limiter_gap_halves_per_half_life(wmodel):
+    """A small still offset (no limit binds): the hand's gap (TCP to target) halves every gap_half_life."""
+    hl = 0.1
+    r = Rig(wmodel, IkSettings(gap_half_life=hl))
+    T0 = r.tcp("arm_right")
+    goal = {"arm_right": (T0.translation + [0.0, 0.004, 0.0], T0.rotation), "arm_left": None}
+    gap = []
+    for _ in range(40):
+        r.step(goal)
+        gap.append(np.linalg.norm(r.tcp("arm_right").translation - goal["arm_right"][0]))
+    k = int(round(hl / 0.01))
+    assert abs(gap[5 + k] / gap[5] - 0.5) < 0.06, gap[5 + k] / gap[5]
+
+
+def test_step_limiter_speed_ups_within_the_arms_acceleration(wmodel):
+    r, q, sol, steps = _step_run(wmodel, lambda t: (np.array([0.15, 0, 0]), np.zeros(3)), ticks=60)
+    a = r.ctl.caps["arm_right"][1]
+    mag = np.abs(steps)
+    grow = np.diff(mag, axis=0)
+    assert np.all(grow <= a * 1e-4 * (1 + 1e-6) + 1e-12), (grow.max(0), a * 1e-4)
+
+
+def test_step_limiter_tracks_a_moving_hand_and_catches_up(wmodel):
+    """Steady 0.2 m/s: the command keeps pace (the twist carries it, the gap stays small); a 12 cm jump then still:
+    closed within 1 s, no floor crawl."""
+    def path(t):
+        return np.array([0.0, 0.2 * min(t, 0.4), 0.0]), np.array([0.0, 0.2 if t < 0.4 else 0.0, 0.0])   # 8 cm
     r = Rig(wmodel)
     T0 = r.tcp("arm_right")
-    a = r.ctl.caps["arm_right"][1]
-    goal = {"arm_right": (T0.translation + [0.10, 0, 0], T0.rotation, np.array([1.0, 0, 0, 0, 0, 0])), "arm_left": None}
-    v = []
-    for _ in range(150):
-        r.step(goal)
-        v.append(r.outs[-1].dq["arm_right"] / 0.01)
-    dv = np.abs(np.diff(np.array(v), axis=0))
-    assert np.all(dv <= a * 0.01 * (1 + 1e-6) + 1e-9), (dv.max(0), a * 0.01)
-    err = np.linalg.norm(r.tcp("arm_right").translation - goal["arm_right"][0])
-    assert err < 2e-3, err
-    off = Rig(wmodel, IkSettings(walk_acc_scale=0.0))         # Anvil's walk: no acceleration limit
-    vo = []
-    for _ in range(5):
-        off.step(goal)
-        vo.append(off.outs[-1].dq["arm_right"] / 0.01)
-    assert np.abs(vo[0]).max() > a.max() * 0.01 * 2
-
+    err = []
+    for k in range(60):
+        off, v = path(k * 0.01)
+        r.step({"arm_right": (T0.translation + off, T0.rotation, np.r_[v, 0, 0, 0], 1, 0.0), "arm_left": None})
+        err.append(np.linalg.norm(r.tcp("arm_right").translation - (T0.translation + off)))
+    assert max(err[15:40]) < 0.004, max(err[15:40])                # the twist carries it: a few mm of lag
+    jump = Rig(wmodel)
+    T0 = jump.tcp("arm_right")
+    goal = {"arm_right": (T0.translation + [0.0, -0.12, 0.0], T0.rotation), "arm_left": None}
+    for k in range(100):
+        jump.step(goal)
+    assert np.linalg.norm(jump.tcp("arm_right").translation - goal["arm_right"][0]) < 0.003
 
 def test_base_yaw_feedforward_floor(wmodel):
     r = Rig(wmodel, base_mode="hint", hints_extra={"target": {"heading": {"yaw": 0.0, "omega": 0.03, "frame": "world"}}})

@@ -113,3 +113,27 @@ the controllers' own velocity instead (no window lag; needs a headset build that
 twist, `|v + ω × R (−tcp)|`: the gripper's own fingertip point (`robots/grippers.py`: end_link's origin, 0.2026 m
 ahead of the OpenArm's wrist-centre TCP), so a wrist turn counts by how fast it moves the tips. Fine manipulation gets (almost) no velocity reference,
 fast moves keep up. `ff_mid` 0: always full. `diag.ff_scale` per arm.
+
+## The step limiter (the default, 2026-12-04; `walk`: `step` | `anvil`)
+
+How the command follows the IK solution each tick, per joint, with `e0 = q_sol − q_cmd` (the owner's rule):
+
+```
+step = qd_hand·dt + c·e0            # qd_hand = J⁺ · the relative hand twist (full, not faded); c = 1 − 0.5^(dt / gap_half_life)
+step = clip(step, ±v_max·dt)        # the joint speed caps
+|step| ≤ (|qd_meas|⁺ + a·dt)·dt     # speed-ups within walk_acc_scale × the arm's acceleration caps, from the arm's
+                                    # measured joint velocity (⁺: in the step's direction; against it from 0); slowing never limited
+step = clip(step, ±|e0|)            # last: lands on the solution, never crosses it
+```
+
+then the lead bound clamp and the joint limits (both only shrink it). With the hand's motion `s` per tick (≈ `qd_hand·dt`)
+the gap after a tick is `(1 − c)·(gap + s) − …`: it halves every `gap_half_life` (0.1 s) however the hand moves, and a
+reversing hand is followed (the command may move with it, away from the solution, never across it). A lagging command
+recovers as fast as the arm's caps allow: Anvil's walk (`walk: anvil`, the `anvil` preset) crawled back at hand speed
++ 0.09 m/s once the hand slowed. The acceleration block it replaces was buggy (it limited slowing down too and allowed
+the solution's own velocity on top: the command could cross the solution).
+
+**State:** the controller keeps the last IK solution (the next solve's seed) and reads the arm's state (measured
+joints and velocities) each tick; no cached command drives a decision. (The node framework integrates the command
+`q_cmd`: the setpoint the MIT loop holds, as for the WBC; the base's rate limit starts from its last commanded twist;
+the human-like elbow mode keeps its swivel filters.)

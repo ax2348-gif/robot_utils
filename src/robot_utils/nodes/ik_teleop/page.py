@@ -24,7 +24,7 @@ const deg = r => (r * 180 / Math.PI), rad = d => (d * Math.PI / 180);
 const LABEL = {elbow_mode: "elbow mode", max_iterations: "max iterations", residual_m: "residual (m)",
   residual_rad: "residual (rad)", damping_lambda_sq: "damping λ²", rest_gain: "rest gain (per solve step)",
   rest_gain_match: "rest gain at Anvil's 500 Hz time constant", floor: "walk floor (m/s)",
-  vel_ff: "velocity feedforward (0..1)", k_base: "base gain (1/s)", tcp_max_mps: "TCP speed cap (m/s)", base_deadzone_m: "base position dead zone (m)", base_ff_min: "base feedforward floor (m/s)", base_ff_min_omega: "base yaw-rate feedforward floor (rad/s)", walk_acc_scale: "walk acceleration (share of the arm's caps; 0 = none)", ff_mid: "feedforward: half at this fingertip speed (m/s; 0 = always full)", ff_width: "feedforward: transition width (m/s)"};
+  vel_ff: "velocity feedforward (0..1)", k_base: "base gain (1/s)", tcp_max_mps: "TCP speed cap (m/s)", base_deadzone_m: "base position dead zone (m)", base_ff_min: "base feedforward floor (m/s)", base_ff_min_omega: "base yaw-rate feedforward floor (rad/s)", walk: "command follows the IK by (step | anvil)", gap_half_life: "step limiter: the gap halves in (s)", walk_acc_scale: "step limiter: speed-ups (share of the arm's acceleration caps; 0 = none)", ff_mid: "feedforward: half at this fingertip speed (m/s; 0 = always full)", ff_width: "feedforward: transition width (m/s)"};
 let doc = null;
 function render(d){
   doc = d;
@@ -32,8 +32,9 @@ function render(d){
   for (const k of Object.keys(s)){
     if (k === "rest_q") continue;
     const v = s[k], t = `${k}; default ${d.defaults[k]}`;
-    if (k === "elbow_mode") parts.push(`<label title="${t}"><span>${LABEL[k]}</span><select data-k="${k}">` +
-      ["humanlike", "anvil"].map(o => `<option${o === v ? " selected" : ""}>${o}</option>`).join("") + `</select></label>`);
+    const CHOICES = {elbow_mode: ["anvil", "humanlike"], walk: ["step", "anvil"]};
+    if (CHOICES[k]) parts.push(`<label title="${t}"><span>${LABEL[k]}</span><select data-k="${k}">` +
+      CHOICES[k].map(o => `<option${o === v ? " selected" : ""}>${o}</option>`).join("") + `</select></label>`);
     else if (typeof v === "boolean") parts.push(`<label title="${t}"><span>${LABEL[k] || k}</span><input type="checkbox" data-k="${k}"${v ? " checked" : ""}></label>`);
     else parts.push(`<label title="${t}"><span>${LABEL[k] || k}</span><input data-k="${k}" value="${v}"></label>`);
   }

@@ -85,10 +85,14 @@ class IkSettings:
     # rad/s: the hint's yaw-rate feedforward is zero below this (head yaw jitter: the base yawed back and forth on 43 %
     # of armed ticks, ~0.05 rad/s, 2 direction changes a second, and the world-frame arms followed it; 2026-12-04)
     base_ff_min_omega: float = 0.05
-    # the walk's joint acceleration limit, as a share of the arm's own caps (the arm node enforces those: an
-    # unlimited walk outran its limiter, the command got > 0.25 rad ahead and was re-synced to the measured joints,
-    # dozens of times; 2026-12-04). 1 = the arm's, 0 = none (Anvil's walk)
-    walk_acc_scale: float = 1.0
+    # how the command follows the IK solution: "step" (the step limiter: the hand's motion + the gap halving every
+    # gap_half_life, never crossing the solution, speed-ups within walk_acc_scale x the arm's acceleration caps) or
+    # "anvil" (Anvil's walk: hand speed + floor; 2026-12-04, the walk's floor made a lagging command crawl back)
+    walk: str = "step"
+    gap_half_life: float = 0.1             # s: the step limiter's gap halves this fast (independent of the loop rate)
+    walk_acc_scale: float = 1.0            # the step limiter's speed-ups, a share of the arm's own acceleration caps
+                                           # (it enforces those: an unlimited command outran its limiter and was
+                                           # re-synced to the measured joints, 2026-12-04); 0 = none
 
     def check(self) -> "IkSettings":
         if self.elbow_mode not in ("humanlike", "anvil"):
@@ -105,6 +109,10 @@ class IkSettings:
             raise ValueError("rest_gain: 0..1")
         if not 0.0 <= self.vel_ff <= 1.0:
             raise ValueError("vel_ff: 0..1")
+        if self.walk not in ("step", "anvil"):
+            raise ValueError(f"walk: step | anvil, not {self.walk!r}")
+        if not (math.isfinite(self.gap_half_life) and self.gap_half_life > 0):
+            raise ValueError("gap_half_life: finite and > 0")
         if not (math.isfinite(self.ff_width) and self.ff_width > 0):
             raise ValueError("ff_width: finite and > 0")
         for k in ("k_base", "base_deadzone_m", "base_ff_min", "base_ff_min_omega", "walk_acc_scale", "ff_mid"):
@@ -157,7 +165,7 @@ PRESETS = {
     # empty: ANVIL_REST), the IK defaults, the walk floor and TCP cap, and no velocity feedforward to the motors
     # (their QuestTeleop's velocity_ff off: kd damps the measured velocity). Not here: their joint speed caps (the
     # URDF's top speeds; ours are the arm node's own), their MIT gains and gravity scales (the arm node's profile)
-    "anvil": {**_IK_DEFAULT, "elbow_mode": "anvil", "vel_ff": 0.0, "walk_acc_scale": 0.0},
+    "anvil": {**_IK_DEFAULT, "elbow_mode": "anvil", "vel_ff": 0.0, "walk": "anvil"},
 }
 
 
@@ -300,16 +308,13 @@ class IkController(QPController):
         self.ik = (settings or IkSettings()).check()
         self.sol: dict = {}            # per arm: the last IK solution (the next solve's seed)
         self._jids: dict = {}          # per arm: its joints' ids in the model (_origins)
-        self._sol_prev: dict = {}      # per arm: the last tick's solution (its velocity: the walk's braking)
-        self._v_walk: dict = {}        # per arm: the walk's last joint velocity (its acceleration limit)
         self._vp: dict = {}            # per arm: [ticks left, the human-like attractor, its diag] (POSTURE_EVERY)
 
     def reset(self) -> None:
         super().reset()
         self.sol.clear()
         self._vp.clear()
-        self._v_walk.clear()
-        self._sol_prev.clear()
+
 
     def configure(self, changes: dict) -> dict:
         """New IK settings over the current ones (``IkSettings.updated``: ValueError for unknown keys or bad values;
@@ -412,10 +417,6 @@ class IkController(QPController):
         v[5] -= bp[2]
         return v
 
-    def _hand_speed(self, snap: Snapshot, e: EEState, p_cmd: np.ndarray) -> float:
-        """The hand's translation speed relative to the base: what the arm has to move."""
-        return float(np.linalg.norm(self._hand_twist(snap, e, p_cmd)[:3]))
-
     def _posture_step(self, snap, name, e, q_full, qa, diag, dt) -> np.ndarray:
         """One posture step on the solution, in the tip's null space (module docstring, 2)."""
         m, s = self.m, self.ik
@@ -485,36 +486,43 @@ class IkController(QPController):
         if n > 6:                                                    # one posture step a tick
             qa = self._posture_step(snap, name, e, m.config(snap.base, {**arms, name: qa}), qa, diag, dt)
         self.sol[name] = qa.copy()
-        # the walk (Anvil's): every joint origin's chord within (hand speed + floor) dt, then one uniform scale for
-        # the joint speed caps and the TCP speed
         q_full = m.config(snap.base, arms)
         _fk(m, q_full, name)
         p_cmd = np.array(m.data.oMf[m.tcp[name]].translation)
         R_cmd = np.array(m.data.oMf[m.tcp[name]].rotation)
-        v_lim = self._hand_speed(snap, e, p_cmd) + s.floor
-        dq = qa - q_cmd
-        scale = self._chord_scale(snap.base, arms, name, q_cmd, dq, v_lim * dt) if np.any(dq) else 1.0
         vm = self.caps[name][0]
-        big = float(np.max(np.abs(scale * dq) / (vm * dt)))
-        if big > 1.0:
-            scale /= big
-        Jv = m.jacobian(q_full, name)[:3, m.arm_v[name]]
-        tcp = float(np.linalg.norm(Jv @ (scale * dq)))
-        if tcp > s.tcp_max_mps * dt:
-            scale *= s.tcp_max_mps * dt / tcp
-        dq = dq * scale
-        if s.walk_acc_scale > 0:                      # within the arm's acceleration caps (and able to stop in them)
-            a = self.caps[name][1] * s.walk_acc_scale
-            v_prev = self._v_walk.get(name)
-            v_prev = np.zeros(n) if v_prev is None else v_prev
-            rem = qa - q_cmd                          # still to go to the solution
-            sp = self._sol_prev.get(name)
-            v_sol = np.zeros(n) if sp is None else (qa - sp) / dt     # the solution's own motion (a moving hand)
-            v = dq / dt
-            v_stop = np.sqrt(2.0 * a * np.abs(rem))   # relative to it: no faster than it can brake to it in time
-            v = np.clip(v, v_sol - v_stop, v_sol + v_stop)
-            v = np.clip(v, v_prev - a * dt, v_prev + a * dt)
-            dq = v * dt
+        tw = self._hand_twist(snap, e, p_cmd)                          # the relative hand twist (world)
+        J = m.jacobian(q_full, name)[:, m.arm_v[name]]
+        qd_hand = _damped_pinv(J, s.damping_lambda_sq) @ tw           # the hand's motion in joint space
+        e0 = qa - q_cmd                                                # the gap to the solution, per joint
+        scale, v_lim = 1.0, math.nan
+        if s.walk == "anvil":
+            # Anvil's walk: along the line to the solution, every joint origin's chord within (hand speed + floor) dt,
+            # then one uniform scale for the joint speed caps and the TCP speed
+            v_lim = float(np.linalg.norm(tw[:3])) + s.floor
+            scale = self._chord_scale(snap.base, arms, name, q_cmd, e0, v_lim * dt) if np.any(e0) else 1.0
+            big = float(np.max(np.abs(scale * e0) / (vm * dt)))
+            if big > 1.0:
+                scale /= big
+            tcp = float(np.linalg.norm(J[:3] @ (scale * e0)))
+            if tcp > s.tcp_max_mps * dt:
+                scale *= s.tcp_max_mps * dt / tcp
+            dq = e0 * scale
+        else:
+            # the step limiter (the owner's, 2026-12-04): the hand's own motion plus a share of the gap, the gap
+            # halving every gap_half_life; within the joint speed caps, speed-ups within the arm's acceleration caps
+            # (from its measured joint velocity; slowing down never limited); last, at most the gap either way: it lands on the
+            # solution and never crosses it (moving with a reversing hand is allowed: the gap still shrinks by c)
+            c = 1.0 - 0.5 ** (dt / s.gap_half_life)
+            dq = np.clip(qd_hand * dt + c * e0, -vm * dt, vm * dt)
+            if s.walk_acc_scale > 0:
+                # speed-ups from the arm's measured joint velocity (its state, not a cached command): at most
+                # (|qd| + a dt) dt in the direction it already moves, a dt^2 against it (a reversal starts from 0)
+                a = self.caps[name][1] * s.walk_acc_scale
+                qd_m = np.zeros(n) if e.qd_meas is None else np.nan_to_num(np.asarray(e.qd_meas, float))
+                lim = (np.where(np.sign(dq) == np.sign(qd_m), np.abs(qd_m), 0.0) + a * dt) * dt
+                dq = np.sign(dq) * np.minimum(np.abs(dq), lim)
+            dq = np.clip(dq, -np.abs(e0), np.abs(e0))
         limited = "none"
         lb = self._lead_bounds(name, e, -vm, vm, dt)                  # the lead bound clamps the step
         if lb is not None:
@@ -527,33 +535,29 @@ class IkController(QPController):
             diag.setdefault("lead", {})[name] = {k: [float(v) for v in vv] for k, vv in ld.items()}
         lo, hi = m.arm_limits(name)
         dq = np.clip(q_cmd + dq, lo, hi) - q_cmd
-        self._v_walk[name] = dq / dt
-        self._sol_prev[name] = qa.copy()
         if r.at_limit and limited == "none":
             limited = "joint_limit"
         if not r.converged:
             limited = "reach"
         diag.setdefault("ik", {})[name] = {"converged": r.converged, "iterations": r.iterations,
                                            "residual_m": r.residual_m, "residual_rad": r.residual_rad,
-                                           "restarted": r.restarted, "reseed": reseed, "walk_scale": scale,
-                                           "v_lim": v_lim}
+                                           "restarted": r.restarted, "reseed": reseed, "walk": s.walk,
+                                           "walk_scale": scale, "v_lim": v_lim}
         diag["solves"] = diag.get("solves", 0) + r.iterations
-        # the velocity feedforward: the operator's intended motion, the relative hand twist through the arm's
-        # Jacobian (damped), never a velocity derived from position steps (a one-tick chase: solution noise x 1/dt,
-        # the 2026-12-04 shake); the position command and kp correct every error. Within the joint speed caps
+        # the velocity reference: the operator's intended motion (the hand twist through J), faded in with the
+        # fingertips' speed; never a velocity derived from position steps (solution noise x 1/dt: the 2026-12-04
+        # shake). Within the joint speed caps
         qd = np.zeros(n)
         if s.vel_ff > 0:
-            tw = self._hand_twist(snap, e, p_cmd)
-            # the fingertips (end_link's origin, -tcp from the TCP in its axes), at the commanded TCP's orientation
-            r_tip = R_cmd @ -np.asarray(m.ees[name].tcp, float)
+            r_tip = R_cmd @ -np.asarray(m.ees[name].tcp, float)      # the fingertips (end_link's origin)
             speed = float(np.linalg.norm(tw[:3] + np.cross(tw[3:], r_tip)))
             k = s.vel_ff * ff_scale(speed, s.ff_mid, s.ff_width)
             diag.setdefault("ff_scale", {})[name] = k
-            J = m.jacobian(q_full, name)[:, m.arm_v[name]]
-            qd = k * (_damped_pinv(J, s.damping_lambda_sq) @ tw) if k > 0 else qd
-            big = float(np.max(np.abs(qd) / vm))
-            if big > 1.0:
-                qd /= big
+            if k > 0:
+                qd = k * qd_hand
+                big = float(np.max(np.abs(qd) / vm))
+                if big > 1.0:
+                    qd /= big
         return dq, qd, limited
 
     # -- the tick ------------------------------------------------------------------------------------
@@ -582,8 +586,7 @@ class IkController(QPController):
                 dq[name], qd[name] = np.zeros(n), np.zeros(n)
                 self.sol.pop(name, None)
                 self._vp.pop(name, None)
-                self._v_walk.pop(name, None)
-                self._sol_prev.pop(name, None)
+
                 continue
             tg = e.target
             if not (np.all(np.isfinite(tg.p)) and np.all(np.isfinite(tg.R)) and np.all(np.isfinite(tg.v))):

@@ -101,6 +101,7 @@ def rig(request, model):
     """The same client contract against the WBC and ik_teleop (a drift between them fails here)."""
     d = tempfile.mkdtemp(prefix="ikn")
     arm = FakeArm(d + "/arm.joint.sock")
+    arm.report_qd = True                    # the step limiter's speed-ups follow the arm's measured velocity
     url, srv, th = serve(arm.app)
     clock = Clock(time.monotonic())
     node = _make(request.param, model, d, clock, url)
@@ -285,6 +286,7 @@ def test_the_qp_has_no_settings_of_its_own(model):
 def iknode(model, tmp_path):
     d = tempfile.mkdtemp(prefix="iks")
     arm = FakeArm(d + "/arm.joint.sock")
+    arm.report_qd = True                    # the step limiter's speed-ups follow the arm's measured velocity
     url, srv, th = serve(arm.app)
     clock = Clock(time.monotonic())
     node = IkThreadNode(model, data_dir=str(tmp_path / "data"), arm=url, swerve=None, estimator=None, clock=clock,
@@ -370,6 +372,7 @@ def test_the_control_process_controller_is_configured(model, tmp_path):
     data.mkdir()
     (data / SETTINGS_FILE).write_text(json.dumps({"floor": 0.07}))
     arm = FakeArm(d + "/arm.joint.sock")
+    arm.report_qd = True                    # the step limiter's speed-ups follow the arm's measured velocity
     aurl, asrv, ath = serve(arm.app)
     from robot_utils.nodes.ik_teleop.server import create_app
     node = IkProcNode(model=model, data_dir=str(data), arm=aurl, swerve=None, estimator=None, udp_host="127.0.0.1",

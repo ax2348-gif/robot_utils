@@ -37,6 +37,9 @@ class FakeArm:
         self.gap = math.nan
         self.refuse = None          # a reason to refuse hellos
         self.kinematic = True       # the joints jump to each command (False: a subclass moves them)
+        self.report_qd = False      # report the joints' velocity (their motion per command; default 0 as before)
+        self.qd = np.zeros(len(self.q))
+        self._t_q = None
         self.paused = False         # a planned motion pauses the session: goals dropped
         self.period = period
         self.lock = threading.Lock()
@@ -59,7 +62,8 @@ class FakeArm:
         st = ARM_STATES.index(self.state)
         flags = (F.STATE_SERVOING if self.state == "servoing" else 0) | (F.STATE_PAUSED if self.paused else 0)
         pkt = F.pack_state(F.State(flags, self.session, self.tick, time.monotonic(), self.seq, 8, st,
-                                   tuple(self.q), (0.0,) * 6, (0.0,) * 6, tuple(self.q_cmd), self.gap, 0.0))
+                                   tuple(self.q), tuple(self.qd) if self.report_qd else (0.0,) * 6, (0.0,) * 6,
+                                   tuple(self.q_cmd), self.gap, 0.0))
         try:
             self.sock.sendto(pkt, self.client_addr)
         except OSError:
@@ -98,6 +102,10 @@ class FakeArm:
                     self.q_cmd = np.array(c.q)
                     self.qd_cmd = np.array(c.qd)
                     if self.kinematic:
+                        now = time.monotonic()
+                        if self.report_qd and self._t_q is not None and now > self._t_q:
+                            self.qd = (np.array(c.q) - self.q) / max(now - self._t_q, 1e-3)
+                        self._t_q = now
                         self.q = np.array(c.q)
                     self.state = "servoing"
                     if math.isfinite(c.gap):
