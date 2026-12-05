@@ -131,10 +131,12 @@ class IkSettings:
             raise ValueError(f"elbow_mode: humanlike | anvil, not {self.elbow_mode!r}")
         if not 1 <= int(self.max_iterations) <= 200:
             raise ValueError("max_iterations: 1..200")
-        for k in ("residual_m", "floor", "tcp_max_mps"):
+        for k in ("residual_m", "tcp_max_mps"):
             v = getattr(self, k)
             if not (math.isfinite(v) and v > 0):
                 raise ValueError(f"{k}: finite and > 0")
+        if not (math.isfinite(self.floor) and self.floor >= 0):      # 0: no floor boost (step) / hand speed only
+            raise ValueError("floor: finite and >= 0")
         for k in ("residual_rad", "rot_weight"):
             v = getattr(self, k)
             if v is not None and (isinstance(v, bool) or not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0)):
