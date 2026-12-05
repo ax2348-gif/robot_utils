@@ -47,27 +47,31 @@ def test_disabled_and_config_checks():
             Stiction.from_config(bad, 2)
 
 
-@pytest.mark.parametrize("side", ["left", "right"])
-def test_openarm_hw_files_carry_the_boost_below_anvils_friction(side):
-    """Every profile of the hardware file gets the block (hw_config keeps it); torque = 0.8 x Anvil's friction."""
-    import re
+# measured breakaway (static) friction, step scans 1 / 2 on 2026-12-05 (Nm; the hw files' comments)
+STATIC = {"right": np.array([[0.763, 0.674, 0.66, 1.449, 0.18, 0.181, 0.168], [0.864, 0.606, 0.774, 1.493, 0.231, 0.185, 0.194]]),
+          "left": np.array([[0.948, 0.765, 0.77, 1.457, 0.164, 0.165, 0.156], [1.042, 0.822, 0.812, 1.496, 0.204, 0.187, 0.151]])}
 
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_openarm_hw_files_carry_the_tuned_boost_and_integral(side):
+    """Every profile of the hardware file gets the block (hw_config keeps it). EXPERIMENTAL tuning (2026-12-05): the
+    boost about 0.95 x the measured static friction (J2 1.0 x), never above the larger of the two scans; the integral
+    bound about 0.3 x it; above Anvil's identified friction (the earlier basis), so it may drive a joint alone if the
+    friction drops (the files flag it)."""
     import yaml
 
     from robot_utils import robots
-    from robot_utils.nodes.description.model import resolve_file
     from robot_utils.robots.arm_types import hw_config, hw_profile_names
     arm = robots.load("openarm_bimanual").arm(f"arm_{side}")
-    urdf = resolve_file("robot_utils:robots/openarm/anvil/openarm_v2_bimanual.urdf").read_text()
-    fric = []
-    for j in range(1, 8):
-        m = re.search(rf'<joint name="{side}_joint_{j}" type="revolute">.*?friction="([^"]+)"', urdf, re.S)
-        fric.append(float(m.group(1)))
+    static = STATIC[side]
     for prof in hw_profile_names(arm.hw):
         raw = yaml.safe_load(open(hw_config(arm.hw, prof)).read())
         s = Stiction.from_config(raw["stiction"], 7)
-        assert s.enabled and np.allclose(s.torque, 0.8 * np.array(fric), atol=6e-4), (prof, s.torque, fric)
-        assert np.all(s.torque < np.array(fric))                            # never drives a joint alone
+        assert s.enabled and s.i_max is not None and s.i_shrink
+        assert np.all(s.torque <= static.max(0) + 1e-9), (prof, s.torque)
+        assert np.all(s.torque >= 0.8 * static.min(0)), (prof, s.torque)
+        assert np.all(s.i_max <= 0.35 * static.max(0)) and np.all(s.i_max >= 0.25 * static.min(0)), (prof, s.i_max)
+        assert (s.v_still, s.v_off, s.v_tau, s.i_time) == (0.03, 0.1, 0.02, 0.1)
 
 
 # -- the dynamic sim -----------------------------------------------------------------------------------------------
@@ -147,7 +151,8 @@ def test_slow_commands_track_with_the_boost_without_trembling(world):
     assert ramp0[:4].max() > 0.009                         # without: the joints stall at friction / kp
     assert ramp1[:4].max() < 0.5 * ramp0[:4].max()         # with: well under half
     assert np.all(ramp1 < 0.0065) and np.all(end1 < 0.005)
-    assert jumps.max() < 1.0                               # no tremble: the old gate on the raw |qd| flipped 22-29 / s
+    assert jumps.max() < 3.0                               # no tremble: the old gate on the raw |qd| flipped 22-29 / s;
+                                                           # the fast fade (v_tau 20 ms) cuts the boost as a joint starts to move
 
 
 # -- the integral term (2026-12-05 prototype) --------------------------------------------------------------------------
@@ -265,7 +270,10 @@ def test_integral_term_settles_holds_without_hunting(world):
     from robot_utils import robots
     from robot_utils.nodes.description.model import resolve_file
     raw = yaml.safe_load(resolve_file(robots.load("openarm_bimanual").arm("arm_left").hw).read_text())["stiction"]
-    friction = np.array(raw["torque"]) / 0.8                                  # the file's boost is 0.8 x the friction
+    friction = ANVIL_LEFT                                                     # the sim's joint friction (Anvil's identified)
+    raw = {**{k: v for k, v in raw.items() if not k.startswith("i_")}, "torque": (0.8 * friction).tolist()}
+    # the boost pinned below the sim's friction (the robot's files sit above Anvil's figure, at its measured static
+    # friction, which the sim lacks): the integral's own effect, where the boost alone falls short
     end0, flips0 = step_holds(world, Stiction.from_config(raw, 7))
     end1, flips1 = step_holds(world, Stiction.from_config({**raw, "i_max": (0.3 * friction).tolist(), "i_time": 0.1,
                                                             "v_tau": 0.02}, 7))

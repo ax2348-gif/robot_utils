@@ -45,15 +45,16 @@ hint** (the datagram's `swivel`, as on the WBC); **anvil** leans to `rest_q` and
 
 ## IK settings: `GET` / `POST /ik/settings`
 
-`IkSettings` (control.py): `elbow_mode` (humanlike | anvil), Anvil's IK parameters (`max_iterations` 1–200,
+`IkSettings` (control.py): `elbow_mode` (humanlike | anvil), Anvil's IK parameters (`max_iterations` 1–200, default
+10: the owner's cap on the robot, 2026-12-05, the anvil preset 50,
 `residual_m`, `residual_rad` (null: one weighted residual), `damping_lambda_sq` ≥ 1e-6, `rest_gain` 0–1,
 `rest_gain_match`), `rot_weight` (m per rad, null = |tcp|: the position/rotation cost; "The step limiter"),
 `walk` (step | anvil), `step_ik_iters` (1–50, 5), `gap_half_life`, `limit_mode` (smooth | hold), `limit_margin`
 (0.15 rad), `limit_damping` (2.0; "Joint ranges"), `rest_q` per arm
 (rad; missing = Anvil's OpenArm v2 rest: left (0, −10, 0, 90, 0, 0, 0)°, right (0, +10, 0, 90, 0, 0, 0)°, read from
 their SDK's shipped workcell; refused outside the arm's travel), `floor` (m/s, the walk above the hand speed; Anvil's
-0.09, measured), `tcp_max_mps` (the walk's TCP speed cap; Anvil's 1.5), `vel_ff` (0–1), `k_base` (1/s), `base_deadzone_m` (0.02: the
-base's position dead zone, in place of the hint's own `tol`, 0.10 from quest_teleop) and `base_ff_min` (0.02 m/s: the
+0.09, measured), `tcp_max_mps` (the walk's TCP speed cap; Anvil's 1.5), `vel_ff` (0–1), `k_base` (1/s), `base_deadzone_m` (0.05, the owner's setting; 0.02 at first: the
+base's position dead zone, in place of the hint's own `tol`, 0.10 from quest_teleop) and `base_ff_min` (0.05 m/s; 0.02 at first: the
 hint's linear feedforward is zero below it), so head sway while clutched does not make the swerve re-steer back and
 forth (the owner, 2026-12-04: it chattered with the hint's 10 cm and the raw feedforward). `base_ff_min_omega` (0.05 rad/s: the
 yaw-rate feedforward likewise; head yaw jitter had the base yawing back and forth on 43 % of armed ticks, ~0.05
@@ -70,6 +71,12 @@ joint on its limit), and its EePoseController's walk (joint-origin chords ≤ (h
 (capped at 0.09 m/s, 1e-6 rad deadband) and speed caps by ticking it. The algorithm is in control.py's docstring.
 Ours runs at 100 Hz (theirs 500): `rest_gain_match` keeps their posture time constant.
 
+- **Defaults = the deployed configuration** (2026-12-05, EXPERIMENTAL; tag `openarm-tuning-2026-12-05-experimental`):
+  `walk` step, `limit_mode` smooth, `elbow_mode` anvil, `max_iterations` 10, `walk_acc_free` every joint (the
+  speed-up limit off: only the joint speed caps and the lead bound; with the arm's TEMPORARY 10000 rad/s² caps,
+  nothing limits acceleration), `base_deadzone_m` / `base_ff_min` 0.05. The `anvil` preset keeps Anvil's binary
+  limit rules: with a joint on its range its posture lean chattered in a 3-tick (33 Hz) null-space cycle that the
+  arm felt as a buzz (left J5 on its range, 2026-12-05); the defaults' smooth limits do not.
 - `GET /ik/settings`: `settings`, `defaults`, `notes` (`source`: how Anvil's rule was measured; `ours`: where ours differs), `editable` / `why_not`, `elbow_hint`, `arms` (per arm slot: `dof`, `active`, joint limits `lo` / `hi`),
   `file`, `load_error`.
 - **Presets:** `POST /ik/settings {"preset": "anvil" | "defaults", ...}` (the page's buttons): a whole set over the

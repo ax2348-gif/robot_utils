@@ -77,15 +77,17 @@ Each tick:
    `gravity_compensation.tau_scale`: one number or one per joint, each 0 to 1.5; absent = 1; the reBot: 0.84 on joints
    4, 5; the OpenArm: measured per joint, 2026-12-03, robots/openarm/README.md). Servoing,
    plus the **stiction boost** when the hardware file has one (`stiction:`; the OpenArm's): per joint a torque
-   toward the command, linear in the MIT error `|q_cmd − q_mot|` from `e_on` (one encoder count) to full at `e_full`
-   (3 mrad), capped beyond; faded out between `v_still` and `v_off` (0.15 → 0.4 rad/s) of the low-passed `|qd|`
-   (`v_tau` 50 ms): fast motion's lag is not stiction. `torque` below the joint's static friction (OpenArm: 0.8 ×
-   Anvil's identified friction). Joint space only (nodes/arm/stiction.py). Without it the soft kp left friction / kp
+   toward the command, linear in the MIT error `|q_cmd − q_mot|` from `e_on` (one encoder count) to full at `e_full`,
+   capped beyond; faded out between `v_still` and `v_off` of the low-passed `|qd|` (`v_tau`): fast motion's lag is not
+   stiction. OpenArm (EXPERIMENTAL, 2026-12-05, step scans): `torque` ≈ 0.95 × the measured breakaway friction (was
+   0.8 × Anvil's identified friction, which left joints stalled), `e_full` 1 mm at the fingertips per joint (wrist
+   3 mrad), `v_still` / `v_off` 0.03 / 0.1 rad/s, `v_tau` 20 ms (was 3 mrad, 0.15 / 0.4, 50 ms: the boost stayed on
+   through a slip). Above Anvil's friction figure: it may drive a joint alone if the friction drops. Joint space only (nodes/arm/stiction.py). Without it the soft kp left friction / kp
    of error before a joint moved (the OpenArm's hand stalled ~6 mm short of fine moves, 2026-12-02); a first version
    gated on the raw `|qd|` (quantized, never 0, noisy) flipped 10–23 times a second: a tremble. Sim with Anvil's
    friction and the robot's sensing: slow ramps 0.013–0.027 → ~0.003 rad (J4 0.0055), no torque jumps. Streamed per
    joint (`j<i>_tau_s`, in `tau_est`); `GET /gains` `stiction`. **Integral term** (optional, `i_max` per joint;
-   2026-12-05 prototype): toward the command at `i_max / i_time` (0.2 s) once `|e|` exceeds 2 `e_on` (none inside
+   2026-12-05 prototype): toward the command at `i_max / i_time` (0.1 s on the OpenArm) once `|e|` exceeds 2 `e_on` (none inside
    one count), only while the joint is still (the boost's velocity fade), bounded to ±`i_max` in either direction
    (≈ 0.3 × the measured static friction); with `i_shrink` scaled by |e| / e_ref when the error has fallen two
    encoder counts below its reference (or to zero counts): it drains as the joint closes on its command, 0 at zero

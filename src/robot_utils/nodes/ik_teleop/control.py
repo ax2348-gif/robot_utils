@@ -74,7 +74,8 @@ ANVIL_REST = {"left": np.radians([0, -10, 0, 90, 0, 0, 0]), "right": np.radians(
 class IkSettings:
     """The IK teleop's own settings (page / API). Anvil's ``IkParams`` defaults where they exist."""
     elbow_mode: str = "anvil"              # anvil (the default since 2026-12-04, the owner: it works better) | humanlike
-    max_iterations: int = 50               # Anvil: 1..200
+    max_iterations: int = 10               # 1..200 (Anvil's 50, the anvil preset's): the owner's cap on the robot, 2026-12-05
+                                           # (the full solve runs every tick; out of reach it is the tick's cost)
     residual_m: float = 0.001              # converged: |[dp; rot_weight dtheta]| within this (the weighted metric)
     residual_rad: Optional[float] = None   # set: Anvil's two tests instead (|dp| <= residual_m, |dtheta| <= this)
     # the explicit position/rotation cost (m per rad: how much position error 1 rad of rotation error is worth), in
@@ -99,8 +100,8 @@ class IkSettings:
     # the base's position dead zone (m): replaces the hint's own `tol` (quest_teleop sends 0.10 m, the WBC's); and
     # the hint's linear velocity feedforward is zero below base_ff_min (m/s): head sway while clutched no longer
     # makes the swerve re-steer back and forth (the owner, 2026-12-04: "the swerve chatters when clutched")
-    base_deadzone_m: float = 0.02
-    base_ff_min: float = 0.02
+    base_deadzone_m: float = 0.05          # the owner's setting since 2026-12-04 (0.02 at first)
+    base_ff_min: float = 0.05
     # rad/s: the hint's yaw-rate feedforward is zero below this (head yaw jitter: the base yawed back and forth on 43 %
     # of armed ticks, ~0.05 rad/s, 2 direction changes a second, and the world-frame arms followed it; 2026-12-04)
     base_ff_min_omega: float = 0.05
@@ -121,8 +122,10 @@ class IkSettings:
     limit_margin: float = 0.15             # rad: the cost starts this far from a limit
     limit_damping: float = 2.0             # the cost at the limit (weighted-Jacobian units: J^T J is ~0.01-0.3)
     gap_half_life: float = 0.1             # s: the step limiter's gap halves this fast (independent of the loop rate)
-    walk_acc_free: tuple = (5, 6, 7)       # joints (1-based) exempt from the speed-up limit: the wrist (the owner,
-                                           # 2026-12-04 prototype: only its hardware speed cap; the arm node keeps its own)
+    walk_acc_free: tuple = (1, 2, 3, 4, 5, 6, 7)   # joints (1-based) exempt from the speed-up limit: all (the owner,
+                                           # 2026-12-04/05: the wrist first, then every joint; only their speed caps and the
+                                           # lead bound; the arm node keeps its own limits). EXPERIMENTAL with the
+                                           # TEMPORARY 10000 rad/s^2 arm acceleration caps (arm_type.yaml)
     walk_acc_scale: float = 1.0            # the step limiter's speed-ups, a share of the arm's own acceleration caps
                                            # (it enforces those: an unlimited command outran its limiter and was
                                            # re-synced to the measured joints, 2026-12-04); 0 = none
@@ -229,7 +232,7 @@ PRESETS = {
     # (their QuestTeleop's velocity_ff off: kd damps the measured velocity). Not here: their joint speed caps (the
     # URDF's top speeds; ours are the arm node's own), their MIT gains and gravity scales (the arm node's profile)
     "anvil": {**_IK_DEFAULT, "elbow_mode": "anvil", "vel_ff": 0.0, "walk": "anvil", "rot_weight": 1.0, "limit_mode": "hold",
-              "residual_rad": 0.01},
+              "residual_rad": 0.01, "max_iterations": 50},
 }
 
 

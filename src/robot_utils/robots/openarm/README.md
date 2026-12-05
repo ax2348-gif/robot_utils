@@ -6,6 +6,17 @@ Enactic's window (the one deliberate change). The arm node also drives the real 
 
 ## Known problems
 
+- **The 2026-12-05 tuning is EXPERIMENTAL** (tag `openarm-tuning-2026-12-05-experimental`): the best so far in use
+  (no tactile buzz, almost no sticking: slow-move hand error p90 under 0.7 mm at the encoders), with loose limits to
+  revisit. Risks: (1) the arm's acceleration caps are a TEMPORARY 10000 rad/s² (arm_type.yaml, f06f6cf), so the arm
+  node does not limit acceleration; (2) ik_teleop's speed-up limit is off on every joint (`walk_acc_free` 1–7), so
+  only the joint speed caps and the lead bound (lead_torque / kp) bound a commanded step; (3) the stiction boost sits
+  at ~0.95 × the measured static friction, above Anvil's figure: a joint whose friction drops (warm, worn) can be
+  driven by it alone (none seen in five scans), plus up to 0.3 × from the integral; (4) ik_teleop's full IK runs at
+  most 10 iterations a tick (out of reach it is the tick's cost; not timed on the Pi); (5) the open review findings
+  (docs/plans/ik_teleop_review_2026-12-05.md): the velocity feedforward ignores the limiter, step mode has no
+  Cartesian speed cap, the target extrapolation reverses after a datagram gap; (6) all of it measured on the motor
+  side (next item).
 - **Joint state and gravity use the MOTOR-side position, not the output encoder** (open, 2026-12-05; not being
   fixed yet). The design is output-side proprioception: the arm node reads Damiao's output-shaft register 81 (`xout`)
   for `q` when `position_source: output` (the reBot's setting; motorbridge_2ec f6954e6 made the read cheap, rebot_ctl
@@ -55,7 +66,12 @@ python -m robot_utils.nodes.arm --name arm_left --robot openarm_bimanual      # 
   Where the data moved it: J3 0.91 / 0.94 (Anvil 0.8), J4 0.94 (Anvil 1.0; both arms [0.90, 0.97]), right J1 0.92,
   left J5 0.86, right J6 0.86. **Right J2** is a near-constant +0.45 N m residual at every |g| (0.9-3.4 N m), not a
   scale (likely the 12-02 J2 sag): kept at 0.9; its cause is open. The 0.85 of 2026-11-28 was the owner's estimate.
-- **Stiction boost:** each hardware file's `stiction:` (docs/arm.md): 0.8 × Anvil's identified joint friction (the URDF's `<dynamics friction>`), linear in the MIT error (full at 3 mrad), faded out above 0.15–0.4 rad/s of filtered joint speed; the soft kp alone left the hand ~6 mm short of fine moves.
+- **Stiction boost and integral term** (EXPERIMENTAL, 2026-12-05; docs/arm.md): each hardware file's `stiction:`.
+  Boost ≈ 0.95 × each joint's measured breakaway friction (step scans; 1.2–2 × Anvil's identified figure), full at
+  1 mm of fingertip error per joint (wrist 3 mrad), cut between 0.03 and 0.1 rad/s of joint speed (20 ms filter);
+  integral up to 0.3 × static friction in 0.1 s, drained as the error falls, dropped on motion. The soft kp alone left
+  the hand ~6 mm short of fine moves (2026-12-02); 0.8 × Anvil's figure still left joints stalled on 16–66 % of 0.5 mm
+  steps.
 
 Gains (the hardware file; the sim keeps `arm_type.yaml`'s): two profiles, `soft` (production, the default on hardware,
 2026-12-01) and `safe` (the file's own gains, the fallback: `--profile safe` or the arm page). `soft` is the file's
@@ -64,8 +80,9 @@ reBot-mapped kd 8 / 2 chattered (8 is beyond the MIT kd range 0..5).
 
 | joints | motor | soft kp / kd | safe kp / kd |
 |---|---|---|---|
-| J1-J4 | DM8009, DM4340 | 40 / 3.0 (Anvil's teleop kd) | 12 (the reBot safe's) / 2.75, 2.5, 0.7, 0.4 (Anvil's homing) |
-| J5-J7 | DM4310 | as safe | 18 (the reBot safe's) / 0.7, 0.6, 0.5 (Anvil's homing) |
+| J1-J3 | DM8009, DM4340 | 50 / 5.0, 5.0, 4.0 (EXPERIMENTAL, 2026-12-05; was 40 / 3.0) | 12 (the reBot safe's) / 2.75, 2.5, 0.7 (Anvil's homing) |
+| J4 | DM4340 | 40 / 3.0 (Anvil's teleop kd) | 12 / 0.4 (Anvil's homing) |
+| J5-J7 | DM4310 | 18 / 1.2, 1.1, 0.9 (EXPERIMENTAL, 2026-12-05; was as safe) | 18 (the reBot safe's) / 0.7, 0.6, 0.5 (Anvil's homing) |
 | gripper | DM4310 | 4.78 (the sim's) / 0.04 (Anvil's teleop) | 2.39 / 0.1 (Anvil's homing) |
 
 **Before the first enable:**

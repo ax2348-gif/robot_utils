@@ -177,7 +177,7 @@ def test_base_hint_pose_with_feedforward(wmodel):
                                                                "heading": {"yaw": 0.2, "frame": "world", "tol": 0.0}}})
     for _ in range(600):
         r.step({})
-    assert np.linalg.norm(r.base[:2] - [0.2, 0.1]) <= 0.021 and abs(r.base[2] - 0.2) < 5e-3, r.base   # 2 cm dead zone
+    assert np.linalg.norm(r.base[:2] - [0.2, 0.1]) <= 0.051 and abs(r.base[2] - 0.2) < 5e-3, r.base   # 5 cm dead zone
 
 
 def test_anvil_elbow_leans_to_rest_with_the_hand_still(wmodel):
@@ -258,8 +258,8 @@ def test_presets():
 
 
 def test_base_deadzone_and_feedforward_floor(wmodel):
-    """Clutched (hint) with head sway: a feedforward under 2 cm/s and a pose error inside 2 cm command nothing; a
-    3 cm error is driven (the hint's own 10 cm tol no longer applies)."""
+    """Clutched (hint) with head sway: a feedforward under base_ff_min (5 cm/s) and a pose error inside base_deadzone_m
+    (5 cm; the owner's settings) command nothing; a 7 cm error is driven (the hint's own 10 cm tol no longer applies)."""
     def run(pose):
         r = Rig(wmodel, base_mode="hint", hints_extra={"target": {"pose": pose}})
         for _ in range(50):
@@ -267,7 +267,7 @@ def test_base_deadzone_and_feedforward_floor(wmodel):
         return out.base_twist
     sway = {"x": 0.015, "y": 0.0, "vx": 0.015, "vy": -0.01, "frame": "world", "tol": 0.10}
     assert np.allclose(run(sway), 0.0)
-    walk = {"x": 0.03, "y": 0.0, "frame": "world", "tol": 0.10}
+    walk = {"x": 0.07, "y": 0.0, "frame": "world", "tol": 0.10}
     assert run(walk)[0] > 0.005
     ff = {"x": 0.0, "y": 0.0, "vx": 0.1, "vy": 0.0, "frame": "world", "tol": 0.10}
     assert run(ff)[0] > 0.05                               # a real walking feedforward passes
@@ -707,9 +707,9 @@ def test_step_limiter_crosses_small_gaps_at_once(wmodel):
 
 
 def test_wrist_exempt_from_the_speed_up_limit(wmodel):
-    """walk_acc_free (default the wrist, J5-J7): those joints' steps are bounded by their speed caps only; the others
-    still by the speed-up limit from their measured velocity."""
-    r = Rig(wmodel)
+    """walk_acc_free: those joints' steps are bounded by their speed caps only; the others still by the speed-up limit
+    from their measured velocity (the wrist J5-J7 here; the default is every joint, the owner's 2026-12-05 setting)."""
+    r = Rig(wmodel, settings=IkSettings(walk_acc_free=(5, 6, 7)))
     r.ctl.caps["arm_right"] = (r.ctl.caps["arm_right"][0], np.array([40.0, 40.0, 40.0, 40.0, 20.0, 20.0, 20.0]))   # finite caps (arm_type.yaml may run unlimited)
     from robot_utils.nodes.wbc.controller import EEState
     e = EEState(np.array(POSTURE), np.zeros(7), None, None, None, q_meas=np.array(POSTURE), qd_meas=np.zeros(7))
