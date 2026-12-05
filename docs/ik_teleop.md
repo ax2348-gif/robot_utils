@@ -113,9 +113,11 @@ the controllers' own velocity instead (no window lag; needs a headset build that
 
 **Speed fade (2026-12-04, the owner):** the feedforward is scaled by `ff_scale(speed) = (σ((speed − ff_mid) / ff_width) −
 σ(−ff_mid / ff_width)) / (1 − σ(−ff_mid / ff_width))`, σ the logistic: exactly 0 for a still hand, ½ at `ff_mid`
-(0.10 m/s), ~1 above `ff_mid` + 3 `ff_width` (0.03 m/s); speed = the fingertips' linear speed from the relative hand
-twist, `|v + ω × R (−tcp)|`: the gripper's own fingertip point (`robots/grippers.py`: end_link's origin, 0.2026 m
-ahead of the OpenArm's wrist-centre TCP), so a wrist turn counts by how fast it moves the tips. Fine manipulation gets (almost) no velocity reference,
+(0.10 m/s), ~1 above `ff_mid` + 3 `ff_width` (0.03 m/s); speed = `|v| + |ω|·|tcp|` of the relative hand twist: a
+sphere of fingertip radius around the wrist centre (the OpenArm's TCP is the wrist centre, J6/J7's common origin; the
+fingertips, `robots/grippers.py` end_link's origin, are |tcp| = 0.2026 m from it), so a turn about any axis counts by
+how fast it could move the tips (the owner, 2026-12-05). Was the tip point's own speed, `|v + ω × R (−tcp)|`: a roll
+about the gripper's axis counted as still, and v could cancel ω × r. Fine manipulation gets (almost) no velocity reference,
 fast moves keep up. `ff_mid` 0: always full. `diag.ff_scale` per arm.
 
 ## The step limiter (the default, 2026-12-04; `walk`: `step` | `anvil`)

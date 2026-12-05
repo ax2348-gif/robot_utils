@@ -90,8 +90,9 @@ class IkSettings:
     vel_ff: float = 1.0                    # share of the hand's twist (through J) sent as the velocity reference
     # the feedforward faded in with the fingertips' speed (the owner, 2026-12-04: fine manipulation wants none, fast
     # moves want all): scale = logistic((speed - ff_mid) / ff_width), renormalized to 0 at rest and 1 when fast; speed =
-    # the fingertips' linear speed relative to the base (the gripper's own fingertip point: robots/grippers.py, end_link's
-    # origin, -tcp from the TCP), so a wrist turn counts by how fast it moves the tips. ff_mid 0: always full
+    # |v| + |w| |tcp| of the hand twist relative to the base: a sphere of fingertip radius (robots/grippers.py: end_link's
+    # origin, |tcp| from the wrist-centre TCP), so a turn about any axis counts by how fast it could move the tips
+    # (the owner, 2026-12-05; was the tip point's own speed). ff_mid 0: always full
     ff_mid: float = 0.10                   # m/s: half the feedforward here
     ff_width: float = 0.03                 # m/s: the transition (27 % to 73 % across ff_mid +- ff_width)
     k_base: float = 2.0                    # 1/s: base pose / heading error gain
@@ -874,8 +875,9 @@ class IkController(QPController):
         # shake). Within the joint speed caps
         qd = np.zeros(n)
         if s.vel_ff > 0:
-            r_tip = R_cmd @ -np.asarray(m.ees[name].tcp, float)      # the fingertips (end_link's origin)
-            speed = float(np.linalg.norm(tw[:3] + np.cross(tw[3:], r_tip)))
+            # a sphere of fingertip radius around the wrist centre (the TCP): |v| + |w| |tcp|, every rotation axis
+            # alike (the tip point itself, |v + w x r|, counted a roll about the gripper's axis as still)
+            speed = float(np.linalg.norm(tw[:3]) + np.linalg.norm(tw[3:]) * np.linalg.norm(m.ees[name].tcp))
             k = s.vel_ff * ff_scale(speed, s.ff_mid, s.ff_width)
             diag.setdefault("ff_scale", {})[name] = k
             if k > 0:

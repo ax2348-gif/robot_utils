@@ -793,3 +793,22 @@ def test_command_never_outruns_a_lagging_arm_past_the_resync(wmodel):
     assert worst <= 1.0 + 1e-6, worst
     T = r.tcp("arm_right")
     assert np.linalg.norm(pin.log3(R @ T.rotation.T)) < math.radians(2)
+
+
+def test_feedforward_fade_counts_every_rotation_axis_alike(wmodel):
+    """The fade's speed is |v| + |w| |tcp| (a sphere of fingertip radius around the wrist centre): a 1 rad/s roll
+    about the gripper's own axis gets the same (full) feedforward as a 1 rad/s turn about a cross axis (the tip
+    point's own speed counted the roll as still), and a hand moving while turning adds both."""
+    T0 = Rig(wmodel).tcp("arm_right")
+    tcp = np.asarray(wmodel.ees["arm_right"].tcp, float)
+    axis = T0.rotation @ (-tcp / np.linalg.norm(tcp))
+    cross = np.cross(axis, [0.0, 0.0, 1.0])
+    cross /= np.linalg.norm(cross)
+    out = {}
+    for name, tw in (("roll", np.r_[0, 0, 0, axis]), ("cross", np.r_[0, 0, 0, cross]),
+                     ("both", np.r_[0.06 * cross, 0.2 * axis])):
+        r = Rig(wmodel)
+        o = r.step({"arm_right": (T0.translation, T0.rotation, tw, 1, 0.0), "arm_left": None})
+        out[name] = o.diag["ff_scale"]["arm_right"]
+    assert out["roll"] > 0.9 and abs(out["roll"] - out["cross"]) < 1e-9, out
+    assert 0.4 < out["both"] < 0.6, out              # 0.06 + 0.2 x 0.2026 = 0.10 m/s: about half (ff_mid)
