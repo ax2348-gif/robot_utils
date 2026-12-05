@@ -171,6 +171,16 @@ cm of Cartesian step can ask 0.3–0.8 rad of the stepped solve (going out of re
 command to the speed caps, so the hand's path is only first-order straight there (a trust region is the open
 question).
 
+**Trust region (`step_tube`, 1 mm; 2026-12-05):** the stepped solve's pose stays within `step_tube` of the straight
+segment from the command's pose to the stepped pose (a tube, in the weighted metric: rotation through `rot_weight`,
+every axis alike, roll included: 1 mm ≈ 0.28° at the OpenArm's fingertip length) and between its two ends. Each
+damped least-squares step's predicted pose change is clamped into the tube (along the segment to [0, L], across it to
+the radius) and the joints re-solved for the clamped change: directions that lead out are walled off, not searched.
+A step the arm cannot take straight becomes the best move inside the tube (a gentle slide that adds up over ticks),
+never a far local minimum (unconstrained, it landed up to 3 cm off in large swings). A final check halves the step
+back toward the command if the linearisation left the pose outside (rare). A tube, not a box: no arbitrary basis for
+the five directions across the segment.
+
 **State:** the controller keeps the last IK solution (the next solve's seed and the elbow's reference) and reads the
 arm's state (measured joints and velocities) each tick; no cached command drives a decision. (The node framework integrates the command
 `q_cmd`: the setpoint the MIT loop holds, as for the WBC; the base's rate limit starts from its last commanded twist;

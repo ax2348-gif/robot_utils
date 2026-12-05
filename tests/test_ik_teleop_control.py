@@ -354,21 +354,20 @@ def test_a_joint_on_its_range_is_held_and_the_hand_closes_the_gap(wmodel):
     push = -J[:, 0] / np.linalg.norm(J[:, 0])                  # the direction J1 would move the hand past its limit
     goal = {"arm_right": (T0.translation + 0.04 * push + [0.0, 0.0, 0.02], T0.rotation), "arm_left": None}
     gap = [np.linalg.norm(goal["arm_right"][0] - T0.translation)]
-    cosv = []
+    side = []
     for _ in range(150):
         before = r.tcp("arm_right").translation
         r.step(goal)
         d, e = r.tcp("arm_right").translation - before, goal["arm_right"][0] - before
-        if np.linalg.norm(d) > 2e-5 and np.linalg.norm(e) > 1e-3:
-            cosv.append(float(d @ e) / (np.linalg.norm(d) * np.linalg.norm(e)))
+        if np.linalg.norm(e) > 1e-3:
+            side.append(float(np.linalg.norm(d - (d @ e) / (e @ e) * e)))   # off the straight line this tick
         gap.append(np.linalg.norm(goal["arm_right"][0] - r.tcp("arm_right").translation))
         assert r.q["arm_right"][0] >= lo[0] - 1e-9
     gap = np.array(gap)
     assert np.all(np.diff(gap) <= 1e-6), np.diff(gap).max()          # never away from the target
     assert gap[-1] < 0.002, gap[-1]                                  # the other six reach it
-    assert min(cosv[3:]) > 0.98, cosv[:6]                             # straight once feasible
-    print(f"\nheld J1: gap {gap[0]*1e3:.0f} -> {gap[-1]*1e3:.1f} mm, cos first ticks "
-          f"{', '.join(f'{c:.2f}' for c in cosv[:4])}")
+    assert max(side) < 1.5e-3, max(side)                              # each tick within the tube (1 mm) sideways
+    print(f"\nheld J1: gap {gap[0]*1e3:.0f} -> {gap[-1]*1e3:.1f} mm, sideways per tick max {max(side)*1e3:.2f} mm")
 
 
 def test_out_of_reach_the_hand_slides_along_the_boundary(wmodel):
@@ -710,3 +709,31 @@ def test_wrist_exempt_from_the_speed_up_limit(wmodel):
     a = r.ctl.caps["arm_right"][1]
     assert abs(s_none - min(a) * 1e-4 / 0.02) < 1e-9          # bound by the slowest speed-up
     assert abs(s_all - min(a[:4]) * 1e-4 / 0.02) < 1e-9       # the wrist no longer binds; J1-J4 do
+
+
+def test_stepped_solve_stays_in_its_tube(wmodel):
+    """The stepped solve's result lies within step_tube of the straight segment from the command to the stepped pose
+    (the weighted metric: rotation through rot_weight, roll included), in large swings with rotation and partly out
+    of reach, where the unconstrained local minimum landed up to 3 cm off it."""
+    import pinocchio as _pin
+    from robot_utils.nodes.ik_teleop.control import rot_weight, solve_step
+    m = wmodel
+    s = IkSettings()
+    w = rot_weight(s, m, "arm_right")
+    wv = np.array([1, 1, 1, w, w, w], float)
+    rng = np.random.default_rng(3)
+    q = np.array(POSTURE)
+    worst = 0.0
+    for k in range(120):
+        arms = {"arm_left": np.array(POSTURE), "arm_right": q}
+        T = m.fk(m.config((0, 0, 0), arms), "arm_right")
+        p0, R0 = np.array(T.translation), np.array(T.rotation)
+        step = np.r_[rng.normal(0, 0.03, 3), rng.normal(0, 0.15, 3)]       # cm-scale moves, ~9 deg turns
+        p, R = p0 + step[:3], _pin.exp3(step[3:]) @ R0
+        st = solve_step(m, (0, 0, 0), arms, "arm_right", p, R, s, float(np.linalg.norm(wv * step)), p0, R0)
+        T1 = m.fk(m.config((0, 0, 0), {**arms, "arm_right": st.q}), "arm_right")
+        dev = wv * np.r_[np.array(T1.translation) - p0, _pin.log3(np.array(T1.rotation) @ R0.T)]
+        u = wv * step / np.linalg.norm(wv * step)
+        worst = max(worst, float(np.linalg.norm(dev - (dev @ u) * u)))
+        q = st.q
+    assert worst <= 1.5 * s.step_tube, worst

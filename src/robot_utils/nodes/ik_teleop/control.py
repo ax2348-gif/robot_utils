@@ -107,6 +107,10 @@ class IkSettings:
     # "anvil" (Anvil's walk: hand speed + floor; 2026-12-04, the walk's floor made a lagging command crawl back)
     walk: str = "step"
     step_ik_iters: int = 5                 # the step limiter's stepped solve: at most this many solve steps a tick
+    # the stepped solve's trust region (m, the weighted metric: rotation through rot_weight, roll included): its pose
+    # stays within this of the segment from the command to the stepped pose (a tube), and between the two ends; a
+    # step the arm cannot take straight becomes the best move inside the tube instead of a far local minimum
+    step_tube: float = 0.001
     gap_half_life: float = 0.1             # s: the step limiter's gap halves this fast (independent of the loop rate)
     walk_acc_free: tuple = (5, 6, 7)       # joints (1-based) exempt from the speed-up limit: the wrist (the owner,
                                            # 2026-12-04 prototype: only its hardware speed cap; the arm node keeps its own)
@@ -127,6 +131,8 @@ class IkSettings:
             v = getattr(self, k)
             if v is not None and (isinstance(v, bool) or not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0)):
                 raise ValueError(f"{k}: null or finite and > 0")
+        if not (math.isfinite(self.step_tube) and self.step_tube > 0):
+            raise ValueError("step_tube: finite and > 0")
         if not 1 <= int(self.step_ik_iters) <= 50:
             raise ValueError("step_ik_iters: 1..50")
         if not (math.isfinite(self.damping_lambda_sq) and self.damping_lambda_sq >= 1e-6):
@@ -362,23 +368,89 @@ def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray
     return IkResult(qa, ok, it, em, ea, at_lim)
 
 
-def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: float) -> IkResult:
-    """The step limiter's stepped solve: ``solve_ik``'s steps toward the stepped pose (p, R), seeded at the command
-    (``arms[ee]``), local: no restart from rest (it could jump to another branch), no lean (the elbow is the null-space
-    pull's), at most ``step_ik_iters`` steps, the same damping; converged when the weighted residual is within
-    ``STEP_RTOL`` of the step's own weighted size ``step_norm``. Not converged: the best this many steps reach (a joint
-    on its range held by ``_step``)."""
+def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: float, p0=None, R0=None) -> IkResult:
+    """The step limiter's stepped solve: damped least-squares steps toward the stepped pose (p, R), seeded at the
+    command (``arms[ee]``, whose pose is (p0, R0)), in the weighted metric (``rot_weight``, every rotation axis alike),
+    local (no restart, no lean: the elbow is the null-space pull's), at most ``step_ik_iters`` steps, the same damping;
+    inside a **trust region**: the pose stays within ``step_tube`` of the segment from the command's pose to (p, R)
+    and between its ends. Each step's predicted pose change is clamped into the tube (along the segment to [0, L],
+    across it to the radius) and the joints re-solved for the clamped change, so directions leading out are walled
+    off; a joint on its range that a step pushes further is held (the others make up). Converged when the weighted
+    residual is within ``STEP_RTOL`` of the step's size; else the best move the tube allows."""
     lo, hi = m.arm_limits(ee)
     w = rot_weight(s, m, ee)
+    wv = np.array([1.0, 1.0, 1.0, w, w, w])
     others = {k: v for k, v in arms.items() if k != ee}
+    iv = m.arm_v[ee]
+    qa = np.clip(np.asarray(arms[ee], float), lo, hi)
+    q0 = qa.copy()
+    if p0 is None or R0 is None:
+        _fk(m, m.config(base, {**others, ee: qa}), ee)
+        T0 = m.data.oMf[m.tcp[ee]]
+        p0, R0 = np.array(T0.translation), np.array(T0.rotation)
+    P, R = np.asarray(p, float), np.asarray(R, float)
+    seg = wv * np.concatenate([P - p0, pin.log3(R @ R0.T)])          # the segment (weighted), from the command
+    L = float(np.linalg.norm(seg))
+    u = seg / L if L > 1e-15 else np.zeros(6)
+    rad = float(s.step_tube)
     tol = STEP_RTOL * step_norm
 
-    def done(em, ea):
-        return math.hypot(em, w * ea) <= tol
+    def state(q):
+        _fk(m, m.config(base, {**others, ee: q}), ee)
+        T = m.data.oMf[m.tcp[ee]]
+        pc, Rc = np.array(T.translation), np.array(T.rotation)
+        dev = wv * np.concatenate([pc - p0, pin.log3(Rc @ R0.T)])     # where it is, from the command (weighted)
+        err = wv * np.concatenate([P - pc, pin.log3(R @ Rc.T)])       # what is left to the stepped pose
+        return dev, err
 
-    qa, it, ok, em, ea = _descend(m, base, others, ee, p, R, arms[ee], s.damping_lambda_sq, 0.0, np.zeros(len(lo)),
-                                  lo, hi, w, int(s.step_ik_iters), done)
-    return IkResult(qa, ok, it, em, ea, bool(np.any((qa <= lo) | (qa >= hi))))
+    def clamp(dev):
+        a = float(np.clip(dev @ u, 0.0, L))
+        perp = dev - (dev @ u) * u
+        n = float(np.linalg.norm(perp))
+        if n > rad:
+            perp = perp * (rad / n)
+        return a * u + perp
+
+    it = 0
+    dev, err = state(qa)
+    while it < int(s.step_ik_iters) and float(np.linalg.norm(err)) > tol:
+        q = m.config(base, {**others, ee: qa})
+        Jw = wv[:, None] * m.jacobian(q, ee)[:, iv]
+        lam2 = s.damping_lambda_sq + float(err @ err)
+        free = np.ones(len(qa), bool)
+        dq = np.zeros(len(qa))
+        target = clamp(dev + err) - dev                                  # this step's change, walled into the tube
+        for _ in range(len(qa)):
+            dq = np.zeros(len(qa))
+            Jf = Jw[:, free]
+            dq[free] = _damped_pinv(Jf, lam2) @ target
+            d = Jw @ dq
+            dq_t = clamp(dev + d) - dev                                   # its predicted change, walled again
+            if not np.allclose(dq_t, d, atol=1e-12):
+                dq[free] = _damped_pinv(Jf, lam2) @ dq_t
+            out = free & (((qa + dq) > hi) | ((qa + dq) < lo))
+            if not out.any():
+                break
+            free &= ~out                                                 # held on its range: the others make up
+            if not free.any():
+                dq = np.zeros(len(qa))
+                break
+        big = float(np.max(np.abs(dq)))
+        if big > MAX_STEP:
+            dq *= MAX_STEP / big
+        qa = np.clip(qa + dq, lo, hi)
+        it += 1
+        dev, err = state(qa)
+    # the linearisation's leftover: back off along the joint step until the pose is inside the tube (rarely needed)
+    for _ in range(6):
+        perp = dev - (dev @ u) * u
+        if float(np.linalg.norm(perp)) <= 1.5 * rad and -rad <= float(dev @ u) <= L + rad:
+            break
+        qa = q0 + 0.5 * (qa - q0)
+        dev, err = state(qa)
+    em = float(np.linalg.norm(err[:3]))
+    ea = float(np.linalg.norm(err[3:])) / w
+    return IkResult(qa, float(np.linalg.norm(err)) <= tol, it, em, ea, bool(np.any((qa <= lo) | (qa >= hi))))
 
 
 class IkController(QPController):
@@ -642,7 +714,7 @@ class IkController(QPController):
             if step_norm > 1e-12:
                 p_s = p_cmd + lam * ex[:3]
                 R_s = pin.exp3(lam * ex[3:]) @ R_cmd
-                st = solve_step(m, snap.base, arms, name, p_s, R_s, s, step_norm)
+                st = solve_step(m, snap.base, arms, name, p_s, R_s, s, step_norm, p_cmd, R_cmd)
                 dqh = st.q - q_cmd
             # the elbow's pull: exact null space of J at the command (the hand unmoved to first order), a joint on its
             # range that it pushes further fixed (the null space re-taken without it)
