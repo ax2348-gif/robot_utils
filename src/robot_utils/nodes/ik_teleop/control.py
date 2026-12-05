@@ -58,6 +58,7 @@ from ..wbc.targets import Target
 
 ANVIL_LOOP_HZ = 500.0      # Anvil's control loop: their per-step rest_gain is per 2 ms tick
 MAX_STEP = math.pi / 4     # rad: no joint moves more than this in one solve step (Anvil)
+RESYNC_SHARE = 0.8         # the command stays within this share of the node's resync distance of the measured joints
 LIMIT_GAIN = 0.5           # limit_mode smooth: a step covers at most this share of the room to a range
 FAR = 10.0                 # m: beyond this largest world-axis position error the whole error is scaled to it (Anvil)
 LEAN_TOL = 1e-12           # rad: the lean-vs-limit tolerance (fitted, not an Anvil constant)
@@ -639,11 +640,35 @@ class IkController(QPController):
         v[5] -= bp[2]
         return v
 
+    def _lead_window(self, name: str, e: EEState, dt: float):
+        """(lo, hi): the step's per-joint displacement bounds from the lead bound (the WBC's window: lead around the
+        measured joints and their extrapolation), narrowed to RESYNC_SHARE of the node's resync distance
+        (min(resync, 0.7 max_lead)) of the measured joints themselves. The extrapolation widens the lead window by
+        qd x (age + lead_delay), ~0.4 rad at a 5 rad/s wrist, past the resync (0.244 rad from the measured joints):
+        the command outran a lagging wrist and was snapped back every ~65 ms, a 15 Hz sawtooth (2026-12-05, J6 on
+        its range, J5/J7 at the speed cap). None without a measurement."""
+        vm = self.caps[name][0]
+        lb = self._lead_bounds(name, e, -vm, vm, dt)
+        if lb is None:
+            return None
+        Ll, Ul, ld = lb
+        q_cmd = np.asarray(e.q_cmd, float)
+        qm = np.asarray(e.q_meas, float)
+        r = RESYNC_SHARE * min(float(self.cfg.resync), 0.7 * float(self.max_lead[name]))
+        hi = np.minimum(Ul * dt, qm + r - q_cmd)
+        lo = np.maximum(Ll * dt, qm - r - q_cmd)
+        # outside (rare: a sudden blockage): back toward the window no faster than the lead bound's own return
+        hi = np.maximum(hi, Ll * dt)
+        lo = np.minimum(lo, hi)
+        return lo, hi, ld
+
     def _uniform_scale(self, name: str, e: EEState, q_cmd: np.ndarray, dq: np.ndarray, dt: float) -> float:
         """The largest s in [0, 1] keeping s dq within every joint's speed cap, speed-up limit (walk_acc_scale x the
         arm's acceleration cap, from its measured velocity: at most (|qd| + a dt) dt in the direction it already
-        moves, a dt^2 against it; slowing down never limited) and range (``limit_mode`` hold; smooth leaves the range to
-        the solve's cost and the per-joint damper, so a joint near its range never freezes the whole step)."""
+        moves, a dt^2 against it; slowing down never limited), the lead window (``_lead_window``: the command never
+        runs further ahead of the measured joints than the lead bound and the resync allow) and range (``limit_mode``
+        hold; smooth leaves the range to the solve's cost and the per-joint damper, so a joint near its range never
+        freezes the whole step)."""
         s_, n = 1.0, len(dq)
         vm, acc = self.caps[name]
         lo, hi = self.m.arm_limits(name)
@@ -659,6 +684,9 @@ class IkController(QPController):
             free = np.zeros(n, bool)
             free[[j - 1 for j in self.ik.walk_acc_free if j <= n]] = True
             lim = np.where(free, lim, np.minimum(lim, acc_lim))
+        lw = self._lead_window(name, e, dt)
+        if lw is not None:
+            lim = np.minimum(lim, np.maximum(np.where(dq > 0, lw[1], -lw[0]), 0.0))
         if self.ik.limit_mode != "smooth":                               # smooth: the solve's cost and the damper
             room = np.where(dq > 0, hi - q_cmd, q_cmd - lo)             # to the range in the step's direction
             lim = np.minimum(lim, np.maximum(room, 0.0))
@@ -823,14 +851,14 @@ class IkController(QPController):
                     kn = kl
                 dq = dq + kn * dqn
         limited = "none"
-        lb = self._lead_bounds(name, e, -vm, vm, dt)                  # the lead bound clamps the step
-        if lb is not None:
-            Ll, Ul, ld = lb
-            qd_c = np.clip(dq / dt, Ll, Ul)
-            if np.any(np.abs(qd_c - dq / dt) > 1e-9):
+        lw = self._lead_window(name, e, dt)                            # the backstop (the scale already keeps
+        if lw is not None:                                             # the hand's step and the pull inside it)
+            lo_d, hi_d, ld = lw
+            dq_c = np.clip(dq, lo_d, hi_d)
+            if np.any(np.abs(dq_c - dq) > 1e-9 * dt):
                 limited = "lead"
                 diag["lead_binding"] = True
-            dq = qd_c * dt
+            dq = dq_c
             diag.setdefault("lead", {})[name] = {k: [float(v) for v in vv] for k, vv in ld.items()}
         lo, hi = m.arm_limits(name)
         if s.limit_mode == "smooth":                                     # the damper: a step covers at most LIMIT_GAIN

@@ -23,7 +23,7 @@ class Rig:
     """The controller in a loop with perfect tracking: per tick the node's integration (q_cmd += dq), the base pose
     integrated from the commanded twist (or given), a target per EE from ``goal(t)`` (world SE3)."""
 
-    def __init__(self, m, settings=None, base_mode="locked", hints_extra=None, q0=None, cfg_over=None):
+    def __init__(self, m, settings=None, base_mode="locked", hints_extra=None, q0=None, cfg_over=None, lag=None):
         from robot_utils.nodes.swerve.constants import MODULES
         from robot_utils.nodes.wbc.node import posture_of, robot_wbc_defaults
         from robot_utils.nodes.wbc.spec import make_config, parse_hints
@@ -39,6 +39,8 @@ class Rig:
         self.t = 0.0
         self.outs = []
         self.qd_meas = {e: np.zeros(7) for e in m.ees}      # perfect tracking: the arm moves as commanded
+        self.lag = lag                                        # (tau s, max rad/s): the arm follows the command late
+        self.qm = {e: self.q[e].copy() for e in m.ees}
 
     def tcp(self, e):
         return self.m.fk(self.m.config(tuple(self.base), self.q), e)
@@ -53,7 +55,7 @@ class Rig:
               for e in self.m.ees}
         snap = Snapshot(self.t, tuple(self.base), self.twist.copy(),
                         {e: EEState(self.q[e].copy(), np.zeros(7), tg[e], self.hints.ee(e, self.cfg), self.posture[e],
-                                    q_meas=self.q[e].copy(), qd_meas=self.qd_meas[e].copy(), meas_age=0.0,
+                                    q_meas=(self.qm if self.lag else self.q)[e].copy(), qd_meas=self.qd_meas[e].copy(), meas_age=0.0,
                                     swivel_hint=(swivel or {}).get(e))
                          for e in self.m.ees}, self.hints, hold=False, velocity_age=0.0, hint_age=hint_age)
         out = self.ctl.step(snap)
@@ -61,6 +63,11 @@ class Rig:
         for e in self.m.ees:
             self.q[e] = self.q[e] + out.dq[e]
             self.qd_meas[e] = out.dq[e] / self.cfg.dt
+            if self.lag:                                      # first order toward the command, speed-capped
+                tau, vmax = self.lag
+                step = np.clip((self.q[e] - self.qm[e]) * min(1.0, self.cfg.dt / tau), -vmax * self.cfg.dt, vmax * self.cfg.dt)
+                self.qm[e] = self.qm[e] + step
+                self.qd_meas[e] = step / self.cfg.dt
         self.twist = out.base_twist
         dt = self.cfg.dt
         if base_override is not None:
@@ -767,3 +774,23 @@ def test_smooth_joint_ranges_no_chatter(wmodel, j, side):
     rev = (np.sign(dq[1:]) * np.sign(dq[:-1]) < 0) & (np.abs(dq[1:]) > 2e-4) & (np.abs(dq[:-1]) > 2e-4)
     assert rev.sum() <= 1, rev.sum(0)
     assert np.abs(np.diff(dq, axis=0)).max() < 2e-3
+
+
+def test_command_never_outruns_a_lagging_arm_past_the_resync(wmodel):
+    """A wrist that follows late (first order 60 ms, at most 3 rad/s) and a target needing a fast 90 deg wrist turn:
+    the command stays within the lead window, RESYNC_SHARE of the node's resync distance of the measured joints
+    (2026-12-05: the extrapolated lead window let it run 0.4 rad ahead, the node resynced every ~65 ms: a 15 Hz
+    sawtooth), and the hand still gets there."""
+    from robot_utils.nodes.ik_teleop.control import RESYNC_SHARE
+    r = Rig(wmodel, lag=(0.06, 3.0))
+    T0 = r.tcp("arm_right")
+    R = pin.exp3(np.array([0.0, 0.0, math.pi / 2])) @ T0.rotation
+    goal = {"arm_right": (T0.translation, R), "arm_left": None}
+    lim = RESYNC_SHARE * min(r.cfg.resync, 0.7 * float(r.ctl.max_lead["arm_right"]))
+    worst = 0.0
+    for _ in range(300):
+        r.step(goal)
+        worst = max(worst, float(np.max(np.abs(r.q["arm_right"] - r.qm["arm_right"]))))
+    assert worst <= lim + 1e-6, (worst, lim)
+    T = r.tcp("arm_right")
+    assert np.linalg.norm(pin.log3(R @ T.rotation.T)) < math.radians(2)
