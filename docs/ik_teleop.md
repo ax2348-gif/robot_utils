@@ -46,7 +46,9 @@ hint** (the datagram's `swivel`, as on the WBC); **anvil** leans to `rest_q` and
 ## IK settings: `GET` / `POST /ik/settings`
 
 `IkSettings` (control.py): `elbow_mode` (humanlike | anvil), Anvil's IK parameters (`max_iterations` 1–200,
-`residual_m`, `residual_rad`, `damping_lambda_sq` ≥ 1e-6, `rest_gain` 0–1, `rest_gain_match`), `rest_q` per arm
+`residual_m`, `residual_rad` (null: one weighted residual), `damping_lambda_sq` ≥ 1e-6, `rest_gain` 0–1,
+`rest_gain_match`), `rot_weight` (m per rad, null = |tcp|: the position/rotation cost; "The step limiter"),
+`walk` (step | anvil), `step_ik_iters` (1–50, 5), `gap_half_life`, `rest_q` per arm
 (rad; missing = Anvil's OpenArm v2 rest: left (0, −10, 0, 90, 0, 0, 0)°, right (0, +10, 0, 90, 0, 0, 0)°, read from
 their SDK's shipped workcell; refused outside the arm's travel), `floor` (m/s, the walk above the hand speed; Anvil's
 0.09, measured), `tcp_max_mps` (the walk's TCP speed cap; Anvil's 1.5), `vel_ff` (0–1), `k_base` (1/s), `base_deadzone_m` (0.02: the
@@ -71,7 +73,8 @@ Ours runs at 100 Hz (theirs 500): `rest_gain_match` keeps their posture time con
   `file`, `load_error`.
 - **Presets:** `POST /ik/settings {"preset": "anvil" | "defaults", ...}` (the page's buttons): a whole set over the
   current settings, the other keys over it; `k_base` (the base's) is kept. `anvil`: Anvil's teleop arm layer as
-  their SDK runs it: `elbow_mode` anvil with their rest pose, the IK defaults, floor 0.09 m/s, TCP cap 1.5 m/s, and
+  their SDK runs it: `elbow_mode` anvil with their rest pose, the IK defaults in their metric (`rot_weight` 1,
+  `residual_rad` 0.01), `walk` anvil, floor 0.09 m/s, TCP cap 1.5 m/s, and
   `vel_ff` 0 (their QuestTeleop sends no velocity target: kd damps the measured velocity). Not in it: their joint
   speed caps (the URDF's top speeds, 10.5 / 3.8 / 12.6 rad/s; ours are the arm node's, arm_type.yaml), their MIT
   gains and gravity scales (the arm node's profile). `GET` lists them under `presets`.
@@ -119,25 +122,54 @@ fast moves keep up. `ff_mid` 0: always full. `diag.ff_scale` per arm.
 How the command follows the target each tick (the owner's rule), in Cartesian space so a step is straight at the hand:
 
 ```
-e    = target ⊖ command                           6D pose gap (world; position, log-map rotation)
-⟨a,b⟩ = a_p·b_p + r² a_ω·b_ω                      the fingertip metric (r = |tcp|: rotation counted at the tips)
+⟨a,b⟩ = a_p·b_p + w² a_ω·b_ω                      the explicit cost: w = rot_weight (m per rad; None: |tcp|,
+                                                  0.2026 m on the OpenArm: rotation counted at the fingertips)
+e    = target ⊖ FK(q_cmd)                         6D pose gap (world; position, log-map rotation)
 λ    = ⟨v_hand, e⟩/⟨e, e⟩·dt                      the hand's twist projected onto the gap
      + c                                          the decay: c = 1 − 0.5^(dt / gap_half_life), 0.1 s
      + min(1, floor·dt / ‖e‖)                     Anvil's floor walk as a boost (floor 0.09 m/s at the tips)
 λ    = clip(λ, −1, 1)                             never crosses the target, never more than the gap away
-Δq   = J⁺_W (λ e) + N_W c (q_sol − q_cmd)         damped weighted pseudo-inverse; the null space pulls the elbow
-                                                  toward the IK solution's (Anvil's lean lives in q_sol)
-step = s Δq                                       ONE scale s ∈ [0, 1]: every joint within its speed cap, its
-                                                  speed-up limit (walk_acc_scale × the arm's acceleration cap, from
-                                                  the measured velocity; slowing never limited) and its range
+q_st = IK(FK(q_cmd) ⊕ λe) from q_cmd              the stepped solve (solve_step): position + λe_p, rotation
+                                                  exp(λe_ω)·R_cmd; solve_ik's step and damping in the same metric,
+                                                  no restart, no rest lean, ≤ step_ik_iters (5) steps, converged
+                                                  within 0.1 % of ‖λe‖; a joint on its range held (Anvil's rule)
+Δq   = (q_st − q_cmd) + k·N c (q_sol − q_cmd)     N: exact null space of J(q_cmd) (a joint on its range that the
+                                                  pull pushes further fixed); the elbow toward the full solution's
+                                                  (Anvil's lean lives in q_sol), k ∈ [0, 1]: only the headroom the
+                                                  hand leaves
+step = s Δq                                       ONE scale s ∈ [0, 1] for the hand's part: every joint within its
+                                                  speed cap, its speed-up limit (walk_acc_scale × the arm's
+                                                  acceleration cap, from the measured velocity, the wrist exempt:
+                                                  walk_acc_free; slowing never limited) and its range
 ```
 
-A joint on its range that `Δq` would push further is held and `Δq` re-solved without it (Anvil's rule in its IK),
-so a limit never freezes the hand while the other joints can still move it. Then the lead bound clamp (the contact-force
-net). With one scale a limit slows the hand along its path; the per-joint version it replaces cut each capped joint
-alone and bent the hand's path at joint limits (the 12-04 recording: the command moved off the target's direction,
-cos down to 0.18 at the 10th percentile, mostly with `joint_limit` flagged). Every term of λ lies along `e`, so the
-rule is exact; the part of the hand's motion across `e` enters through the next tick's `e`.
+Then the lead bound clamp (the contact-force net) and the range clip. The stepped solve is the best pose for this tick
+under the explicit cost, a local minimum: when `FK(q_cmd) ⊕ λe` is reachable it lands there (a straight step); when it
+is not (out of reach, an orientation the wrist cannot take, a joint on its range) it moves as close as the arm can, so
+the hand slides along the boundary as the target moves. **Why (2026-12-05):** the version before mapped `λe` through
+the exact pseudo-inverse and took the step only if the joints could make it within 0.1 % ("straight or stop"); in 6D
+that is all-or-nothing, and it froze the hand at reach and orientation limits. With one scale a limit slows the hand
+along its path; per-joint clipping (before 12-04) bent the path at joint limits (cos down to 0.18 at the 10th
+percentile). Every term of λ lies along `e`; the part of the hand's motion across `e` enters through the next tick's
+`e`.
+
+**The metric** (`rot_weight`) is the same everywhere: the full solve's error, its damping `λ² = damping + |e_w|²` and
+its convergence (`‖[Δp; w·Δθ]‖ ≤ residual_m`; `residual_rad` set: Anvil's two separate tests), the stepped solve, and
+the step's `e`, λ and norms. The `anvil` preset sets `rot_weight` 1 and `residual_rad` 0.01: Anvil's own metric, so
+its solve stays an exact replica (a test checks it bit for bit against the frozen pre-`rot_weight` solver). A saved
+settings file from before carries `residual_rad` 0.01: the old split test until it is emptied on the page (or the
+`defaults` preset).
+
+**Kept:** `walk: "anvil"` (Anvil's walk) and the anvil preset, the velocity reference (the hand twist through J⁺,
+faded by fingertip speed), `walk_acc_free`, `walk_acc_scale`, the lead bound. `diag.step[arm]`: `lambda`, `gap` (‖e‖,
+m), the stepped solve's `iterations`, `converged`, `residual` (weighted, m, from `FK(q_cmd) ⊕ λe`) and `dq` (max |Δq|
+of its step, rad, before the scale).
+
+**Measured (Mac, 2026-12-05):** two arms tracking (`test_two_arms_solve_fast`'s path) 0.58 ms p50 a tick (0.49 before);
+both arms out of reach 7.9 ms (7.4 before: the full solve's 50 + 50 iterations dominate). Near a straight elbow a few
+cm of Cartesian step can ask 0.3–0.8 rad of the stepped solve (going out of reach); the uniform scale bounds the
+command to the speed caps, so the hand's path is only first-order straight there (a trust region is the open
+question).
 
 **State:** the controller keeps the last IK solution (the next solve's seed and the elbow's reference) and reads the
 arm's state (measured joints and velocities) each tick; no cached command drives a decision. (The node framework integrates the command
