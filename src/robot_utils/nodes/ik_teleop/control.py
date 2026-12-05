@@ -11,21 +11,31 @@ targets never move the base.
 1. ``solve_ik``: Anvil's solver (anvil-robotics 2.1.0 ``anvil.kinematics.solve_ik``), as measured black-box on the
    owner's Anvil OpenArm (2026-12-03; 1466 of 1500 random single steps to < 1e-9, the rest near a straight elbow), from
    the previous solution (the measured joints on a reseed), the base pose fixed, so the world target is reached
-   wherever the base is (the arm absorbs base motion within its workspace). Each step: ``e = [p_t - p; log3(R_t Rᵀ)]``
-   (world axes, m and rad 1:1), the whole e scaled by ``10 / max|ep_i|`` beyond 10 m; ``dq = Jᵀ(JJᵀ + λ²I)⁻¹ e``,
-   ``λ² = damping_lambda_sq + |e|²``; a joint past its limit (the worst one a pass) held on it and the others re-solved
+   wherever the base is (the arm absorbs base motion within its workspace). Each step: ``e = [p_t - p; w log3(R_t Rᵀ)]``
+   (world axes; ``w`` = ``rot_weight``, m per rad, the explicit position/rotation cost: default the fingertip length
+   |tcp|, Anvil's 1), the whole e scaled by ``10 / max|ep_i|`` beyond 10 m; ``dq = J_wᵀ(J_w J_wᵀ + λ²I)⁻¹ e``
+   (``J_w``: J's rotation rows times w), ``λ² = damping_lambda_sq + |e|²``; a joint past its limit (the worst one a
+   pass) held on it and the others re-solved
    for ``e - J_held dq_held``; the lean ``g (rest - q - dq)`` projected by the exact ``I - J⁺J`` (a joint on its limit
    that it pushes out fixed, the lean re-projected), shortened to stay inside the limits; the total scaled to
-   ≤ π/4 per joint, clipped. Converged within ``residual_m`` / ``residual_rad`` (no step if already); ended short with
-   a joint on its limit: solved again from ``rest_q``, kept if that converges (iterations add).
+   ≤ π/4 per joint, clipped. Converged when ``|[Δp; w Δθ]| ≤ residual_m`` (``residual_rad`` set: Anvil's two tests,
+   ``|Δp| ≤ residual_m`` and ``|Δθ| ≤ residual_rad``; no step if already); ended short with a joint on its limit:
+   solved again from ``rest_q``, kept if that converges (iterations add). The anvil preset (w 1, residual_rad 0.01)
+   is Anvil's solve bit for bit.
    The controller's per-tick solve has no lean (Anvil's EePoseController solves with ``rest_gain`` 0: measured).
 2. One posture step a tick on the solution: ``elbow_mode`` ``anvil``: ``g (I - J⁺J)(rest - q)``, none below 1e-6 rad
    per 2 ms (theirs),
    scaled so every joint origin moves ≤ ``floor`` dt; ``humanlike``: the WBC's human-like attractors
    (``wbc/humanlike.py``: the swivel model + the operator's elbow hint), in the damped null space.
-3. The walk (Anvil's): the command moves along the joint-space line to the solution, scaled so every joint origin's
-   chord is ≤ (hand speed + ``floor``) dt (the hand's speed relative to the base; floor 0.09 m/s), then one uniform
-   scale for the joint speed caps and the TCP speed (``tcp_max_mps`` 1.5).
+3. The command follows. ``walk`` ``step`` (the default; docs/ik_teleop.md "The step limiter"): the pose gap
+   ``e = target ⊖ FK(q_cmd)`` in the same metric, ``λ = clip(⟨v_hand, e⟩/⟨e,e⟩ dt + c + min(1, floor dt/‖e‖), ±1)``
+   (c: the gap halves every ``gap_half_life``); the hand's step is ``solve_step``: the IK solve to the stepped pose
+   ``FK(q_cmd) ⊕ λe`` seeded at the command (no restart, no lean, ≤ ``step_ik_iters`` steps, a joint on its limit
+   held), so it is straight when feasible and the closest the arm gets when not; ``Δq = q_step - q_cmd``, the elbow's
+   pull ``N c (q_sol - q_cmd)`` (exact null space at the command) in the headroom left, one uniform scale (speed caps,
+   speed-ups, range). ``walk`` ``anvil`` (Anvil's): the command moves along the joint-space line to the solution,
+   scaled so every joint origin's chord is ≤ (hand speed + ``floor``) dt (the hand's speed relative to the base; floor
+   0.09 m/s), then one uniform scale for the joint speed caps and the TCP speed (``tcp_max_mps`` 1.5).
 4. The lead bound (the WBC's window around the measured joints) clamps the step.
 
 Where ours differs (``IkSettings.public`` notes): 100 Hz, not 500 (``rest_gain_match`` keeps their posture time
@@ -50,9 +60,9 @@ ANVIL_LOOP_HZ = 500.0      # Anvil's control loop: their per-step rest_gain is p
 MAX_STEP = math.pi / 4     # rad: no joint moves more than this in one solve step (Anvil)
 FAR = 10.0                 # m: beyond this largest world-axis position error the whole error is scaled to it (Anvil)
 LEAN_TOL = 1e-12           # rad: the lean-vs-limit tolerance (fitted, not an Anvil constant)
-PINV_RCOND = 1e-6          # the exact pseudo-inverse drops directions this singular (relative to the largest)
-STRAIGHT_TOL = 1e-3        # a step the free joints miss by more than this share of it is not taken (the hand stops)
-LIMIT_HOLD = 1e-3          # rad: a joint this close to its range is held when the step pushes it further
+PINV_RCOND = 1e-6          # the elbow pull's exact null space drops directions this singular (relative to the largest)
+STEP_RTOL = 1e-3           # the stepped solve has converged within this share of the step (weighted metric)
+LIMIT_HOLD = 1e-3          # rad: a joint this close to its range is held when the elbow pull pushes it further
 POSTURE_EVERY = 4          # ticks: the human-like attractor's refresh (25 Hz at 100 Hz)
 POSTURE_DEADBAND = 1e-6    # rad: no posture step below this (Anvil, measured)
 # Anvil's OpenArm v2 rest posture (their shipped OpenArm v2 bimanual workcell, ik rest_pose_deg; read 2026-12-03)
@@ -64,8 +74,12 @@ class IkSettings:
     """The IK teleop's own settings (page / API). Anvil's ``IkParams`` defaults where they exist."""
     elbow_mode: str = "anvil"              # anvil (the default since 2026-12-04, the owner: it works better) | humanlike
     max_iterations: int = 50               # Anvil: 1..200
-    residual_m: float = 0.001
-    residual_rad: float = 0.01
+    residual_m: float = 0.001              # converged: |[dp; rot_weight dtheta]| within this (the weighted metric)
+    residual_rad: Optional[float] = None   # set: Anvil's two tests instead (|dp| <= residual_m, |dtheta| <= this)
+    # the explicit position/rotation cost (m per rad: how much position error 1 rad of rotation error is worth), in
+    # the IK's error, damping and convergence, the stepped solve, and the step limiter's gap; None: the fingertip
+    # length |tcp| (0.2026 m on the OpenArm: rotation counted by how far it moves the tips). Anvil's: 1
+    rot_weight: Optional[float] = None
     damping_lambda_sq: float = 4e-4        # Anvil: >= 1e-6
     rest_gain: float = 0.02                # Anvil: share of the way to rest per solve step, 0..1
     rest_gain_match: bool = True           # the per-tick posture step keeps Anvil's 500 Hz time constant at our rate
@@ -92,6 +106,7 @@ class IkSettings:
     # gap_half_life, never crossing the solution, speed-ups within walk_acc_scale x the arm's acceleration caps) or
     # "anvil" (Anvil's walk: hand speed + floor; 2026-12-04, the walk's floor made a lagging command crawl back)
     walk: str = "step"
+    step_ik_iters: int = 5                 # the step limiter's stepped solve: at most this many solve steps a tick
     gap_half_life: float = 0.1             # s: the step limiter's gap halves this fast (independent of the loop rate)
     walk_acc_free: tuple = (5, 6, 7)       # joints (1-based) exempt from the speed-up limit: the wrist (the owner,
                                            # 2026-12-04 prototype: only its hardware speed cap; the arm node keeps its own)
@@ -104,10 +119,16 @@ class IkSettings:
             raise ValueError(f"elbow_mode: humanlike | anvil, not {self.elbow_mode!r}")
         if not 1 <= int(self.max_iterations) <= 200:
             raise ValueError("max_iterations: 1..200")
-        for k in ("residual_m", "residual_rad", "floor", "tcp_max_mps"):
+        for k in ("residual_m", "floor", "tcp_max_mps"):
             v = getattr(self, k)
             if not (math.isfinite(v) and v > 0):
                 raise ValueError(f"{k}: finite and > 0")
+        for k in ("residual_rad", "rot_weight"):
+            v = getattr(self, k)
+            if v is not None and (isinstance(v, bool) or not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0)):
+                raise ValueError(f"{k}: null or finite and > 0")
+        if not 1 <= int(self.step_ik_iters) <= 50:
+            raise ValueError("step_ik_iters: 1..50")
         if not (math.isfinite(self.damping_lambda_sq) and self.damping_lambda_sq >= 1e-6):
             raise ValueError("damping_lambda_sq: finite, >= 1e-6")
         if not 0.0 <= self.rest_gain <= 1.0:
@@ -144,6 +165,16 @@ class IkSettings:
         base = {**asdict(self), **PRESETS[preset]} if preset else asdict(self)
         s = IkSettings(**{**base, **d})
         s.max_iterations = int(s.max_iterations)
+        s.step_ik_iters = int(s.step_ik_iters)
+        for k in ("residual_rad", "rot_weight"):          # the page sends "" / null for the default
+            v = getattr(s, k)
+            if v == "" or v is None:
+                setattr(s, k, None)
+            elif not isinstance(v, bool):
+                try:
+                    setattr(s, k, float(v))
+                except (TypeError, ValueError):
+                    raise ValueError(f"{k}: null or a number") from None
         s.walk_acc_free = tuple(int(j) for j in s.walk_acc_free)
         s.rest_q = {k: [float(x) for x in v] for k, v in s.rest_q.items()}
         return s.check()
@@ -170,10 +201,12 @@ _IK_DEFAULT = {k: v for k, v in asdict(IkSettings()).items() if k not in _BASE_K
 PRESETS = {
     "defaults": _IK_DEFAULT,
     # Anvil's teleop arm layer as their SDK runs it (measured 2026-12-03): their elbow rule and rest pose (rest_q
-    # empty: ANVIL_REST), the IK defaults, the walk floor and TCP cap, and no velocity feedforward to the motors
+    # empty: ANVIL_REST), the IK defaults with their metric (m and rad 1:1, residuals 1 mm and 0.01 rad apart), the
+    # walk floor and TCP cap, and no velocity feedforward to the motors
     # (their QuestTeleop's velocity_ff off: kd damps the measured velocity). Not here: their joint speed caps (the
     # URDF's top speeds; ours are the arm node's own), their MIT gains and gravity scales (the arm node's profile)
-    "anvil": {**_IK_DEFAULT, "elbow_mode": "anvil", "vel_ff": 0.0, "walk": "anvil"},
+    "anvil": {**_IK_DEFAULT, "elbow_mode": "anvil", "vel_ff": 0.0, "walk": "anvil", "rot_weight": 1.0,
+              "residual_rad": 0.01},
 }
 
 
@@ -214,19 +247,28 @@ def _damped_pinv(J: np.ndarray, lam2: float) -> np.ndarray:
     return J.T @ np.linalg.inv(J @ J.T + lam2 * np.eye(J.shape[0]))
 
 
-def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi):
-    """One solve step, Anvil's as measured (module docstring, "Anvil's solver")."""
+def rot_weight(s: "IkSettings", m, ee: str) -> float:
+    """The position/rotation cost's weight (m per rad) for arm ``ee``: ``s.rot_weight``, or the fingertip length |tcp|."""
+    if s.rot_weight is not None:
+        return float(s.rot_weight)
+    return float(np.linalg.norm(m.ees[ee].tcp))
+
+
+def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi, w=1.0):
+    """One solve step, Anvil's as measured (module docstring, "Anvil's solver"), in the weighted metric (rotation
+    times ``w``; Anvil's is ``w`` 1)."""
     iq, iv = m.arm_q[ee], m.arm_v[ee]
     qa = arms[ee]
     n = len(qa)
     q = m.config(base, arms)
     _fk(m, q, ee)
     ep, er = _pose_error(m.data.oMf[m.tcp[ee]], p, R)
-    e = np.concatenate([ep, er])
+    e = np.concatenate([ep, w * er])
     big = float(np.max(np.abs(ep)))
     if big > FAR:                                      # the whole 6-vector, by the largest world-axis position error
         e = e * (FAR / big)
     J = m.jacobian(q, ee)[:, iv]
+    J[3:] *= w
     lam2 = d + float(e @ e)
     free = np.ones(n, bool)
     dq = np.zeros(n)
@@ -270,30 +312,45 @@ def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi):
     return np.clip(qa + dq, lo, hi)
 
 
-def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray, lean: bool = True,
-             max_iterations: Optional[int] = None) -> IkResult:
-    """Anvil's solve, as measured (module docstring), for arm ``ee`` with the base and the other arms fixed. ``arms``:
-    every arm's joints (the seed for ``ee``). ``lean``: the rest lean in each step (``elbow_mode`` anvil)."""
-    lo, hi = m.arm_limits(ee)
-    rest = np.asarray(rest, float)
-    n_it = int(max_iterations or s.max_iterations)
-    g = s.rest_gain if lean else 0.0
-    others = {k: v for k, v in arms.items() if k != ee}
-
+def _descend(m, base, others, ee, p, R, seed, d, g, rest, lo, hi, w, n_it, done):
+    """Solve steps (``_step``) from ``seed`` until ``done(em, ea)`` (the position and rotation residual norms) or
+    ``n_it`` steps: (q, iterations, converged, em, ea)."""
     def errors(qa):
         _fk(m, m.config(base, {**others, ee: qa}), ee)
         ep, er = _pose_error(m.data.oMf[m.tcp[ee]], p, R)
         return float(np.linalg.norm(ep)), float(np.linalg.norm(er))
 
-    def run(seed):
-        qa = np.clip(np.asarray(seed, float), lo, hi)
-        it = 0
+    qa = np.clip(np.asarray(seed, float), lo, hi)
+    it = 0
+    em, ea = errors(qa)
+    while it < n_it and not done(em, ea):
+        qa = _step(m, base, {**others, ee: qa}, ee, p, R, d, g, rest, lo, hi, w)
+        it += 1
         em, ea = errors(qa)
-        while it < n_it and not (em <= s.residual_m and ea <= s.residual_rad):
-            qa = _step(m, base, {**others, ee: qa}, ee, p, R, s.damping_lambda_sq, g, rest, lo, hi)
-            it += 1
-            em, ea = errors(qa)
-        return qa, it, em <= s.residual_m and ea <= s.residual_rad, em, ea
+    return qa, it, done(em, ea), em, ea
+
+
+def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray, lean: bool = True,
+             max_iterations: Optional[int] = None) -> IkResult:
+    """Anvil's solve, as measured (module docstring), for arm ``ee`` with the base and the other arms fixed. ``arms``:
+    every arm's joints (the seed for ``ee``). ``lean``: the rest lean in each step (``elbow_mode`` anvil). In the
+    weighted metric (``rot_weight``); converged within ``residual_m`` there (``residual_rad`` set: Anvil's two
+    separate tests). The anvil preset (``rot_weight`` 1, ``residual_rad`` 0.01) is Anvil's solve exactly."""
+    lo, hi = m.arm_limits(ee)
+    rest = np.asarray(rest, float)
+    n_it = int(max_iterations or s.max_iterations)
+    g = s.rest_gain if lean else 0.0
+    w = rot_weight(s, m, ee)
+    others = {k: v for k, v in arms.items() if k != ee}
+    if s.residual_rad is None:
+        def done(em, ea):
+            return math.hypot(em, w * ea) <= s.residual_m
+    else:
+        def done(em, ea):
+            return em <= s.residual_m and ea <= s.residual_rad
+
+    def run(seed):
+        return _descend(m, base, others, ee, p, R, seed, s.damping_lambda_sq, g, rest, lo, hi, w, n_it, done)
 
     qa, it, ok, em, ea = run(arms[ee])
     at_lim = bool(np.any((qa <= lo) | (qa >= hi)))
@@ -303,6 +360,25 @@ def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray
             return IkResult(q2, True, it + it2, em2, ea2, bool(np.any((q2 <= lo) | (q2 >= hi))), True)
         it += it2
     return IkResult(qa, ok, it, em, ea, at_lim)
+
+
+def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: float) -> IkResult:
+    """The step limiter's stepped solve: ``solve_ik``'s steps toward the stepped pose (p, R), seeded at the command
+    (``arms[ee]``), local: no restart from rest (it could jump to another branch), no lean (the elbow is the null-space
+    pull's), at most ``step_ik_iters`` steps, the same damping; converged when the weighted residual is within
+    ``STEP_RTOL`` of the step's own weighted size ``step_norm``. Not converged: the best this many steps reach (a joint
+    on its range held by ``_step``)."""
+    lo, hi = m.arm_limits(ee)
+    w = rot_weight(s, m, ee)
+    others = {k: v for k, v in arms.items() if k != ee}
+    tol = STEP_RTOL * step_norm
+
+    def done(em, ea):
+        return math.hypot(em, w * ea) <= tol
+
+    qa, it, ok, em, ea = _descend(m, base, others, ee, p, R, arms[ee], s.damping_lambda_sq, 0.0, np.zeros(len(lo)),
+                                  lo, hi, w, int(s.step_ik_iters), done)
+    return IkResult(qa, ok, it, em, ea, bool(np.any((qa <= lo) | (qa >= hi))))
 
 
 class IkController(QPController):
@@ -541,16 +617,17 @@ class IkController(QPController):
                 scale *= s.tcp_max_mps * dt / tcp
             dq = e0 * scale
         else:
-            # the step limiter (the owner's, 2026-12-04), in Cartesian space so a step is straight at the hand: the
-            # pose gap e (6D, the fingertip metric: rotation counted by how far it moves the tips), every term along it
-            # (the hand's twist projected onto it, the decay, Anvil's floor walk): one scalar lambda, clipped to
-            # [-1, 1] (never crosses the target, never more than the gap away); to the joints through the damped
-            # weighted pseudo-inverse, the null space pulling the elbow toward the IK solution's; then ONE scale for
-            # every joint's limits (speed caps, speed-ups from the measured velocity, range), so a limit slows the
-            # hand along its path instead of bending it (per-joint clipping bent it at joint limits, 2026-12-04)
+            # the step limiter (the owner's, 2026-12-04/05), in Cartesian space: the pose gap e (6D, the weighted
+            # metric: rotation times rot_weight), every term along it (the hand's twist projected onto it, the decay,
+            # Anvil's floor walk): one scalar lambda, clipped to [-1, 1] (never crosses the target, never more than
+            # the gap away); the hand's step is the IK solve to the stepped pose FK(q_cmd) + lambda e, seeded at the
+            # command (local; a joint on its range held inside it): straight when feasible, else as close as the
+            # arm gets (the linear straight-or-stop froze the hand at reach and orientation limits, 2026-12-05); the
+            # null space pulls the elbow toward the IK solution's; then ONE scale for every joint's limits (speed
+            # caps, speed-ups from the measured velocity, range), so a limit slows the hand along its path
             c = 1.0 - 0.5 ** (dt / s.gap_half_life)
-            r_tip = float(np.linalg.norm(m.ees[name].tcp))
-            wv = np.array([1.0, 1.0, 1.0, r_tip, r_tip, r_tip])            # the fingertip metric's weights
+            w = rot_weight(s, m, name)
+            wv = np.array([1.0, 1.0, 1.0, w, w, w])                          # the weighted metric
             ex = np.concatenate([tg.p - p_cmd, pin.log3(np.asarray(tg.R, float) @ R_cmd.T)])
             ew = wv * ex
             n2 = float(ew @ ew)
@@ -558,40 +635,36 @@ class IkController(QPController):
             if n2 > 1e-18:
                 lam = float(np.clip(float((wv * tw) @ ew) / n2 * dt + c + min(1.0, s.floor * dt / math.sqrt(n2)),
                                     -1.0, 1.0))
-            # a joint on its range that the step would push further is held and the rest make up for it (Anvil's
-            # rule in its IK), so a limit never freezes the hand while the others can still move it
-            Jw = wv[:, None] * J
-            xw = wv * (lam * ex)
             lo, hi = m.arm_limits(name)
+            dqh = np.zeros(n)
+            st = None
+            step_norm = abs(lam) * math.sqrt(max(n2, 0.0))
+            if step_norm > 1e-12:
+                p_s = p_cmd + lam * ex[:3]
+                R_s = pin.exp3(lam * ex[3:]) @ R_cmd
+                st = solve_step(m, snap.base, arms, name, p_s, R_s, s, step_norm)
+                dqh = st.q - q_cmd
+            # the elbow's pull: exact null space of J at the command (the hand unmoved to first order), a joint on its
+            # range that it pushes further fixed (the null space re-taken without it)
+            dqn = np.zeros(n)
             free = np.ones(n, bool)
-            dq = np.zeros(n)
-            straight = True
-            dqh, dqn = np.zeros(n), np.zeros(n)
+            pull = c * e0
             for _ in range(n):
-                Jf = Jw[:, free]
-                # exact (not damped): the hand's step must point along e, and the elbow's pull must not move the hand
-                Jp = np.linalg.pinv(Jf, rcond=PINV_RCOND)
-                hf = Jp @ xw
-                nx = float(np.linalg.norm(xw))
-                straight = nx < 1e-12 or float(np.linalg.norm(Jf @ hf - xw)) <= STRAIGHT_TOL * nx
-                if not straight:                       # these joints cannot step the hand along e: it stops
-                    hf = np.zeros(int(free.sum()))
-                dqh = np.zeros(n)
-                dqh[free] = hf
-                # held: decided by the hand's part alone (the elbow never takes a joint from the hand)
-                push = free & (((q_cmd >= hi - LIMIT_HOLD) & (dqh > 1e-15)) | ((q_cmd <= lo + LIMIT_HOLD) & (dqh < -1e-15)))
+                if not free.any() or not np.any(pull[free]):
+                    break
+                Jf = J[:, free]
+                dqn = np.zeros(n)
+                dqn[free] = (np.eye(int(free.sum())) - np.linalg.pinv(Jf, rcond=PINV_RCOND) @ Jf) @ pull[free]
+                push = free & (((q_cmd >= hi - LIMIT_HOLD) & (dqn > 1e-15)) | ((q_cmd <= lo + LIMIT_HOLD) & (dqn < -1e-15)))
                 if not push.any():
                     break
                 free &= ~push
-                if not free.any():
-                    dqh = np.zeros(n)
-                    break
-            if free.any():
-                Jf = Jw[:, free]
-                Jp = np.linalg.pinv(Jf, rcond=PINV_RCOND)
-                dqn[free] = (np.eye(int(free.sum())) - Jp @ Jf) @ (c * e0[free])
-            diag.setdefault("step", {})[name] = {"lambda": lam, "gap": math.sqrt(max(n2, 0.0)), "straight": straight,
-                                                 "held": [int(i) + 1 for i in np.flatnonzero(~free)]}
+                dqn = np.zeros(n)
+            diag.setdefault("step", {})[name] = {
+                "lambda": lam, "gap": math.sqrt(max(n2, 0.0)),
+                "iterations": st.iterations if st else 0, "converged": st.converged if st else True,
+                "residual": math.hypot(st.residual_m, w * st.residual_rad) if st else 0.0,
+                "dq": float(np.max(np.abs(dqh)))}
             # the hand first (its own uniform scale), the elbow's pull only in the headroom left (never slows the hand)
             scale = self._uniform_scale(name, e, q_cmd, dqh, dt)
             dq = scale * dqh

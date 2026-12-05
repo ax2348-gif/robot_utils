@@ -7,7 +7,7 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-from robot_utils.nodes.ik_teleop.control import IkController, IkSettings, ff_scale, solve_ik
+from robot_utils.nodes.ik_teleop.control import MAX_STEP, IkController, IkSettings, ff_scale, rot_weight, solve_ik
 
 POSTURE = [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
 
@@ -234,7 +234,7 @@ def test_settings_check():
     s = IkSettings()
     assert s.updated({"elbow_mode": "anvil", "floor": 0.2}).elbow_mode == "anvil"
     for bad in ({"elbow_mode": "x"}, {"max_iterations": 0}, {"rest_gain": 2}, {"damping_lambda_sq": 0},
-                {"nope": 1}, {"floor": -1}):
+                {"nope": 1}, {"floor": -1}, {"rot_weight": 0}, {"step_ik_iters": 0}):
         with pytest.raises(ValueError):
             s.updated(bad)
 
@@ -340,10 +340,11 @@ def test_capped_step_stays_straight(wmodel):
     assert len(cosv) > 20 and min(cosv) > 0.98, (len(cosv), min(cosv))
 
 
-def test_a_joint_on_its_range_is_held_and_the_hand_stays_on_the_gap(wmodel):
-    """J1 on its range with the elbow bent, a target that would push it further: J1 is held, the other six step the
-    hand straight along the gap or it stops (the owner, 2026-12-04: never off the gap direction), and J1 never
-    crosses its range."""
+def test_a_joint_on_its_range_is_held_and_the_hand_closes_the_gap(wmodel):
+    """J1 on its range with the elbow bent, a target that would push it further: the stepped solve holds J1 (Anvil's
+    rule inside it) and the other six close the gap, straight once the stepped pose is feasible for them (the first
+    ticks, J1 just held, are the best achievable move: not straight); J1 never crosses its range. (Was: straight or
+    stop, cos > 0.98 on every tick; the stepped solve trades that for never freezing.)"""
     m = wmodel
     lo, hi = m.arm_limits("arm_right")
     q0 = [float(lo[0]) + 0.0005, 0.3, 0.0, 1.2, 0.0, 0.0, 0.0]
@@ -352,18 +353,216 @@ def test_a_joint_on_its_range_is_held_and_the_hand_stays_on_the_gap(wmodel):
     J = m.jacobian(m.config((0, 0, 0), {"arm_right": np.array(q0)}), "arm_right")[:3, m.arm_v["arm_right"]]
     push = -J[:, 0] / np.linalg.norm(J[:, 0])                  # the direction J1 would move the hand past its limit
     goal = {"arm_right": (T0.translation + 0.04 * push + [0.0, 0.0, 0.02], T0.rotation), "arm_left": None}
-    gap0 = np.linalg.norm(goal["arm_right"][0] - T0.translation)
+    gap = [np.linalg.norm(goal["arm_right"][0] - T0.translation)]
     cosv = []
     for _ in range(150):
         before = r.tcp("arm_right").translation
-        o = r.step(goal)
+        r.step(goal)
         d, e = r.tcp("arm_right").translation - before, goal["arm_right"][0] - before
         if np.linalg.norm(d) > 2e-5 and np.linalg.norm(e) > 1e-3:
             cosv.append(float(d @ e) / (np.linalg.norm(d) * np.linalg.norm(e)))
+        gap.append(np.linalg.norm(goal["arm_right"][0] - r.tcp("arm_right").translation))
         assert r.q["arm_right"][0] >= lo[0] - 1e-9
-    assert not cosv or min(cosv) > 0.98, min(cosv)
-    print(f"\nheld J1: moved on {len(cosv)} ticks, gap {gap0*1e3:.0f} -> "
-          f"{1e3*np.linalg.norm(goal['arm_right'][0] - r.tcp('arm_right').translation):.0f} mm")
+    gap = np.array(gap)
+    assert np.all(np.diff(gap) <= 1e-6), np.diff(gap).max()          # never away from the target
+    assert gap[-1] < 0.002, gap[-1]                                  # the other six reach it
+    assert min(cosv[3:]) > 0.98, cosv[:6]                             # straight once feasible
+    print(f"\nheld J1: gap {gap[0]*1e3:.0f} -> {gap[-1]*1e3:.1f} mm, cos first ticks "
+          f"{', '.join(f'{c:.2f}' for c in cosv[:4])}")
+
+
+def test_out_of_reach_the_hand_slides_along_the_boundary(wmodel):
+    """A target 0.5 m beyond reach (shoulder to TCP) plus a sideways component that moves: the hand never freezes
+    (straight-or-stop froze it: the 6D step was infeasible on every tick); it goes out to the boundary, slides
+    sideways as the target does, the commanded steps stay within the speed caps and no joint crosses its range."""
+    m = wmodel
+    lo, hi = m.arm_limits("arm_right")
+    r = Rig(wmodel)
+    vm = r.ctl.caps["arm_right"][0]
+    T0 = r.tcp("arm_right")
+    q_full = m.config((0, 0, 0), r.q)
+    m.update(q_full)
+    sh = np.array(m.data.oMi[m.shoulder["arm_right"]].translation)
+    u = (T0.translation - sh) / np.linalg.norm(T0.translation - sh)
+    side = np.cross(u, [0.0, 0.0, 1.0])
+    side /= np.linalg.norm(side)
+    far = sh + (m.reach["arm_right"] + 0.5) * u
+    lat, dist, moved, sdq, sres = [], [], [], [], []
+    for k in range(400):
+        t = k * 0.01
+        y = 0.15 * min(max(t - 2.0, 0.0), 1.0)                     # 2 s out, then 15 cm sideways over 1 s
+        vy = 0.15 if 2.0 <= t < 3.0 else 0.0
+        before = r.tcp("arm_right").translation
+        o = r.step({"arm_right": (far + y * side, T0.rotation, np.r_[vy * side, 0, 0, 0], 1, 0.0), "arm_left": None})
+        p = r.tcp("arm_right").translation
+        moved.append(np.linalg.norm(p - before))
+        sdq.append(o.diag["step"]["arm_right"]["dq"])
+        sres.append(o.diag["step"]["arm_right"]["residual"] / max(o.diag["step"]["arm_right"]["lambda"]
+                                                                   * o.diag["step"]["arm_right"]["gap"], 1e-12))
+        lat.append(float((p - sh) @ side))
+        dist.append(np.linalg.norm(p - sh))
+        assert np.all(r.q["arm_right"] >= lo - 1e-9) and np.all(r.q["arm_right"] <= hi + 1e-9)
+        assert np.all(np.abs(o.dq["arm_right"]) <= vm * 0.01 * (1 + 1e-9))
+    assert dist[199] > 0.9 * m.reach["arm_right"], (dist[199], m.reach["arm_right"])   # out at the boundary
+    assert sum(np.array(moved[:50]) > 1e-4) > 40                     # never frozen on the way out
+    slid = lat[-1] - lat[199]
+    # the closest reachable point turns with the shoulder-to-target direction: ~ dist sin(atan(0.15 / |far - sh|))
+    best = dist[-1] * math.sin(math.atan2(0.15, np.linalg.norm(far - sh)))
+    assert slid > 0.8 * best, (slid, best)                            # follows the sideways motion
+    print(f"\nout of reach: shoulder->hand {dist[199]:.3f} m (reach {m.reach['arm_right']:.3f}), slid "
+          f"{slid*1e3:.0f} mm (the boundary's {best*1e3:.0f} of the target's 150); stepped solve: max |dq| "
+          f"{max(sdq):.3f} rad, residual > 10 % of the step on {sum(np.array(sres) > 0.1)} of 400 ticks")
+
+
+def test_stepped_solve_stays_local(wmodel):
+    """No restart in the stepped solve: a target out of reach (the full solve restarts from rest on its ticks with a
+    joint on its range) and one swinging across the workspace: the command never jumps (every tick within the speed
+    caps x dt) and the stepped solve's own joint step stays near the joint-speed scale (no branch flip)."""
+    m = wmodel
+    r = Rig(wmodel)
+    vm = r.ctl.caps["arm_right"][0]
+    T0 = r.tcp("arm_right")
+    worst_dq, worst_cmd, restarts = 0.0, 0.0, 0
+    for k in range(300):
+        t = k * 0.01
+        off = np.array([0.6 * math.sin(2 * math.pi * 0.5 * t), 0.4 * math.sin(2 * math.pi * 0.3 * t), 0.2])
+        R = pin.exp3(np.array([0.0, 1.2 * math.sin(2 * math.pi * 0.4 * t), 0.0])) @ T0.rotation
+        q_prev = r.q["arm_right"].copy()
+        o = r.step({"arm_right": (T0.translation + off, R), "arm_left": None})
+        restarts += o.diag["ik"]["arm_right"]["restarted"]
+        worst_dq = max(worst_dq, o.diag["step"]["arm_right"]["dq"])
+        worst_cmd = max(worst_cmd, float(np.max(np.abs(r.q["arm_right"] - q_prev) / (vm * 0.01))))
+    assert worst_cmd <= 1 + 1e-9, worst_cmd
+    assert worst_dq < MAX_STEP, worst_dq     # never a restart-sized jump (measured 0.56 rad near the boundary)
+    print(f"\nlocal: full-solve restarts {restarts}, stepped solve max |dq| {worst_dq:.3f} rad, command "
+          f"{worst_cmd:.2f} x the speed caps")
+
+
+def test_rot_weight_metric():
+    """The anvil preset is Anvil's metric (m:rad 1:1, residuals 1 mm and 0.01 rad apart); the default is the
+    fingertip length |tcp| with one weighted residual."""
+    a = IkSettings().updated({"preset": "anvil"})
+    assert (a.rot_weight, a.residual_rad) == (1.0, 0.01)
+    d = IkSettings()
+    assert (d.rot_weight, d.residual_rad, d.step_ik_iters) == (None, None, 5)
+    for bad in ({"rot_weight": 0}, {"rot_weight": -1}, {"rot_weight": float("nan")}, {"rot_weight": "x"},
+                {"residual_rad": 0}, {"step_ik_iters": 0}):
+        with pytest.raises(ValueError):
+            d.updated(bad)
+    assert d.updated({"rot_weight": ""}).rot_weight is None and d.updated({"rot_weight": "0.5"}).rot_weight == 0.5
+
+
+def _anvil_reference_solve(m, base, arms, ee, p, R, rest, d=4e-4, g=0.0, n_it=50, res_m=0.001, res_rad=0.01):
+    """Anvil's solve as reproduced before rot_weight (control.py at 4ae9ebc), frozen: m and rad 1:1."""
+    from robot_utils.nodes.ik_teleop.control import FAR, LEAN_TOL, MAX_STEP, _damped_pinv, _fk, _pose_error
+    lo, hi = m.arm_limits(ee)
+    others = {k: v for k, v in arms.items() if k != ee}
+
+    def step(qa):
+        n = len(qa)
+        q = m.config(base, {**others, ee: qa})
+        _fk(m, q, ee)
+        ep, er = _pose_error(m.data.oMf[m.tcp[ee]], p, R)
+        e = np.concatenate([ep, er])
+        big = float(np.max(np.abs(ep)))
+        if big > FAR:
+            e = e * (FAR / big)
+        J = m.jacobian(q, ee)[:, m.arm_v[ee]]
+        lam2 = d + float(e @ e)
+        free, dq = np.ones(n, bool), np.zeros(n)
+        for _ in range(n + 1):
+            dq[free] = _damped_pinv(J[:, free], lam2) @ (e - J[:, ~free] @ dq[~free])
+            x = qa + dq
+            viol = np.where(free, np.maximum(x - hi, lo - x), -np.inf)
+            if not (viol > 0).any():
+                break
+            k = int(np.argmax(viol))
+            dq[k] = float(np.clip(x[k], lo[k], hi[k])) - qa[k]
+            free[k] = False
+            if not free.any():
+                break
+        if g > 0:
+            r_ = g * (rest - qa - dq)
+            x = qa + dq
+            fixed = np.zeros(n, bool)
+            ln = np.zeros(n)
+            for _ in range(n + 1):
+                fr = ~fixed
+                ln = np.zeros(n)
+                if fr.any():
+                    Jf = J[:, fr]
+                    ln[fr] = (np.eye(int(fr.sum())) - np.linalg.pinv(Jf) @ Jf) @ r_[fr]
+                push = fr & (((x >= hi) & (ln > LEAN_TOL)) | ((x <= lo) & (ln < -LEAN_TOL)))
+                if not push.any():
+                    break
+                fixed |= push
+            beta = 1.0
+            for i in range(n):
+                if ln[i] > 0 and x[i] + ln[i] > hi[i] + LEAN_TOL:
+                    beta = min(beta, (hi[i] - x[i]) / ln[i])
+                if ln[i] < 0 and x[i] + ln[i] < lo[i] - LEAN_TOL:
+                    beta = min(beta, (lo[i] - x[i]) / ln[i])
+            dq = dq + max(beta, 0.0) * ln
+        b = float(np.max(np.abs(dq)))
+        if b > MAX_STEP:
+            dq = dq * (MAX_STEP / b)
+        return np.clip(qa + dq, lo, hi)
+
+    def errors(qa):
+        _fk(m, m.config(base, {**others, ee: qa}), ee)
+        ep, er = _pose_error(m.data.oMf[m.tcp[ee]], p, R)
+        return float(np.linalg.norm(ep)), float(np.linalg.norm(er))
+
+    def run(seed):
+        qa, it = np.clip(np.asarray(seed, float), lo, hi), 0
+        em, ea = errors(qa)
+        while it < n_it and not (em <= res_m and ea <= res_rad):
+            qa = step(qa)
+            it += 1
+            em, ea = errors(qa)
+        return qa, it, em <= res_m and ea <= res_rad
+
+    qa, it, ok = run(arms[ee])
+    if not ok and np.any((qa <= lo) | (qa >= hi)):
+        q2, it2, ok2 = run(np.clip(rest, lo, hi))
+        if ok2:
+            return q2, it + it2, True
+        it += it2
+    return qa, it, ok
+
+
+@pytest.mark.parametrize("lean", [False, True])
+def test_anvil_preset_solve_is_anvils_exactly(wmodel, lean):
+    """rot_weight 1 with Anvil's two residuals: solve_ik is the frozen replica bit for bit (random targets near and
+    far, some out of reach, leaning or not)."""
+    m = wmodel
+    s = IkSettings().updated({"preset": "anvil"})
+    rng = np.random.default_rng(3)
+    lo, hi = m.arm_limits("arm_left")
+    rest = np.radians([0, -10, 0, 90, 0, 0, 0])
+    for _ in range(60):
+        q = {e: lo + rng.random(7) * (hi - lo) for e in m.ees}
+        T = m.fk(m.config((0, 0, 0), {**q, "arm_left": lo + rng.random(7) * (hi - lo)}), "arm_left")
+        p = T.translation + rng.normal(0, 0.05, 3) * rng.choice([1, 10])
+        R = pin.exp3(rng.normal(0, 0.3, 3)) @ T.rotation
+        r = solve_ik(m, (0, 0, 0), q, "arm_left", p, R, s, rest, lean=lean)
+        qr, itr, okr = _anvil_reference_solve(m, (0, 0, 0), q, "arm_left", p, R, rest,
+                                              g=s.rest_gain if lean else 0.0)
+        assert np.array_equal(r.q, qr) and r.iterations == itr and r.converged == okr
+
+
+def test_default_rot_weight_is_the_fingertip_length(wmodel):
+    m = wmodel
+    w = rot_weight(IkSettings(), m, "arm_right")
+    assert abs(w - float(np.linalg.norm(m.ees["arm_right"].tcp))) < 1e-12 and abs(w - 0.2026) < 1e-3
+    q = {e: np.array(POSTURE) for e in m.ees}
+    T = m.fk(m.config((0, 0, 0), q), "arm_right")
+    p, R = T.translation + [0.05, -0.04, 0.06], pin.exp3(np.array([0.2, -0.1, 0.15])) @ T.rotation
+    a = solve_ik(m, (0, 0, 0), q, "arm_right", p, R, IkSettings(), np.zeros(7))
+    b = solve_ik(m, (0, 0, 0), q, "arm_right", p, R, IkSettings(rot_weight=w), np.zeros(7))
+    assert np.array_equal(a.q, b.q) and a.converged
+    assert math.hypot(a.residual_m, w * a.residual_rad) <= IkSettings().residual_m       # the weighted residual
+
 
 def test_step_limiter_gap_halves_per_half_life(wmodel):
     """A small still offset (no limit binds): the hand's gap (TCP to target) halves every gap_half_life."""
@@ -501,6 +700,7 @@ def test_wrist_exempt_from_the_speed_up_limit(wmodel):
     """walk_acc_free (default the wrist, J5-J7): those joints' steps are bounded by their speed caps only; the others
     still by the speed-up limit from their measured velocity."""
     r = Rig(wmodel)
+    r.ctl.caps["arm_right"] = (r.ctl.caps["arm_right"][0], np.array([40.0, 40.0, 40.0, 40.0, 20.0, 20.0, 20.0]))   # finite caps (arm_type.yaml may run unlimited)
     from robot_utils.nodes.wbc.controller import EEState
     e = EEState(np.array(POSTURE), np.zeros(7), None, None, None, q_meas=np.array(POSTURE), qd_meas=np.zeros(7))
     dq = np.full(7, 0.02)                                     # 2 rad/s on every joint, from rest
