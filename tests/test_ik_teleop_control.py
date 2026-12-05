@@ -495,3 +495,18 @@ def test_step_limiter_crosses_small_gaps_at_once(wmodel):
     assert ticks_to_close(0.09, small) <= 6 and ticks_to_close(1e-6, small) > 20    # from rest: the speed-up limit
     big = np.array([0.0, 0.03, 0.0])
     assert ticks_to_close(0.09, big) < ticks_to_close(1e-6, big)
+
+
+def test_wrist_exempt_from_the_speed_up_limit(wmodel):
+    """walk_acc_free (default the wrist, J5-J7): those joints' steps are bounded by their speed caps only; the others
+    still by the speed-up limit from their measured velocity."""
+    r = Rig(wmodel)
+    from robot_utils.nodes.wbc.controller import EEState
+    e = EEState(np.array(POSTURE), np.zeros(7), None, None, None, q_meas=np.array(POSTURE), qd_meas=np.zeros(7))
+    dq = np.full(7, 0.02)                                     # 2 rad/s on every joint, from rest
+    s_all = r.ctl._uniform_scale("arm_right", e, np.array(POSTURE), dq, 0.01)
+    r.ctl.ik = r.ctl.ik.updated({"walk_acc_free": []})
+    s_none = r.ctl._uniform_scale("arm_right", e, np.array(POSTURE), dq, 0.01)
+    a = r.ctl.caps["arm_right"][1]
+    assert abs(s_none - min(a) * 1e-4 / 0.02) < 1e-9          # bound by the slowest speed-up
+    assert abs(s_all - min(a[:4]) * 1e-4 / 0.02) < 1e-9       # the wrist no longer binds; J1-J4 do

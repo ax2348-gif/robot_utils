@@ -93,6 +93,8 @@ class IkSettings:
     # "anvil" (Anvil's walk: hand speed + floor; 2026-12-04, the walk's floor made a lagging command crawl back)
     walk: str = "step"
     gap_half_life: float = 0.1             # s: the step limiter's gap halves this fast (independent of the loop rate)
+    walk_acc_free: tuple = (5, 6, 7)       # joints (1-based) exempt from the speed-up limit: the wrist (the owner,
+                                           # 2026-12-04 prototype: only its hardware speed cap; the arm node keeps its own)
     walk_acc_scale: float = 1.0            # the step limiter's speed-ups, a share of the arm's own acceleration caps
                                            # (it enforces those: an unlimited command outran its limiter and was
                                            # re-synced to the measured joints, 2026-12-04); 0 = none
@@ -112,6 +114,8 @@ class IkSettings:
             raise ValueError("rest_gain: 0..1")
         if not 0.0 <= self.vel_ff <= 1.0:
             raise ValueError("vel_ff: 0..1")
+        if any(not 1 <= int(j) <= 7 for j in self.walk_acc_free):
+            raise ValueError("walk_acc_free: joint numbers 1..7")
         if self.walk not in ("step", "anvil"):
             raise ValueError(f"walk: step | anvil, not {self.walk!r}")
         if not (math.isfinite(self.gap_half_life) and self.gap_half_life > 0):
@@ -140,6 +144,7 @@ class IkSettings:
         base = {**asdict(self), **PRESETS[preset]} if preset else asdict(self)
         s = IkSettings(**{**base, **d})
         s.max_iterations = int(s.max_iterations)
+        s.walk_acc_free = tuple(int(j) for j in s.walk_acc_free)
         s.rest_q = {k: [float(x) for x in v] for k, v in s.rest_q.items()}
         return s.check()
 
@@ -435,7 +440,10 @@ class IkController(QPController):
         lim = vm * dt
         if self.ik.walk_acc_scale > 0:
             a = acc * self.ik.walk_acc_scale
-            lim = np.minimum(lim, (np.where(np.sign(dq) == np.sign(qd_m), np.abs(qd_m), 0.0) + a * dt) * dt)
+            acc_lim = (np.where(np.sign(dq) == np.sign(qd_m), np.abs(qd_m), 0.0) + a * dt) * dt
+            free = np.zeros(n, bool)
+            free[[j - 1 for j in self.ik.walk_acc_free if j <= n]] = True
+            lim = np.where(free, lim, np.minimum(lim, acc_lim))
         room = np.where(dq > 0, hi - q_cmd, q_cmd - lo)                 # to the range in the step's direction
         lim = np.minimum(lim, np.maximum(room, 0.0))
         s_ = min(s_, float(np.min(lim[nz] / mag[nz])))
