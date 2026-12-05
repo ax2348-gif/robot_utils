@@ -70,6 +70,12 @@ class IkSettings:
     floor: float = 0.09                    # m/s: the walk's floor above the hand speed (Anvil: 0.09, measured)
     tcp_max_mps: float = 1.5               # m/s: the TCP speed cap of the walk (Anvil's OpenArm v2: 1.5)
     vel_ff: float = 1.0                    # share of the hand's twist (through J) sent as the velocity reference
+    # the feedforward faded in with the fingertips' speed (the owner, 2026-12-04: fine manipulation wants none, fast
+    # moves want all): scale = logistic((speed - ff_mid) / ff_width), renormalized to 0 at rest and 1 when fast; speed =
+    # the fingertips' linear speed relative to the base (the gripper's own fingertip point: robots/grippers.py, end_link's
+    # origin, -tcp from the TCP), so a wrist turn counts by how fast it moves the tips. ff_mid 0: always full
+    ff_mid: float = 0.10                   # m/s: half the feedforward here
+    ff_width: float = 0.03                 # m/s: the transition (27 % to 73 % across ff_mid +- ff_width)
     k_base: float = 2.0                    # 1/s: base pose / heading error gain
     # the base's position dead zone (m): replaces the hint's own `tol` (quest_teleop sends 0.10 m, the WBC's); and
     # the hint's linear velocity feedforward is zero below base_ff_min (m/s): head sway while clutched no longer
@@ -99,7 +105,9 @@ class IkSettings:
             raise ValueError("rest_gain: 0..1")
         if not 0.0 <= self.vel_ff <= 1.0:
             raise ValueError("vel_ff: 0..1")
-        for k in ("k_base", "base_deadzone_m", "base_ff_min", "base_ff_min_omega", "walk_acc_scale"):
+        if not (math.isfinite(self.ff_width) and self.ff_width > 0):
+            raise ValueError("ff_width: finite and > 0")
+        for k in ("k_base", "base_deadzone_m", "base_ff_min", "base_ff_min_omega", "walk_acc_scale", "ff_mid"):
             v = getattr(self, k)
             if not (math.isfinite(v) and v >= 0):
                 raise ValueError(f"{k}: finite, >= 0")
@@ -166,6 +174,16 @@ class IkResult:
 
 def _pose_error(T: pin.SE3, p, R) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(p, float) - T.translation, pin.log3(np.asarray(R, float) @ T.rotation.T)
+
+
+def ff_scale(speed: float, mid: float, width: float) -> float:
+    """The feedforward share for a hand speed: a logistic about ``mid`` of width ``width``, renormalized so a still hand
+    gets exactly 0 and a fast one 1; ``mid`` <= 0: 1."""
+    if mid <= 0:
+        return 1.0
+    s0 = 1.0 / (1.0 + math.exp(mid / width))
+    s = 1.0 / (1.0 + math.exp(-(speed - mid) / width))
+    return max(0.0, (s - s0) / (1.0 - s0))
 
 
 def _fk(m, q: np.ndarray, *ees: str) -> None:
@@ -472,6 +490,7 @@ class IkController(QPController):
         q_full = m.config(snap.base, arms)
         _fk(m, q_full, name)
         p_cmd = np.array(m.data.oMf[m.tcp[name]].translation)
+        R_cmd = np.array(m.data.oMf[m.tcp[name]].rotation)
         v_lim = self._hand_speed(snap, e, p_cmd) + s.floor
         dq = qa - q_cmd
         scale = self._chord_scale(snap.base, arms, name, q_cmd, dq, v_lim * dt) if np.any(dq) else 1.0
@@ -524,8 +543,14 @@ class IkController(QPController):
         # the 2026-12-04 shake); the position command and kp correct every error. Within the joint speed caps
         qd = np.zeros(n)
         if s.vel_ff > 0:
+            tw = self._hand_twist(snap, e, p_cmd)
+            # the fingertips (end_link's origin, -tcp from the TCP in its axes), at the commanded TCP's orientation
+            r_tip = R_cmd @ -np.asarray(m.ees[name].tcp, float)
+            speed = float(np.linalg.norm(tw[:3] + np.cross(tw[3:], r_tip)))
+            k = s.vel_ff * ff_scale(speed, s.ff_mid, s.ff_width)
+            diag.setdefault("ff_scale", {})[name] = k
             J = m.jacobian(q_full, name)[:, m.arm_v[name]]
-            qd = s.vel_ff * (_damped_pinv(J, s.damping_lambda_sq) @ self._hand_twist(snap, e, p_cmd))
+            qd = k * (_damped_pinv(J, s.damping_lambda_sq) @ tw) if k > 0 else qd
             big = float(np.max(np.abs(qd) / vm))
             if big > 1.0:
                 qd /= big

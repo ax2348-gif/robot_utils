@@ -7,7 +7,7 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-from robot_utils.nodes.ik_teleop.control import IkController, IkSettings, solve_ik
+from robot_utils.nodes.ik_teleop.control import IkController, IkSettings, ff_scale, solve_ik
 
 POSTURE = [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
 
@@ -330,7 +330,7 @@ def test_velocity_feedforward_is_the_hand_twist_through_the_jacobian(wmodel):
     for _ in range(20):
         out = r.step(goal)
         assert np.allclose(out.qd["arm_right"], 0.0)          # the walk moves the command; no feedforward
-    r = Rig(wmodel)
+    r = Rig(wmodel, IkSettings(ff_mid=0.0))                  # the full feedforward (no speed fade)
     tw = np.array([0.0, 0.15, 0.0, 0.0, 0.0, 0.0])
     for k in range(30):
         out = r.step({"arm_right": (T0.translation + np.array([0, 0.15 * k * 0.01, 0]), T0.rotation, tw, 1, 0.0),
@@ -339,3 +339,42 @@ def test_velocity_feedforward_is_the_hand_twist_through_the_jacobian(wmodel):
     J = m.jacobian(m.config(tuple(r.base), r.q), "arm_right")[:, m.arm_v["arm_right"]]
     v = J @ out.qd["arm_right"]
     assert np.linalg.norm(v[:3] - tw[:3]) < 0.01 and np.linalg.norm(v[3:]) < 0.02, v
+
+
+def test_feedforward_fades_in_with_hand_speed():
+    """The feedforward share: exactly 0 for a still hand, half at ff_mid, near full well above it, monotone; ff_mid 0
+    is always full (the owner, 2026-12-04: fine manipulation wants none, fast moves all)."""
+    assert ff_scale(0.0, 0.10, 0.03) == 0.0
+    assert abs(ff_scale(0.10, 0.10, 0.03) - 0.5) < 0.02
+    assert ff_scale(0.25, 0.10, 0.03) > 0.99 and ff_scale(0.03, 0.10, 0.03) < 0.1
+    v = np.linspace(0, 0.5, 51)
+    assert np.all(np.diff([ff_scale(x, 0.10, 0.03) for x in v]) >= 0)
+    assert ff_scale(0.0, 0.0, 0.03) == 1.0
+
+
+def test_slow_hand_gets_little_feedforward_fast_hand_full(wmodel):
+    T0 = None
+    out = {}
+    for speed in (0.02, 0.4):
+        r = Rig(wmodel)
+        T0 = r.tcp("arm_right")
+        tw = np.array([0.0, speed, 0.0, 0.0, 0.0, 0.0])
+        for k in range(20):
+            o = r.step({"arm_right": (T0.translation + np.array([0, speed * k * 0.01, 0]), T0.rotation, tw, 1, 0.0),
+                        "arm_left": None})
+        J = wmodel.jacobian(wmodel.config(tuple(r.base), r.q), "arm_right")[:, wmodel.arm_v["arm_right"]]
+        out[speed] = float(np.linalg.norm((J @ o.qd["arm_right"])[:3])) / speed
+    assert out[0.02] < 0.05 and out[0.4] > 0.95, out
+
+
+def test_wrist_turn_counts_by_fingertip_speed(wmodel):
+    """A pure wrist turn (the TCP is the wrist centre: v = 0) at 1 rad/s moves the fingertips 0.2026 m out at ~0.2 m/s:
+    well above ff_mid, so the feedforward is (nearly) full; at 0.1 rad/s the tips move 2 cm/s: almost none."""
+    out = {}
+    for w in (0.1, 1.0):
+        r = Rig(wmodel)
+        T0 = r.tcp("arm_right")
+        tw = np.array([0.0, 0.0, 0.0, 0.0, 0.0, w])
+        o = r.step({"arm_right": (T0.translation, T0.rotation, tw, 1, 0.0), "arm_left": None})
+        out[w] = o.diag["ff_scale"]["arm_right"]
+    assert out[0.1] < 0.1 and out[1.0] > 0.9, out

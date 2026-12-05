@@ -106,3 +106,10 @@ recording): still, 0 mm/s p50 and 13-16 mm/s p95; between datagrams it changes 3
 angular part 0.5 rad/s p95. quest_teleop's `twist_source` `native` (from the next grip) takes the hand's part from
 the controllers' own velocity instead (no window lag; needs a headset build that sends it). **The elbow default is
 `anvil`** (the owner, 2026-12-04: it works better).
+
+**Speed fade (2026-12-04, the owner):** the feedforward is scaled by `ff_scale(speed) = (σ((speed − ff_mid) / ff_width) −
+σ(−ff_mid / ff_width)) / (1 − σ(−ff_mid / ff_width))`, σ the logistic: exactly 0 for a still hand, ½ at `ff_mid`
+(0.10 m/s), ~1 above `ff_mid` + 3 `ff_width` (0.03 m/s); speed = the fingertips' linear speed from the relative hand
+twist, `|v + ω × R (−tcp)|`: the gripper's own fingertip point (`robots/grippers.py`: end_link's origin, 0.2026 m
+ahead of the OpenArm's wrist-centre TCP), so a wrist turn counts by how fast it moves the tips. Fine manipulation gets (almost) no velocity reference,
+fast moves keep up. `ff_mid` 0: always full. `diag.ff_scale` per arm.
