@@ -105,19 +105,25 @@ class Stiction:
     def _integral(self, e: np.ndarray, wv: np.ndarray, dt: float) -> np.ndarray:
         """The integral term: toward the command at i_max / i_time once |e| exceeds 2 e_on (linear from e_on, none
         inside one encoder count: quantization cannot feed it), only while the joint is still (the boost's velocity
-        fade: motion lag never winds it up); bounded to +-i_max in either direction (it may also adjust down); with
-        ``i_shrink`` scaled each tick by min(1, |e_t| / |e_t-1|), so it drains as the joint closes on its command and
-        is 0 at zero error."""
+        fade: motion lag never winds it up); bounded to +-i_max in either direction (it may also adjust down).
+
+        Per tick, in order: (1) ``i_shrink``: scaled by |e| / e_ref when the error has fallen at least 2 e_on (two
+        encoder counts) below its reference, or to zero counts; e_ref follows the error up and resets after a shrink,
+        so a one-count flicker of a still joint's error does nothing (2026-12-05: the plain |e_t| / |e_t-1| cut it by a
+        third or more 2-9 times a second at rest) and zero error leaves no windup; (2) scaled by the velocity fade, so
+        it drops as soon as the joint starts to slip (the release of static friction overshot); (3) integrated."""
         e = np.where(np.isfinite(e), e, 0.0)
-        if self._i is None:
-            self._i, self._e_prev = np.zeros_like(e), np.abs(e)
         ae = np.abs(e)
+        if self._i is None:
+            self._i, self._e_prev = np.zeros_like(e), ae.copy()
         if self.i_shrink:
-            ratio = np.where(self._e_prev > 0, np.minimum(1.0, ae / np.maximum(self._e_prev, 1e-12)), 1.0)
-            self._i = self._i * ratio
+            drop = (self._e_prev - ae >= 2 * self.e_on - 1e-9) | (ae < 0.5 * self.e_on)
+            ratio = np.where(drop & (self._e_prev > 0), ae / np.maximum(self._e_prev, 1e-12), 1.0)
+            self._i = self._i * np.minimum(ratio, 1.0)
+            self._e_prev = np.where(drop | (ae > self._e_prev), ae, self._e_prev)
+        self._i = self._i * wv
         rate = np.clip((ae - self.e_on) / np.maximum(self.e_on, 1e-12), 0.0, 1.0) * wv
         self._i = np.clip(self._i + np.sign(e) * rate * self.i_max / self.i_time * dt, -self.i_max, self.i_max)
-        self._e_prev = ae
         return self._i
 
     def public(self) -> dict:

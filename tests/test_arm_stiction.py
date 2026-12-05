@@ -186,6 +186,26 @@ def test_integral_shrinks_with_the_error_and_resets():
     assert s._i is None and np.allclose(s(np.zeros(2), z, z), 0)
 
 
+def test_integral_ignores_one_count_flicker_and_drops_on_motion():
+    """A still joint's error flickering by one count does not shrink it (two counts or zero counts do); it drops by the
+    velocity fade as soon as the joint moves (the slip after breakaway)."""
+    s, z = law(i_max=np.array([0.2, 0.2]), i_time=0.1), np.zeros(2)
+    for _ in range(20):
+        s(np.array([0.0012, 0.0012]), z, z)                                  # 3 counts, still: winds to the bound
+    assert np.allclose(s._i, 0.2)
+    s(np.array([0.0008, 0.0012]), z, z)                                      # one count down: no shrink
+    assert np.allclose(s._i, 0.2)
+    s(np.array([0.0004, 0.0012]), z, z)                                      # two below the reference: 1/3 left
+    assert s._i[0] == pytest.approx(0.2 * 0.4 / 1.2, abs=1e-9)
+    s(np.array([0.0, 0.0012]), z, z)                                         # zero counts: cleared
+    assert s._i[0] == 0
+    m = law(i_max=np.array([0.2, 0.2]), i_time=0.1)
+    for _ in range(20):
+        m(np.array([0.0012, 0.0012]), z, z)
+    m(np.array([0.0012, 0.0012]), z, np.array([0.5, 0.0]))                   # joint 1 slips (v_tau 0: instant)
+    assert m._i[0] == pytest.approx(0.0) and m._i[1] == pytest.approx(0.2)
+
+
 def test_integral_config():
     raw = {"torque": [0.5, 0.5], "i_max": [0.15, 0.15], "i_time": 0.2}
     s = Stiction.from_config(raw, 2)
@@ -238,7 +258,7 @@ def step_holds(w, law_, n_steps=24, step=0.0025, hold=0.3, seed=0):
 
 def test_integral_term_settles_holds_without_hunting(world):
     """In the dynamic sim: the boost alone leaves the holds short of the command (friction above it); with the
-    integral term (0.3 x friction, 0.2 s, shrinking with the error) the hold-end error drops and the error does not
+    integral term (0.3 x friction, 0.1 s, shrinking with the error, dropping on motion) the hold-end error drops and the error does not
     hunt (no sign reversals beyond 2 counts)."""
     import yaml
 
@@ -247,7 +267,8 @@ def test_integral_term_settles_holds_without_hunting(world):
     raw = yaml.safe_load(resolve_file(robots.load("openarm_bimanual").arm("arm_left").hw).read_text())["stiction"]
     friction = np.array(raw["torque"]) / 0.8                                  # the file's boost is 0.8 x the friction
     end0, flips0 = step_holds(world, Stiction.from_config(raw, 7))
-    end1, flips1 = step_holds(world, Stiction.from_config({**raw, "i_max": (0.3 * friction).tolist(), "i_time": 0.2}, 7))
+    end1, flips1 = step_holds(world, Stiction.from_config({**raw, "i_max": (0.3 * friction).tolist(), "i_time": 0.1,
+                                                            "v_tau": 0.02}, 7))
     print(f"\nhold-end error p50 mrad: boost {np.round(end0 * 1e3, 2)}, + integral {np.round(end1 * 1e3, 2)}; "
           f"error reversals /s: {np.round(flips0, 1)} -> {np.round(flips1, 1)}")
     assert np.median(end1[:4]) < np.median(end0[:4])                         # J1-J4 settle closer

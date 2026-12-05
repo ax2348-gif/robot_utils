@@ -87,8 +87,12 @@ Each tick:
    joint (`j<i>_tau_s`, in `tau_est`); `GET /gains` `stiction`. **Integral term** (optional, `i_max` per joint;
    2026-12-05 prototype): toward the command at `i_max / i_time` (0.2 s) once `|e|` exceeds 2 `e_on` (none inside
    one count), only while the joint is still (the boost's velocity fade), bounded to ±`i_max` in either direction
-   (≈ 0.3 × the measured static friction), and with `i_shrink` scaled each tick by min(1, |e_t| / |e_t−1|): it drains
-   as the joint closes on its command, 0 at zero error (no windup). In the stream with the boost (`j<i>_tau_s`). Why:
+   (≈ 0.3 × the measured static friction); with `i_shrink` scaled by |e| / e_ref when the error has fallen two
+   encoder counts below its reference (or to zero counts): it drains as the joint closes on its command, 0 at zero
+   error (no windup), and a one-count flicker of a still joint's error does nothing (the plain |e_t| / |e_t−1| cut it
+   2–9 times a second at rest on the robot); and scaled by the velocity fade each tick, so it drops as the joint
+   starts to slip (scan 4: boost and integral were already ~0 when a joint crossed its command; the overshoot is the
+   slip's momentum). In the stream with the boost (`j<i>_tau_s`). Why:
    the step scans (tools/sysid/arm_step_scan.py) left J1–J4 parked 1.2–1.5 mrad short inside the friction band. Sim
    (Anvil's friction, 0.3 s holds after steps): hold-end error 2.5 / 2.8 / 2.5 / 5.0 → 1.0 / 1.6 / 1.4 / 1.6 mrad on
    J1–J4, no hunting.
