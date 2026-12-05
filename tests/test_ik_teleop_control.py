@@ -318,7 +318,7 @@ def test_step_limiter_never_crosses_the_solution(wmodel):
 def test_step_limiter_gap_halves_per_half_life(wmodel):
     """A small still offset (no limit binds): the hand's gap (TCP to target) halves every gap_half_life."""
     hl = 0.1
-    r = Rig(wmodel, IkSettings(gap_half_life=hl))
+    r = Rig(wmodel, IkSettings(gap_half_life=hl, floor=1e-6))      # the exponential alone (no floor-walk boost)
     T0 = r.tcp("arm_right")
     goal = {"arm_right": (T0.translation + [0.0, 0.004, 0.0], T0.rotation), "arm_left": None}
     gap = []
@@ -426,3 +426,22 @@ def test_wrist_turn_counts_by_fingertip_speed(wmodel):
         o = r.step({"arm_right": (T0.translation, T0.rotation, tw, 1, 0.0), "arm_left": None})
         out[w] = o.diag["ff_scale"]["arm_right"]
     assert out[0.1] < 0.1 and out[1.0] > 0.9, out
+
+
+def test_step_limiter_crosses_small_gaps_at_once(wmodel):
+    """Anvil's floor walk added to the step: a gap within floor dt of joint-origin motion is crossed as fast as the
+    speed-up limit allows from rest (the exponential alone takes several half-lives); a larger one closes at least at
+    the floor speed."""
+    def ticks_to_close(floor, off):
+        r = Rig(wmodel, IkSettings(floor=floor, residual_m=1e-6, residual_rad=1e-6))   # a sub-mm move is solved
+        T0 = r.tcp("arm_right")
+        goal = {"arm_right": (T0.translation + off, T0.rotation), "arm_left": None}
+        for k in range(200):
+            r.step(goal)
+            if np.linalg.norm(r.tcp("arm_right").translation - goal["arm_right"][0]) < 2e-5:
+                return k + 1
+        return 200
+    small = np.array([0.0, 0.0005, 0.0])
+    assert ticks_to_close(0.09, small) <= 6 and ticks_to_close(1e-6, small) > 20    # from rest: the speed-up limit
+    big = np.array([0.0, 0.03, 0.0])
+    assert ticks_to_close(0.09, big) < ticks_to_close(1e-6, big)

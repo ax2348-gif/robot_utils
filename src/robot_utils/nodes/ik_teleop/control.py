@@ -510,11 +510,15 @@ class IkController(QPController):
             dq = e0 * scale
         else:
             # the step limiter (the owner's, 2026-12-04): the hand's own motion plus a share of the gap, the gap
-            # halving every gap_half_life; within the joint speed caps, speed-ups within the arm's acceleration caps
+            # halving every gap_half_life, plus Anvil's floor walk; within the joint speed caps, speed-ups within the arm's acceleration caps
             # (from its measured joint velocity; slowing down never limited); last, at most the gap either way: it lands on the
             # solution and never crosses it (moving with a reversing hand is allowed: the gap still shrinks by c)
             c = 1.0 - 0.5 ** (dt / s.gap_half_life)
-            dq = np.clip(qd_hand * dt + c * e0, -vm * dt, vm * dt)
+            # + Anvil's floor walk as a boost along the gap (every joint origin within floor dt, at most the gap): a
+            # small gap is crossed in one tick when the bounds allow, a large one closes at least at the floor speed
+            # (the exponential alone slows down as the gap shrinks)
+            walk = e0 * (self._chord_scale(snap.base, arms, name, q_cmd, e0, s.floor * dt) if np.any(e0) else 0.0)
+            dq = np.clip(qd_hand * dt + c * e0 + walk, -vm * dt, vm * dt)
             if s.walk_acc_scale > 0:
                 # speed-ups from the arm's measured joint velocity (its state, not a cached command): at most
                 # (|qd| + a dt) dt in the direction it already moves, a dt^2 against it (a reversal starts from 0)

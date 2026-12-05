@@ -119,7 +119,9 @@ fast moves keep up. `ff_mid` 0: always full. `diag.ff_scale` per arm.
 How the command follows the IK solution each tick, per joint, with `e0 = q_sol − q_cmd` (the owner's rule):
 
 ```
-step = qd_hand·dt + c·e0            # qd_hand = J⁺ · the relative hand twist (full, not faded); c = 1 − 0.5^(dt / gap_half_life)
+step = qd_hand·dt + c·e0 + walk     # qd_hand = J⁺ · the relative hand twist (full, not faded); c = 1 − 0.5^(dt / gap_half_life);
+                                    # walk = e0 · min(1, floor·dt / chord(e0)): Anvil's floor walk as a boost (every joint
+                                    # origin within floor·dt): small gaps crossed at once, large ones at least at the floor
 step = clip(step, ±v_max·dt)        # the joint speed caps
 |step| ≤ (|qd_meas|⁺ + a·dt)·dt     # speed-ups within walk_acc_scale × the arm's acceleration caps, from the arm's
                                     # measured joint velocity (⁺: in the step's direction; against it from 0); slowing never limited
