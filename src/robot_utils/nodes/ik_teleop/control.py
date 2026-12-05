@@ -50,6 +50,9 @@ ANVIL_LOOP_HZ = 500.0      # Anvil's control loop: their per-step rest_gain is p
 MAX_STEP = math.pi / 4     # rad: no joint moves more than this in one solve step (Anvil)
 FAR = 10.0                 # m: beyond this largest world-axis position error the whole error is scaled to it (Anvil)
 LEAN_TOL = 1e-12           # rad: the lean-vs-limit tolerance (fitted, not an Anvil constant)
+PINV_RCOND = 1e-6          # the exact pseudo-inverse drops directions this singular (relative to the largest)
+STRAIGHT_TOL = 1e-3        # a step the free joints miss by more than this share of it is not taken (the hand stops)
+LIMIT_HOLD = 1e-3          # rad: a joint this close to its range is held when the step pushes it further
 POSTURE_EVERY = 4          # ticks: the human-like attractor's refresh (25 Hz at 100 Hz)
 POSTURE_DEADBAND = 1e-6    # rad: no posture step below this (Anvil, measured)
 # Anvil's OpenArm v2 rest posture (their shipped OpenArm v2 bimanual workcell, ik rest_pose_deg; read 2026-12-03)
@@ -417,6 +420,27 @@ class IkController(QPController):
         v[5] -= bp[2]
         return v
 
+    def _uniform_scale(self, name: str, e: EEState, q_cmd: np.ndarray, dq: np.ndarray, dt: float) -> float:
+        """The largest s in [0, 1] keeping s dq within every joint's speed cap, speed-up limit (walk_acc_scale x the
+        arm's acceleration cap, from its measured velocity: at most (|qd| + a dt) dt in the direction it already
+        moves, a dt^2 against it; slowing down never limited) and range."""
+        s_, n = 1.0, len(dq)
+        vm, acc = self.caps[name]
+        lo, hi = self.m.arm_limits(name)
+        qd_m = np.zeros(n) if e.qd_meas is None else np.nan_to_num(np.asarray(e.qd_meas, float))
+        mag = np.abs(dq)
+        nz = mag > 1e-15
+        if not nz.any():
+            return 1.0
+        lim = vm * dt
+        if self.ik.walk_acc_scale > 0:
+            a = acc * self.ik.walk_acc_scale
+            lim = np.minimum(lim, (np.where(np.sign(dq) == np.sign(qd_m), np.abs(qd_m), 0.0) + a * dt) * dt)
+        room = np.where(dq > 0, hi - q_cmd, q_cmd - lo)                 # to the range in the step's direction
+        lim = np.minimum(lim, np.maximum(room, 0.0))
+        s_ = min(s_, float(np.min(lim[nz] / mag[nz])))
+        return max(0.0, s_)
+
     def _posture_step(self, snap, name, e, q_full, qa, diag, dt) -> np.ndarray:
         """One posture step on the solution, in the tip's null space (module docstring, 2)."""
         m, s = self.m, self.ik
@@ -509,24 +533,71 @@ class IkController(QPController):
                 scale *= s.tcp_max_mps * dt / tcp
             dq = e0 * scale
         else:
-            # the step limiter (the owner's, 2026-12-04): the hand's own motion plus a share of the gap, the gap
-            # halving every gap_half_life, plus Anvil's floor walk; within the joint speed caps, speed-ups within the arm's acceleration caps
-            # (from its measured joint velocity; slowing down never limited); last, at most the gap either way: it lands on the
-            # solution and never crosses it (moving with a reversing hand is allowed: the gap still shrinks by c)
+            # the step limiter (the owner's, 2026-12-04), in Cartesian space so a step is straight at the hand: the
+            # pose gap e (6D, the fingertip metric: rotation counted by how far it moves the tips), every term along it
+            # (the hand's twist projected onto it, the decay, Anvil's floor walk): one scalar lambda, clipped to
+            # [-1, 1] (never crosses the target, never more than the gap away); to the joints through the damped
+            # weighted pseudo-inverse, the null space pulling the elbow toward the IK solution's; then ONE scale for
+            # every joint's limits (speed caps, speed-ups from the measured velocity, range), so a limit slows the
+            # hand along its path instead of bending it (per-joint clipping bent it at joint limits, 2026-12-04)
             c = 1.0 - 0.5 ** (dt / s.gap_half_life)
-            # + Anvil's floor walk as a boost along the gap (every joint origin within floor dt, at most the gap): a
-            # small gap is crossed in one tick when the bounds allow, a large one closes at least at the floor speed
-            # (the exponential alone slows down as the gap shrinks)
-            walk = e0 * (self._chord_scale(snap.base, arms, name, q_cmd, e0, s.floor * dt) if np.any(e0) else 0.0)
-            dq = np.clip(qd_hand * dt + c * e0 + walk, -vm * dt, vm * dt)
-            if s.walk_acc_scale > 0:
-                # speed-ups from the arm's measured joint velocity (its state, not a cached command): at most
-                # (|qd| + a dt) dt in the direction it already moves, a dt^2 against it (a reversal starts from 0)
-                a = self.caps[name][1] * s.walk_acc_scale
-                qd_m = np.zeros(n) if e.qd_meas is None else np.nan_to_num(np.asarray(e.qd_meas, float))
-                lim = (np.where(np.sign(dq) == np.sign(qd_m), np.abs(qd_m), 0.0) + a * dt) * dt
-                dq = np.sign(dq) * np.minimum(np.abs(dq), lim)
-            dq = np.clip(dq, -np.abs(e0), np.abs(e0))
+            r_tip = float(np.linalg.norm(m.ees[name].tcp))
+            wv = np.array([1.0, 1.0, 1.0, r_tip, r_tip, r_tip])            # the fingertip metric's weights
+            ex = np.concatenate([tg.p - p_cmd, pin.log3(np.asarray(tg.R, float) @ R_cmd.T)])
+            ew = wv * ex
+            n2 = float(ew @ ew)
+            lam = 0.0
+            if n2 > 1e-18:
+                lam = float(np.clip(float((wv * tw) @ ew) / n2 * dt + c + min(1.0, s.floor * dt / math.sqrt(n2)),
+                                    -1.0, 1.0))
+            # a joint on its range that the step would push further is held and the rest make up for it (Anvil's
+            # rule in its IK), so a limit never freezes the hand while the others can still move it
+            Jw = wv[:, None] * J
+            xw = wv * (lam * ex)
+            lo, hi = m.arm_limits(name)
+            free = np.ones(n, bool)
+            dq = np.zeros(n)
+            straight = True
+            dqh, dqn = np.zeros(n), np.zeros(n)
+            for _ in range(n):
+                Jf = Jw[:, free]
+                # exact (not damped): the hand's step must point along e, and the elbow's pull must not move the hand
+                Jp = np.linalg.pinv(Jf, rcond=PINV_RCOND)
+                hf = Jp @ xw
+                nx = float(np.linalg.norm(xw))
+                straight = nx < 1e-12 or float(np.linalg.norm(Jf @ hf - xw)) <= STRAIGHT_TOL * nx
+                if not straight:                       # these joints cannot step the hand along e: it stops
+                    hf = np.zeros(int(free.sum()))
+                dqh = np.zeros(n)
+                dqh[free] = hf
+                # held: decided by the hand's part alone (the elbow never takes a joint from the hand)
+                push = free & (((q_cmd >= hi - LIMIT_HOLD) & (dqh > 1e-15)) | ((q_cmd <= lo + LIMIT_HOLD) & (dqh < -1e-15)))
+                if not push.any():
+                    break
+                free &= ~push
+                if not free.any():
+                    dqh = np.zeros(n)
+                    break
+            if free.any():
+                Jf = Jw[:, free]
+                Jp = np.linalg.pinv(Jf, rcond=PINV_RCOND)
+                dqn[free] = (np.eye(int(free.sum())) - Jp @ Jf) @ (c * e0[free])
+            diag.setdefault("step", {})[name] = {"lambda": lam, "gap": math.sqrt(max(n2, 0.0)), "straight": straight,
+                                                 "held": [int(i) + 1 for i in np.flatnonzero(~free)]}
+            # the hand first (its own uniform scale), the elbow's pull only in the headroom left (never slows the hand)
+            scale = self._uniform_scale(name, e, q_cmd, dqh, dt)
+            dq = scale * dqh
+            if np.any(dqn):
+                kn, kl, kh = 1.0, 0.0, 1.0
+                if self._uniform_scale(name, e, q_cmd, dq + dqn, dt) < 1.0:
+                    for _ in range(12):
+                        kn = 0.5 * (kl + kh)
+                        if self._uniform_scale(name, e, q_cmd, dq + kn * dqn, dt) >= 1.0:
+                            kl = kn
+                        else:
+                            kh = kn
+                    kn = kl
+                dq = dq + kn * dqn
         limited = "none"
         lb = self._lead_bounds(name, e, -vm, vm, dt)                  # the lead bound clamps the step
         if lb is not None:

@@ -302,18 +302,68 @@ def _step_run(wmodel, path, settings=None, ticks=200):
     return r, np.array(q), np.array(sol), np.array(steps)
 
 
-def test_step_limiter_never_crosses_the_solution(wmodel):
-    """A hand moving out fast and reversing: per joint the command never ends a tick past the solution it stepped
-    toward (it may move with the hand, away from it, but never across it)."""
-    def path(t):
+def test_step_limiter_never_crosses_the_target(wmodel):
+    """A hand moving out fast and reversing: each tick the command's TCP never ends past this tick's target along the
+    gap it started with (lambda in [-1, 1]; it may move with the hand, never across the target)."""
+    r = Rig(wmodel)
+    T0 = r.tcp("arm_right")
+    worst = 1.0
+    for k in range(200):
+        t = k * 0.01
         x = 0.25 * np.sin(2 * np.pi * 0.8 * t)
-        return np.array([x, 0, 0]), np.array([0.25 * 2 * np.pi * 0.8 * np.cos(2 * np.pi * 0.8 * t), 0, 0])
-    r, q, sol, _ = _step_run(wmodel, path)
-    before = np.vstack([q[:1] * 0 + Rig(wmodel).q["arm_right"], q[:-1]])
-    e0 = sol - before                     # the gap each tick started with
-    e1 = sol - q                          # and ended with
-    assert np.all(e0 * e1 >= -1e-12), np.min(e0 * e1)
+        v = 0.25 * 2 * np.pi * 0.8 * np.cos(2 * np.pi * 0.8 * t)
+        goal = T0.translation + [x, 0, 0]
+        before = r.tcp("arm_right").translation
+        o = r.step({"arm_right": (goal, T0.rotation, np.array([v, 0, 0, 0, 0, 0]), 1, 0.0), "arm_left": None})
+        after = r.tcp("arm_right").translation
+        e0, e1 = goal - before, goal - after
+        if np.linalg.norm(e0) > 1e-4:
+            worst = min(worst, float(e0 @ e1) / float(e0 @ e0))
+        assert -1.0 - 1e-9 <= o.diag["step"]["arm_right"]["lambda"] <= 1.0 + 1e-9
+    assert worst > -0.05, worst                     # (first order: the step is J+ of a straight Cartesian step)
 
+
+def test_capped_step_stays_straight(wmodel):
+    """A 15 cm jump with the speed caps scaled down so they bind: one scale for every joint keeps the hand's step
+    along the gap (per-joint clipping bent it: each capped joint cut alone)."""
+    r = Rig(wmodel)
+    r.ctl.caps["arm_right"] = (r.ctl.caps["arm_right"][0] * 0.1, r.ctl.caps["arm_right"][1])
+    T0 = r.tcp("arm_right")
+    goal = {"arm_right": (T0.translation + [0.08, -0.06, 0.10], T0.rotation), "arm_left": None}
+    cosv = []
+    for _ in range(100):
+        before = r.tcp("arm_right").translation
+        r.step(goal)
+        d, e = r.tcp("arm_right").translation - before, goal["arm_right"][0] - before
+        if np.linalg.norm(d) > 1e-5 and np.linalg.norm(e) > 5e-3:
+            cosv.append(float(d @ e) / (np.linalg.norm(d) * np.linalg.norm(e)))
+    assert len(cosv) > 20 and min(cosv) > 0.98, (len(cosv), min(cosv))
+
+
+def test_a_joint_on_its_range_is_held_and_the_hand_stays_on_the_gap(wmodel):
+    """J1 on its range with the elbow bent, a target that would push it further: J1 is held, the other six step the
+    hand straight along the gap or it stops (the owner, 2026-12-04: never off the gap direction), and J1 never
+    crosses its range."""
+    m = wmodel
+    lo, hi = m.arm_limits("arm_right")
+    q0 = [float(lo[0]) + 0.0005, 0.3, 0.0, 1.2, 0.0, 0.0, 0.0]
+    r = Rig(wmodel, q0=q0)
+    T0 = r.tcp("arm_right")
+    J = m.jacobian(m.config((0, 0, 0), {"arm_right": np.array(q0)}), "arm_right")[:3, m.arm_v["arm_right"]]
+    push = -J[:, 0] / np.linalg.norm(J[:, 0])                  # the direction J1 would move the hand past its limit
+    goal = {"arm_right": (T0.translation + 0.04 * push + [0.0, 0.0, 0.02], T0.rotation), "arm_left": None}
+    gap0 = np.linalg.norm(goal["arm_right"][0] - T0.translation)
+    cosv = []
+    for _ in range(150):
+        before = r.tcp("arm_right").translation
+        o = r.step(goal)
+        d, e = r.tcp("arm_right").translation - before, goal["arm_right"][0] - before
+        if np.linalg.norm(d) > 2e-5 and np.linalg.norm(e) > 1e-3:
+            cosv.append(float(d @ e) / (np.linalg.norm(d) * np.linalg.norm(e)))
+        assert r.q["arm_right"][0] >= lo[0] - 1e-9
+    assert not cosv or min(cosv) > 0.98, min(cosv)
+    print(f"\nheld J1: moved on {len(cosv)} ticks, gap {gap0*1e3:.0f} -> "
+          f"{1e3*np.linalg.norm(goal['arm_right'][0] - r.tcp('arm_right').translation):.0f} mm")
 
 def test_step_limiter_gap_halves_per_half_life(wmodel):
     """A small still offset (no limit binds): the hand's gap (TCP to target) halves every gap_half_life."""

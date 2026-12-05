@@ -116,26 +116,30 @@ fast moves keep up. `ff_mid` 0: always full. `diag.ff_scale` per arm.
 
 ## The step limiter (the default, 2026-12-04; `walk`: `step` | `anvil`)
 
-How the command follows the IK solution each tick, per joint, with `e0 = q_sol − q_cmd` (the owner's rule):
+How the command follows the target each tick (the owner's rule), in Cartesian space so a step is straight at the hand:
 
 ```
-step = qd_hand·dt + c·e0 + walk     # qd_hand = J⁺ · the relative hand twist (full, not faded); c = 1 − 0.5^(dt / gap_half_life);
-                                    # walk = e0 · min(1, floor·dt / chord(e0)): Anvil's floor walk as a boost (every joint
-                                    # origin within floor·dt): small gaps crossed at once, large ones at least at the floor
-step = clip(step, ±v_max·dt)        # the joint speed caps
-|step| ≤ (|qd_meas|⁺ + a·dt)·dt     # speed-ups within walk_acc_scale × the arm's acceleration caps, from the arm's
-                                    # measured joint velocity (⁺: in the step's direction; against it from 0); slowing never limited
-step = clip(step, ±|e0|)            # last: lands on the solution, never crosses it
+e    = target ⊖ command                           6D pose gap (world; position, log-map rotation)
+⟨a,b⟩ = a_p·b_p + r² a_ω·b_ω                      the fingertip metric (r = |tcp|: rotation counted at the tips)
+λ    = ⟨v_hand, e⟩/⟨e, e⟩·dt                      the hand's twist projected onto the gap
+     + c                                          the decay: c = 1 − 0.5^(dt / gap_half_life), 0.1 s
+     + min(1, floor·dt / ‖e‖)                     Anvil's floor walk as a boost (floor 0.09 m/s at the tips)
+λ    = clip(λ, −1, 1)                             never crosses the target, never more than the gap away
+Δq   = J⁺_W (λ e) + N_W c (q_sol − q_cmd)         damped weighted pseudo-inverse; the null space pulls the elbow
+                                                  toward the IK solution's (Anvil's lean lives in q_sol)
+step = s Δq                                       ONE scale s ∈ [0, 1]: every joint within its speed cap, its
+                                                  speed-up limit (walk_acc_scale × the arm's acceleration cap, from
+                                                  the measured velocity; slowing never limited) and its range
 ```
 
-then the lead bound clamp and the joint limits (both only shrink it). With the hand's motion `s` per tick (≈ `qd_hand·dt`)
-the gap after a tick is `(1 − c)·(gap + s) − …`: it halves every `gap_half_life` (0.1 s) however the hand moves, and a
-reversing hand is followed (the command may move with it, away from the solution, never across it). A lagging command
-recovers as fast as the arm's caps allow: Anvil's walk (`walk: anvil`, the `anvil` preset) crawled back at hand speed
-+ 0.09 m/s once the hand slowed. The acceleration block it replaces was buggy (it limited slowing down too and allowed
-the solution's own velocity on top: the command could cross the solution).
+A joint on its range that `Δq` would push further is held and `Δq` re-solved without it (Anvil's rule in its IK),
+so a limit never freezes the hand while the other joints can still move it. Then the lead bound clamp (the contact-force
+net). With one scale a limit slows the hand along its path; the per-joint version it replaces cut each capped joint
+alone and bent the hand's path at joint limits (the 12-04 recording: the command moved off the target's direction,
+cos down to 0.18 at the 10th percentile, mostly with `joint_limit` flagged). Every term of λ lies along `e`, so the
+rule is exact; the part of the hand's motion across `e` enters through the next tick's `e`.
 
-**State:** the controller keeps the last IK solution (the next solve's seed) and reads the arm's state (measured
-joints and velocities) each tick; no cached command drives a decision. (The node framework integrates the command
+**State:** the controller keeps the last IK solution (the next solve's seed and the elbow's reference) and reads the
+arm's state (measured joints and velocities) each tick; no cached command drives a decision. (The node framework integrates the command
 `q_cmd`: the setpoint the MIT loop holds, as for the WBC; the base's rate limit starts from its last commanded twist;
 the human-like elbow mode keeps its swivel filters.)
