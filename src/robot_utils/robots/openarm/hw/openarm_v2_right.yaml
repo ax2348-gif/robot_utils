@@ -31,7 +31,9 @@ rate: 200
 # robot_utils only (RebotArm ignores these keys; nodes/arm/bus.py HardwareBus reads them):
 # - position_source: where the arm node's joint positions come from: feedback = the MIT feedback frames' position
 #   (OpenArm's own driver, openarm_can, uses it); output = the output encoder register (xout, 81, as on the reBot): not
-#   yet checked on these motors (DM8009 / DM4340 firmware may lack it), so feedback is the default here
+#   yet checked on these motors (DM8009 / DM4340 firmware may lack it), so feedback is the default here.
+#   KNOWN PROBLEM (2026-12-05): the design is output-side state and gravity; see README.md "Known problems" before
+#   changing this (never probed; a motor without register 81 faults every read)
 # - verify_mapping: on connect, read every motor's PMAX / VMAX / TMAX (registers 21-23, read only) and refuse to go on
 #   unless they match the model's (a wrong model string scales every MIT frame wrongly)
 position_source: feedback

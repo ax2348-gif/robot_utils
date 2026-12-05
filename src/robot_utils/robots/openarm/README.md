@@ -4,6 +4,24 @@ The arms of the `openarm_bimanual` robot profile (`../openarm_bimanual.yaml`): t
 right, with Anvil's gripper, taken from **Anvil's own OpenArm v2 bimanual URDF**, in our conventions; J1 keeps
 Enactic's window (the one deliberate change). The arm node also drives the real arms ("Running the real arm").
 
+## Known problems
+
+- **Joint state and gravity use the MOTOR-side position, not the output encoder** (open, 2026-12-05; not being
+  fixed yet). The design is output-side proprioception: the arm node reads Damiao's output-shaft register 81 (`xout`)
+  for `q` when `position_source: output` (the reBot's setting; motorbridge_2ec f6954e6 made the read cheap, rebot_ctl
+  33f5768 / afd97f0 and the arm node 344d07c / 7148a16 wired it, gravity included). Both OpenArm hardware files set
+  `position_source: feedback` (3d2e464, 2026-11-27, the day the arms arrived: "OpenArm's own driver uses it", register
+  81 "not yet checked on these motors"); it was never tried. So `q == q_mot`: gravity compensation
+  (`kin.gravity(r.q)`), the IK / track seed, FK, the joint stream's lead check and the state sent to the WBC /
+  ik_teleop all see the motor encoder, gearbox backlash invisible. Every OpenArm tuning since (gains, the gravity
+  `tau_scale` fit, the stiction boost and its integral term, the 2026-12-05 step scans) was measured on it.
+  **Unknown:** whether these DM8009 / DM4340 / DM4310 joints are 2EC (dual encoder) variants (the gripper's
+  DM-J4310-2EC is), whether their firmware answers register 81, whether `xout` is a real second encoder, and whether
+  its zero matches. **Before switching:** a read-only probe (status refreshes and register 80 / 81 reads only, the
+  arm's node stopped, the arm supported: it goes limp) comparing `xout` with the feedback position while each joint is
+  moved by hand; a motor that does not answer 81 would fault every read (no silent fallback); a constant output/motor
+  offset would become a standing hold error; then re-check the gravity fit and the stiction settings.
+
 ## Running the real arm
 
 The arm node drives a real OpenArm through rebot_ctl's RebotArm from the arm's hardware file (`hw/`, named by the
