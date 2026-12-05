@@ -29,10 +29,12 @@ gripper: anvil
 # hand moves waited on J1 / J4 at 2 rad/s (the hand needs ~3-5 rad/s at the shoulder). Speeds and accelerations only:
 # the MIT gains, the torque limits and the lead bound are unchanged
 joint_vel: [5.0, 5.0, 3.5, 3.5, 8.0, 8.0, 8.0]
-joint_acc: [30.0, 30.0, 30.0, 30.0, 80.0, 80.0, 80.0]
+# TEMPORARY (2026-12-04, the owner's test): acceleration effectively unlimited; the speed caps and the WBC/IK lead
+# bound keep basic safety. Was [30, 30, 30, 30, 80, 80, 80] (hard and soft). Revert after the test.
+joint_acc: [10000.0, 10000.0, 10000.0, 10000.0, 10000.0, 10000.0, 10000.0]
 # the default soft acceleration caps: the hard ones (the reBot's default is half; here the arm node's own limit held
 # back a joint on 11-14 % of the WBC's servo ticks, a second lag on a profile already planned within the caps)
-joint_acc_soft: [30.0, 30.0, 30.0, 30.0, 80.0, 80.0, 80.0]
+joint_acc_soft: [10000.0, 10000.0, 10000.0, 10000.0, 10000.0, 10000.0, 10000.0]
 # the arm node's jam detection: |measured torque - gravity model| bands (N m per joint): ESTIMATES, scaled from the
 # reBot's draft bands (1.0-4.0 N m on its DM4340 joints, 0.6-0.8 on its DM4310s) by the motors' torque
 jam_bands: [12.0, 12.0, 8.0, 8.0, 3.0, 3.0, 3.0]   # raised 2026-12-01 with the WBC's lead_torque (12 / 4.5 Nm), below it
