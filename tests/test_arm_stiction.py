@@ -148,3 +148,107 @@ def test_slow_commands_track_with_the_boost_without_trembling(world):
     assert ramp1[:4].max() < 0.5 * ramp0[:4].max()         # with: well under half
     assert np.all(ramp1 < 0.0065) and np.all(end1 < 0.005)
     assert jumps.max() < 1.0                               # no tremble: the old gate on the raw |qd| flipped 22-29 / s
+
+
+# -- the integral term (2026-12-05 prototype) --------------------------------------------------------------------------
+
+def test_integral_rate_bound_deadband_and_velocity_gate():
+    """Toward the command at i_max / i_time beyond 2 e_on (none inside one count), bounded both ways, only while still."""
+    s, z = law(i_max=np.array([0.2, 0.1]), i_time=0.2, i_shrink=False), np.zeros(2)
+    e = np.array([0.002, -0.002])                                            # beyond 2 e_on: full rate
+    boost = law()(e, z, z)
+    out = [s(e, z, z) - boost for _ in range(10)]                            # 0.1 s: half of i_max
+    assert np.allclose(out[-1], [0.1, -0.05], atol=1e-9)
+    for _ in range(30):
+        last = s(e, z, z) - boost
+    assert np.allclose(last, [0.2, -0.1])                                    # bounded at i_max
+    s2 = law(i_max=np.array([0.2, 0.1]), i_shrink=False)
+    assert np.allclose(s2(np.array([0.0003, 0.0003]), z, z), 0)              # inside one count: never integrates
+    s3 = law(i_max=np.array([0.2, 0.1]), i_shrink=False)
+    for _ in range(10):
+        moving = s3(e, z, np.array([0.5, 0.5]))                              # above v_off: no boost, no integration
+    assert np.allclose(moving, 0)
+
+
+def test_integral_shrinks_with_the_error_and_resets():
+    """I *= min(1, |e_t| / |e_t-1|): half the error, half the integral; zero error, zero integral; never grows by it."""
+    s, z = law(i_max=np.array([0.2, 0.2]), i_time=0.2), np.zeros(2)
+    e = np.array([0.002, 0.002])
+    for _ in range(40):
+        s(e, z, z)
+    i_full = s._i.copy()
+    assert np.allclose(i_full, 0.2)
+    s(np.array([0.001, 0.002]), z, z)                                        # joint 1's error halves
+    assert abs(s._i[0] - 0.1 - 0.2 / 0.2 * 0.01 * 1.0) < 1e-9                # halved, then this tick's integration
+    s(np.array([0.0, 0.003]), z, z)                                          # zero error: no windup left
+    assert s._i[0] == 0 and s._i[1] == pytest.approx(0.2)                    # a growing error never scales it up
+    s.reset()
+    assert s._i is None and np.allclose(s(np.zeros(2), z, z), 0)
+
+
+def test_integral_config():
+    raw = {"torque": [0.5, 0.5], "i_max": [0.15, 0.15], "i_time": 0.2}
+    s = Stiction.from_config(raw, 2)
+    assert np.allclose(s.i_max, 0.15) and s.i_shrink and s.public()["i_max"] == [0.15, 0.15]
+    assert Stiction.from_config({"torque": [0.5, 0.5]}, 2).i_max is None     # off unless configured
+    with pytest.raises(ValueError):
+        Stiction.from_config({**raw, "i_time": 0}, 2)
+    with pytest.raises(ValueError):
+        Stiction.from_config({**raw, "i_max": [-1, 0.1]}, 2)
+
+
+def step_holds(w, law_, n_steps=24, step=0.0025, hold=0.3, seed=0):
+    """The step scan in the dynamic sim (Anvil's friction, the robot's sensing): every joint stepped by ``step`` rad,
+    held ``hold`` s, n_steps out then back. Returns per joint: (error at each hold's end, p50; sign reversals of the
+    error per second during holds, beyond 2 counts: hunting)."""
+    rng = np.random.default_rng(seed)
+    w.load_scene([])
+    w.reset()
+    for a in ("arm_left", "arm_right"):
+        w.arm_op("enable", {}, a)
+    ix, ixo = w.arm_ix["arm_left"], w.arm_ix["arm_right"]
+    qo = w.d.qpos[ixo.q].copy()
+    dirn = np.array([0.6, -0.5, 0.4, -0.8, 0.5, -0.4, 0.6]) / 0.8
+    q0, prev = w.d.qpos[ix.q].copy(), None
+    seqk = list(range(1, n_steps + 1)) + list(range(n_steps - 1, -1, -1))
+    ticks = int(round(hold / 0.01))
+    ends, errs = [], []
+    for k in seqk:
+        qc = q0 + dirn * step * k
+        for t in range(ticks):
+            q, qd = w.d.qpos[ix.q].copy(), w.d.qvel[ix.v].copy()
+            reading = (np.round(q / Q_STEP) * Q_STEP,
+                       (np.floor((qd + rng.normal(0, 1, 7) * QD_NOISE) / QD_STEP) + 0.5) * QD_STEP)
+            qr, vr = prev if prev is not None else reading
+            prev = reading
+            tb = law_(qc, qr, vr) if law_ else np.zeros(7)
+            w.arm_op("send", {"q": qc.tolist(), "qd": [0.0] * 7, "kp": KP.tolist(), "kd": KD.tolist(),
+                              "tau": (w.d.qfrc_bias[ix.v] + tb).tolist()}, "arm_left")
+            w.arm_op("send", {"q": qo.tolist(), "qd": [0.0] * 7, "kp": KP.tolist(), "kd": KD.tolist(),
+                              "tau": w.d.qfrc_bias[ixo.v].tolist()}, "arm_right")
+            w.step(10)
+            if t >= 10:
+                errs.append(qc - w.d.qpos[ix.q])
+        ends.append(np.abs(qc - w.d.qpos[ix.q]))
+    E = np.array(errs)
+    big = np.abs(E) > 2 * Q_STEP
+    flips = ((np.sign(E[1:]) != np.sign(E[:-1])) & big[1:] & big[:-1]).sum(0) / (len(E) / 100)
+    return np.median(np.array(ends), 0), flips
+
+
+def test_integral_term_settles_holds_without_hunting(world):
+    """In the dynamic sim: the boost alone leaves the holds short of the command (friction above it); with the
+    integral term (0.3 x friction, 0.2 s, shrinking with the error) the hold-end error drops and the error does not
+    hunt (no sign reversals beyond 2 counts)."""
+    import yaml
+
+    from robot_utils import robots
+    from robot_utils.nodes.description.model import resolve_file
+    raw = yaml.safe_load(resolve_file(robots.load("openarm_bimanual").arm("arm_left").hw).read_text())["stiction"]
+    friction = np.array(raw["torque"]) / 0.8                                  # the file's boost is 0.8 x the friction
+    end0, flips0 = step_holds(world, Stiction.from_config(raw, 7))
+    end1, flips1 = step_holds(world, Stiction.from_config({**raw, "i_max": (0.3 * friction).tolist(), "i_time": 0.2}, 7))
+    print(f"\nhold-end error p50 mrad: boost {np.round(end0 * 1e3, 2)}, + integral {np.round(end1 * 1e3, 2)}; "
+          f"error reversals /s: {np.round(flips0, 1)} -> {np.round(flips1, 1)}")
+    assert np.median(end1[:4]) < np.median(end0[:4])                         # J1-J4 settle closer
+    assert flips1.max() <= flips0.max() + 0.5                                # no hunting added

@@ -389,6 +389,9 @@ class StictionOut(BaseModel):
     v_still: float = Field(description="The low-passed |qd| below this: full (rad/s).")
     v_off: float = Field(description="Above this: none (rad/s).")
     v_tau: float = Field(description="The |qd| low-pass time constant (s).")
+    i_max: Optional[list[float]] = Field(None, description="Per joint: the integral term's bound (Nm); null: none.")
+    i_time: Optional[float] = Field(None, description="The integral term: s from 0 to i_max at full rate.")
+    i_shrink: Optional[bool] = Field(None, description="The integral term scaled by min(1, |e_t| / |e_t-1|) each tick.")
 
 
 class GainsOut(BaseModel):

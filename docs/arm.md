@@ -84,7 +84,14 @@ Each tick:
    of error before a joint moved (the OpenArm's hand stalled ~6 mm short of fine moves, 2026-12-02); a first version
    gated on the raw `|qd|` (quantized, never 0, noisy) flipped 10–23 times a second: a tremble. Sim with Anvil's
    friction and the robot's sensing: slow ramps 0.013–0.027 → ~0.003 rad (J4 0.0055), no torque jumps. Streamed per
-   joint (`j<i>_tau_s`, in `tau_est`); `GET /gains` `stiction`.
+   joint (`j<i>_tau_s`, in `tau_est`); `GET /gains` `stiction`. **Integral term** (optional, `i_max` per joint;
+   2026-12-05 prototype): toward the command at `i_max / i_time` (0.2 s) once `|e|` exceeds 2 `e_on` (none inside
+   one count), only while the joint is still (the boost's velocity fade), bounded to ±`i_max` in either direction
+   (≈ 0.3 × the measured static friction), and with `i_shrink` scaled each tick by min(1, |e_t| / |e_t−1|): it drains
+   as the joint closes on its command, 0 at zero error (no windup). In the stream with the boost (`j<i>_tau_s`). Why:
+   the step scans (tools/sysid/arm_step_scan.py) left J1–J4 parked 1.2–1.5 mrad short inside the friction band. Sim
+   (Anvil's friction, 0.3 s holds after steps): hold-end error 2.5 / 2.8 / 2.5 / 5.0 → 1.0 / 1.6 / 1.4 / 1.6 mrad on
+   J1–J4, no hunting.
 5. One MIT frame per motor; the gripper's own command (below) unless it is in damping.
 6. Publish one state row.
 

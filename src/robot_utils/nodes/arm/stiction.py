@@ -6,7 +6,8 @@ the motor-side velocity ``qd``::
 
     tau_i = torque_i * sign(e_i) * clip((|e_i| - e_on_i) / (e_full_i - e_on_i), 0, 1) * (1 - s((v_i - v_still) / (v_off - v_still)))
 
-``v`` the |qd| reading low-passed (first order, ``v_tau``), ``s`` the smoothstep. Linear in the error from ``e_on`` (one
+``v`` the |qd| reading low-passed (first order, ``v_tau``), ``s`` the smoothstep. Optional integral term (``i_max``,
+2026-12-05 prototype): ``_integral``, added to the boost. Linear in the error from ``e_on`` (one
 encoder count: position quantization at rest cannot flip it) to full at ``e_full`` (about half the joint error allowed),
 capped beyond. The velocity cut is generous and smooth: it only keeps the boost out of fast motion (lag error is not
 stiction). ``torque`` stays below the joint's static friction (the OpenArm: 0.8 x Anvil's identified friction), so the
@@ -41,7 +42,12 @@ class Stiction:
     v_off: float = 0.4            # rad/s: above this: none
     v_tau: float = 0.05           # s: the |qd| low-pass
     enabled: bool = True
+    i_max: Optional[np.ndarray] = None   # Nm per joint: the integral term's bound (None: no integral term)
+    i_time: float = 0.2                  # s: from 0 to i_max at full rate
+    i_shrink: bool = True                # each tick I *= min(1, |e_t| / |e_t-1|): no windup at zero error
     _v: Optional[np.ndarray] = field(default=None, repr=False)
+    _i: Optional[np.ndarray] = field(default=None, repr=False)
+    _e_prev: Optional[np.ndarray] = field(default=None, repr=False)
 
     @classmethod
     def from_config(cls, raw: Optional[dict], n: int) -> Optional["Stiction"]:
@@ -59,7 +65,11 @@ class Stiction:
 
         s = cls(per_joint("torque"), per_joint("e_on", 0.0004), per_joint("e_full", 0.003),
                 float(raw.get("v_still", 0.15)), float(raw.get("v_off", 0.4)), float(raw.get("v_tau", 0.05)),
-                bool(raw.get("enabled", True)))
+                bool(raw.get("enabled", True)),
+                None if raw.get("i_max") is None else per_joint("i_max"), float(raw.get("i_time", 0.2)),
+                bool(raw.get("i_shrink", True)))
+        if not (np.isfinite(s.i_time) and s.i_time > 0):
+            raise ValueError(f"stiction: i_time > 0 ({s.i_time})")
         if np.any(s.e_full <= s.e_on):
             raise ValueError(f"stiction: e_full must exceed e_on per joint ({s.e_on.tolist()} / {s.e_full.tolist()})")
         if not 0 <= s.v_still < s.v_off:
@@ -69,8 +79,10 @@ class Stiction:
         return s
 
     def reset(self) -> None:
-        """Forget the velocity low-pass (servoing stopped)."""
+        """Forget the velocity low-pass and the integral term (servoing stopped)."""
         self._v = None
+        self._i = None
+        self._e_prev = None
 
     def __call__(self, q_cmd: np.ndarray, q_mot: np.ndarray, qd: np.ndarray, dt: float = 0.01) -> np.ndarray:
         if not self.enabled:
@@ -86,8 +98,30 @@ class Stiction:
         mag = np.clip((np.abs(e) - self.e_on) / (self.e_full - self.e_on), 0.0, 1.0)
         wv = 1.0 - _smooth((self._v - self.v_still) / (self.v_off - self.v_still))
         out = self.torque * np.sign(e) * mag * wv
+        if self.i_max is not None:
+            out = out + self._integral(e, wv, dt)
         return np.where(np.isfinite(out), out, 0.0)
+
+    def _integral(self, e: np.ndarray, wv: np.ndarray, dt: float) -> np.ndarray:
+        """The integral term: toward the command at i_max / i_time once |e| exceeds 2 e_on (linear from e_on, none
+        inside one encoder count: quantization cannot feed it), only while the joint is still (the boost's velocity
+        fade: motion lag never winds it up); bounded to +-i_max in either direction (it may also adjust down); with
+        ``i_shrink`` scaled each tick by min(1, |e_t| / |e_t-1|), so it drains as the joint closes on its command and
+        is 0 at zero error."""
+        e = np.where(np.isfinite(e), e, 0.0)
+        if self._i is None:
+            self._i, self._e_prev = np.zeros_like(e), np.abs(e)
+        ae = np.abs(e)
+        if self.i_shrink:
+            ratio = np.where(self._e_prev > 0, np.minimum(1.0, ae / np.maximum(self._e_prev, 1e-12)), 1.0)
+            self._i = self._i * ratio
+        rate = np.clip((ae - self.e_on) / np.maximum(self.e_on, 1e-12), 0.0, 1.0) * wv
+        self._i = np.clip(self._i + np.sign(e) * rate * self.i_max / self.i_time * dt, -self.i_max, self.i_max)
+        self._e_prev = ae
+        return self._i
 
     def public(self) -> dict:
         return {"enabled": self.enabled, "torque": self.torque.tolist(), "e_on": self.e_on.tolist(),
-                "e_full": self.e_full.tolist(), "v_still": self.v_still, "v_off": self.v_off, "v_tau": self.v_tau}
+                "e_full": self.e_full.tolist(), "v_still": self.v_still, "v_off": self.v_off, "v_tau": self.v_tau,
+                "i_max": None if self.i_max is None else self.i_max.tolist(), "i_time": self.i_time,
+                "i_shrink": self.i_shrink}
