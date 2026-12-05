@@ -778,19 +778,18 @@ def test_smooth_joint_ranges_no_chatter(wmodel, j, side):
 
 def test_command_never_outruns_a_lagging_arm_past_the_resync(wmodel):
     """A wrist that follows late (first order 60 ms, at most 3 rad/s) and a target needing a fast 90 deg wrist turn:
-    the command stays within the lead window, RESYNC_SHARE of the node's resync distance of the measured joints
-    (2026-12-05: the extrapolated lead window let it run 0.4 rad ahead, the node resynced every ~65 ms: a 15 Hz
-    sawtooth), and the hand still gets there."""
-    from robot_utils.nodes.ik_teleop.control import RESYNC_SHARE
+    the command stays within the lead bound (lead_torque / kp) of the latest reading (2026-12-05: the extrapolated
+    lead window let it run 0.4 rad ahead, the node resynced every ~65 ms: a 15 Hz sawtooth), and the hand still gets
+    there."""
     r = Rig(wmodel, lag=(0.06, 3.0))
     T0 = r.tcp("arm_right")
     R = pin.exp3(np.array([0.0, 0.0, math.pi / 2])) @ T0.rotation
     goal = {"arm_right": (T0.translation, R), "arm_left": None}
-    lim = RESYNC_SHARE * min(r.cfg.resync, 0.7 * float(r.ctl.max_lead["arm_right"]))
+    lead = r.ctl.lead("arm_right")
     worst = 0.0
     for _ in range(300):
         r.step(goal)
-        worst = max(worst, float(np.max(np.abs(r.q["arm_right"] - r.qm["arm_right"]))))
-    assert worst <= lim + 1e-6, (worst, lim)
+        worst = max(worst, float(np.max(np.abs(r.q["arm_right"] - r.qm["arm_right"]) / lead)))
+    assert worst <= 1.0 + 1e-6, worst
     T = r.tcp("arm_right")
     assert np.linalg.norm(pin.log3(R @ T.rotation.T)) < math.radians(2)

@@ -523,3 +523,26 @@ def test_whole_body_reach_with_the_real_swerve_and_estimator(stack):
     assert "swerve e-stop" in node.fault
     assert httpx.post(url + "/disable", headers=h).status_code == 200
     wait_for(lambda: arm.token is None, 3)
+
+
+def test_resync_sits_outside_the_lead_bound_and_inside_the_arms_gate(rig):
+    """Per joint, the resync point is halfway between the controller's lead bound (lead_torque / kp) and the arm's
+    max_lead gate: the command that keeps its lead bound never resyncs, and the arm never drops our goals. (Was
+    0.244 rad for every joint, inside the wrist's 0.25 rad lead bound: 2026-12-05, a resync sawtooth.)"""
+    node, arm = rig.node, rig.arm
+    rig.lease_enable()
+    rig.step(3)
+    n = len(node.q_cmd["arm"])
+    lead = np.asarray(node.ctl.lead("arm"), float)[:n]
+    gate = float(node.ctl.max_lead["arm"])
+    at = node._resync_at("arm", n)
+    assert np.all(at > lead) and np.all(at <= gate + 1e-12)
+    with arm.lock:
+        arm.kinematic = False                                 # the arm stays put: only the command is moved
+        qm = arm.q.copy()
+    node.q_cmd["arm"] = qm - np.r_[0.5 * (lead[0] + at[0]), np.zeros(n - 1)]   # beyond the lead bound, short of it
+    rig.step(1)
+    assert node.resyncs == 0
+    node.q_cmd["arm"] = qm - np.r_[at[0] + 0.01, np.zeros(n - 1)]               # past it
+    rig.step(1)
+    assert node.resyncs == 1

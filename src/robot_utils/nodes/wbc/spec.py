@@ -50,9 +50,9 @@ class Config:
     w_influence: float = 0.003
     xi_manip: float = 2.0           # 1/s: dw/dt >= -xi_manip w_influence (w - w_min) / (w_influence - w_min)
     lm_singular: float = 0.02       # adaptive damping on the arm, x (1 - w / w_influence)^2 below w_influence
-    resync: float = 0.25            # rad: |q_meas - q_cmd| beyond this (any joint) resyncs the integration (at most
-                                    # 0.7 of the arm's lead bound; the world arm trails ~5 ticks: 0.1 rad at 2 rad/s);
-                                    # with the lead bound below, a last-resort safety net only
+    resync: float = 0.25            # rad: the resync distance only without a lead bound (no gains / max_lead); the
+                                    # node resyncs a joint |q_meas - q_cmd| beyond halfway between its lead bound and
+                                    # the arm's max_lead gate (node._resync_at): a last-resort net outside the bound
     # the lead bound (docs/wbc.md "Lead bound"): each arm joint's next command stays within lead_i = lead_torque_i /
     # kp_i of the measured joints extrapolated over lead_delay (+ the arm state's age), so the servo's push
     # kp (q_cmd - q) in contact stays within lead_torque. kp: the arm's gain profile (its GET /gains at enable);

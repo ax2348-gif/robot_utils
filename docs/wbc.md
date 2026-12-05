@@ -80,8 +80,11 @@ arm's joint-channel welcome `limits` (2, 2, 2, 6, 6, 6 rad/s; 10, 10, 10, 30, 30
 arm config's soft defaults, the same numbers); a tuple in the config narrows them, never widens. Ceilings: the base
 speed and yaw rate are checked at `POST /enable` against the swerve's own `GET /limits` "hard" (beyond them: 422,
 both leases given back); the wheel speed has no swerve endpoint and is bounded by pose_servo's
-`planner.WHEEL_SPEED_MAX` (3 m/s, the steering model's limit) when the config is made. `resync` is 0.25 rad, at
-most 0.7 of the arm's lead bound (20°): a last-resort net behind the **lead bound** (below): `lead_torque`
+`planner.WHEEL_SPEED_MAX` (3 m/s, the steering model's limit) when the config is made. The resync (node `_resync_at`,
+2026-12-05) fires per joint past halfway between its lead bound (`lead_torque` / kp) and the arm's `max_lead` gate
+(20°: the arm drops goals further from its measured pose): strictly outside the bound, inside the gate; `resync`
+(0.25 rad) only without them. Was min(0.25, 0.7 × 20°) = 0.244 rad, inside the wrist's 0.25 rad bound: the bound
+could not keep it from firing (ik_teleop, a 15 Hz resync sawtooth). A last-resort net behind the **lead bound** (below): `lead_torque`
 6, 6, 6, 1.5, 1.5, 1.5 Nm, `lead_delay` 0.08 s.
 
 ### Lead bound (contact force)
@@ -110,8 +113,8 @@ within `lead_torque` and the command slides along with the target only inside it
   (an event), from the arm's default profile file (`soft`), else a copy of its kp. `max_lead` from the welcome.
 - `POST /config` `lead_torque` (6 positive numbers, Nm) and `lead_delay` (s, ≥ 0) apply at once; `lead_torque`
   beyond kp × `max_lead` per joint is refused (422: the arm drops goals beyond `max_lead`; with the soft profile
-  25.1, 25.1, 33.5, 6.3, 6.3, 6.3 Nm). A budget above kp × `resync` (0.244 rad) lets the resync fire before the
-  bound in contact.
+  25.1, 25.1, 33.5, 6.3, 6.3, 6.3 Nm). The resync sits halfway between the bound and `max_lead`, so it never fires
+  while the bound holds.
 - `limited_by` `lead` (7) when it binds (and nothing of higher priority: reach, manipulability, joint limits);
   `/state.arm.lead`: `lead_torque`, `kp`, `kp_source`, `max_lead`, `lead_delay`, `bound` (rad), `dev` (the command's
   distance beyond the measured window this tick, rad), `torque` (kp × dev), `binding`, `binds` (ticks it bound,
@@ -388,8 +391,8 @@ docs/plans/wbc_v1.md, "Formulation"):
   base must brake into lowered caps (`rate fallback`).
 - **Failure:** an infeasible or failed solve outputs zero velocity → the node faults and holds.
 
-Arm output: integrated from the previous **commanded** joints; resynced to the measured ones only past `resync`
-(0.25 rad, an event; with the lead bound a last-resort net) and held within the lead bound of them; q' is sent as
+Arm output: integrated from the previous **commanded** joints; resynced to the measured ones only past the resync point
+(halfway between the lead bound and the arm's `max_lead`, per joint; an event; a last-resort net) and held within the lead bound of them; q' is sent as
 the velocity feedforward. Gripper: `gripper × 49.6 mm` as the gap goal.
 
 ### Null-space posture (a redundant arm: 7 DOF)
@@ -639,8 +642,8 @@ in pure-Python/numpy code here): ~1 ms p50, ~1.5 ms p99 of the 10 ms tick.
 
 - `arm_channel.py`: the WBC's session on the arm's internal joint channel, on `nodes/common/fastpath.py` (packets,
   control messages, `bind_dgram`). It uses the arm's welcome: `lo` / `hi` narrow the model's joint range,
-  `joint_vel` / `joint_acc` are the controller's arm caps (the config's narrow them), `max_lead` bounds the resync (at most 0.7 of
-  it: the arm drops goals beyond it), `gap_max` scales the gripper. The arm's `bye` (replaced, lease end, e-stop,
+  `joint_vel` / `joint_acc` are the controller's arm caps (the config's narrow them), `max_lead` is the arm's gate (it drops goals beyond it; the
+  resync sits halfway between the lead bound and it), `gap_max` scales the gripper. The arm's `bye` (replaced, lease end, e-stop,
   disable, shutdown) is losing the arm: a fault. A planned motion on the arm (HTTP home / stow / servo / pose /
   chunk) pauses the session (the PAUSED flag): the WBC holds (reason `arm paused by a planned motion`), follows the
   measured joints and sends keep-alives; when it ends, the commands restart from the measured joints. RUS1's `seq`

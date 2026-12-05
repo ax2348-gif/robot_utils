@@ -58,7 +58,6 @@ from ..wbc.targets import Target
 
 ANVIL_LOOP_HZ = 500.0      # Anvil's control loop: their per-step rest_gain is per 2 ms tick
 MAX_STEP = math.pi / 4     # rad: no joint moves more than this in one solve step (Anvil)
-RESYNC_SHARE = 0.8         # the command stays within this share of the node's resync distance of the measured joints
 LIMIT_GAIN = 0.5           # limit_mode smooth: a step covers at most this share of the room to a range
 FAR = 10.0                 # m: beyond this largest world-axis position error the whole error is scaled to it (Anvil)
 LEAN_TOL = 1e-12           # rad: the lean-vs-limit tolerance (fitted, not an Anvil constant)
@@ -641,32 +640,28 @@ class IkController(QPController):
         return v
 
     def _lead_window(self, name: str, e: EEState, dt: float):
-        """(lo, hi): the step's per-joint displacement bounds from the lead bound (the WBC's window: lead around the
-        measured joints and their extrapolation), narrowed to RESYNC_SHARE of the node's resync distance
-        (min(resync, 0.7 max_lead)) of the measured joints themselves. The extrapolation widens the lead window by
-        qd x (age + lead_delay), ~0.4 rad at a 5 rad/s wrist, past the resync (0.244 rad from the measured joints):
-        the command outran a lagging wrist and was snapped back every ~65 ms, a 15 Hz sawtooth (2026-12-05, J6 on
-        its range, J5/J7 at the speed cap). None without a measurement."""
-        vm = self.caps[name][0]
-        lb = self._lead_bounds(name, e, -vm, vm, dt)
-        if lb is None:
+        """(lo, hi): the step's per-joint displacement bounds from the lead bound on the latest reading: the next
+        command within lead = lead_torque / kp (at most the arm's max_lead) of the measured joints, so the servo's
+        push kp (q_cmd - q) stays within lead_torque. Nothing extrapolated: the readings are one tick old at most.
+        (Was the WBC's window, which adds the measured joints carried along their velocity over age + lead_delay:
+        ~0.4 rad past a 5 rad/s wrist, beyond the node's resync, a 15 Hz sawtooth on 2026-12-05; then that window
+        capped at 0.8 of the resync distance.) Outside it (a sudden blockage): back toward it no faster than the
+        joint speed cap. None without a reading."""
+        if e.q_meas is None or not np.all(np.isfinite(e.q_meas)):
             return None
-        Ll, Ul, ld = lb
+        vm = self.caps[name][0]
+        lead = self.lead(name)
         q_cmd = np.asarray(e.q_cmd, float)
         qm = np.asarray(e.q_meas, float)
-        r = RESYNC_SHARE * min(float(self.cfg.resync), 0.7 * float(self.max_lead[name]))
-        hi = np.minimum(Ul * dt, qm + r - q_cmd)
-        lo = np.maximum(Ll * dt, qm - r - q_cmd)
-        # outside (rare: a sudden blockage): back toward the window no faster than the lead bound's own return
-        hi = np.maximum(hi, Ll * dt)
-        lo = np.minimum(lo, hi)
-        return lo, hi, ld
+        hi = np.maximum(qm + lead - q_cmd, -vm * dt)
+        lo = np.minimum(np.minimum(qm - lead - q_cmd, vm * dt), hi)
+        return lo, hi, {"lead": lead, "dev": q_cmd - qm}
 
     def _uniform_scale(self, name: str, e: EEState, q_cmd: np.ndarray, dq: np.ndarray, dt: float) -> float:
         """The largest s in [0, 1] keeping s dq within every joint's speed cap, speed-up limit (walk_acc_scale x the
         arm's acceleration cap, from its measured velocity: at most (|qd| + a dt) dt in the direction it already
-        moves, a dt^2 against it; slowing down never limited), the lead window (``_lead_window``: the command never
-        runs further ahead of the measured joints than the lead bound and the resync allow) and range (``limit_mode``
+        moves, a dt^2 against it; slowing down never limited), the lead bound on the latest reading (``_lead_window``)
+        and range (``limit_mode``
         hold; smooth leaves the range to the solve's cost and the per-joint damper, so a joint near its range never
         freezes the whole step)."""
         s_, n = 1.0, len(dq)

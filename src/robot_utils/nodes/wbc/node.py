@@ -1012,7 +1012,7 @@ class WbcNode:
             # resync the integration to the measured joints past a threshold (well inside the arm's lead bound)
             for e, s in sts.items():
                 if s is not None and e in self.q_cmd and np.all(np.isfinite(s.q)) and not paused:
-                    if np.max(np.abs(s.q - self.q_cmd[e])) > self.resync:
+                    if np.any(np.abs(s.q - self.q_cmd[e]) > self._resync_at(e, len(s.q))):
                         self.resyncs += 1
                         self.events.add(f"{self._label(e)} command resynced to the measured joints (off by "
                                         f"{np.degrees(np.max(np.abs(s.q - self.q_cmd[e]))):.1f}°)", "warn")
@@ -1409,6 +1409,19 @@ class WbcNode:
                   "arm leases " + ", ".join(f"{e} {self.arm_lease_ids.get(e)}" for e in self.arm_targets))
         self.events.add(f"enabled by {holder} ({leases}, swerve lease {base.lease_id if base else None})")
 
+    def _resync_at(self, e: str, n: int) -> np.ndarray:
+        """Per joint, how far the command may be from the measured joints before the integration is resynced:
+        halfway between the controller's lead bound (lead_torque / kp) and the arm's own gate (max_lead: it drops a
+        goal further than that from its measured pose). Strictly outside the lead bound, so it never fires while the
+        controller keeps its bound; inside the gate, so the arm never drops our goals. (Was min(resync, 0.7
+        max_lead) = 0.244 rad, inside the wrist's 0.25 rad lead bound: the bound could not keep it from firing.)"""
+        try:
+            lead = np.asarray(self.ctl.lead(e), float)[:n]
+            gate = float(self.ctl.max_lead[e])
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return np.full(n, float(self.cfg.resync))
+        return lead + 0.5 * np.maximum(gate - lead, 0.0)
+
     def _apply_arm_limits(self, lim: dict, e: Optional[str] = None) -> None:
         """An arm's own limits from its welcome (``e``: its EE; default the primary): joint range, joint speed and
         acceleration, lead bound, gap."""
@@ -1421,7 +1434,6 @@ class WbcNode:
             self.ctl.caps[e] = self.ctl.arm_caps(n, lim.get("joint_vel") or DEFAULT_SOFT.joint_vel,
                                                  lim.get("joint_acc") or DEFAULT_SOFT.joint_acc)
             if lim.get("max_lead"):
-                self.resync = min(self.resync, self.cfg.resync, 0.7 * float(lim["max_lead"]))
                 self.ctl.max_lead[e] = float(lim["max_lead"])
             if lim.get("gap_max"):
                 self.gap_maxes[e] = float(lim["gap_max"])

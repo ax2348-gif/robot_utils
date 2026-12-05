@@ -144,7 +144,15 @@ step = s Δq                                       ONE scale s ∈ [0, 1] for th
                                                   walk_acc_free; slowing never limited); hold: and its range
 ```
 
-Then the lead bound clamp (the contact-force net), the range damper (smooth) and the range clip. The stepped solve is the best pose for this tick
+Then the lead bound clamp (the contact-force net), the range damper (smooth) and the range clip.
+
+**Lead bound (2026-12-05):** on the latest reading only: the next command within `lead_torque` / kp (0.30 rad on
+J1–J4, 0.25 on the wrist with the soft gains; at most the arm's `max_lead`) of the measured joints, inside the
+uniform scale (the step keeps its direction) and as the per-joint backstop. Nothing extrapolated: the readings are
+under a tick old. The WBC's window (`controller._lead_bounds`) adds the measured joints carried along their velocity
+over age + `lead_delay` (80 ms): ~0.4 rad past a 5 rad/s wrist, beyond the node's old resync (0.244 rad), so the
+command was snapped back every ~65 ms with J6 on its range and J5/J7 at the speed cap: a 15 Hz sawtooth, the
+"vibration". The node's resync now sits outside the bound (docs/wbc.md). The stepped solve is the best pose for this tick
 under the explicit cost, a local minimum: when `FK(q_cmd) ⊕ λe` is reachable it lands there (a straight step); when it
 is not (out of reach, an orientation the wrist cannot take, a joint on its range) it moves as close as the arm can, so
 the hand slides along the boundary as the target moves. **Why (2026-12-05):** the version before mapped `λe` through
