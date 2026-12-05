@@ -24,7 +24,7 @@ const deg = r => (r * 180 / Math.PI), rad = d => (d * Math.PI / 180);
 const LABEL = {elbow_mode: "elbow mode", max_iterations: "max iterations", residual_m: "residual (m)",
   residual_rad: "residual (rad; empty = one weighted residual)", rot_weight: "rotation weight (m per rad; empty = |tcp|)", step_ik_iters: "step limiter: stepped solve iterations", damping_lambda_sq: "damping λ²", rest_gain: "rest gain (per solve step)",
   rest_gain_match: "rest gain at Anvil's 500 Hz time constant", floor: "walk floor (m/s)",
-  vel_ff: "velocity feedforward (0..1)", k_base: "base gain (1/s)", tcp_max_mps: "TCP speed cap (m/s)", base_deadzone_m: "base position dead zone (m)", base_ff_min: "base feedforward floor (m/s)", base_ff_min_omega: "base yaw-rate feedforward floor (rad/s)", walk: "command follows the IK by (step | anvil)", gap_half_life: "step limiter: the gap halves in (s)", step_tube: "step limiter: trust-region radius around the straight step (m at the tips)", walk_acc_free: "step limiter: joints without a speed-up limit (e.g. 5,6,7)", walk_acc_scale: "step limiter: speed-ups (share of the arm's acceleration caps; 0 = none)", ff_mid: "feedforward: half at this fingertip speed (m/s; 0 = always full)", ff_width: "feedforward: transition width (m/s)"};
+  vel_ff: "velocity feedforward (0..1)", k_base: "base gain (1/s)", tcp_max_mps: "TCP speed cap (m/s)", base_deadzone_m: "base position dead zone (m)", base_ff_min: "base feedforward floor (m/s)", base_ff_min_omega: "base yaw-rate feedforward floor (rad/s)", walk: "command follows the IK by (step | anvil)", gap_half_life: "step limiter: the gap halves in (s)", step_tube: "step limiter: trust-region radius around the straight step (m at the tips)", walk_acc_free: "step limiter: joints without a speed-up limit (e.g. 5,6,7)", walk_acc_scale: "step limiter: speed-ups (share of the arm's acceleration caps; 0 = none)", ff_mid: "feedforward: half at this fingertip speed (m/s; 0 = always full)", ff_width: "feedforward: transition width (m/s)", limit_mode: "joint ranges (smooth: a cost easing off near them | hold: Anvil's)", limit_margin: "joint ranges: the cost starts this far away (rad)", limit_damping: "joint ranges: the cost at the range"};
 const NULLABLE = ["rot_weight", "residual_rad"];   // empty = null (the default rule)
 let doc = null;
 function render(d){
@@ -33,7 +33,7 @@ function render(d){
   for (const k of Object.keys(s)){
     if (k === "rest_q") continue;
     const v = s[k], t = `${k}; default ${d.defaults[k]}`;
-    const CHOICES = {elbow_mode: ["anvil", "humanlike"], walk: ["step", "anvil"]};
+    const CHOICES = {elbow_mode: ["anvil", "humanlike"], walk: ["step", "anvil"], limit_mode: ["smooth", "hold"]};
     if (CHOICES[k]) parts.push(`<label title="${t}"><span>${LABEL[k]}</span><select data-k="${k}">` +
       CHOICES[k].map(o => `<option${o === v ? " selected" : ""}>${o}</option>`).join("") + `</select></label>`);
     else if (typeof v === "boolean") parts.push(`<label title="${t}"><span>${LABEL[k] || k}</span><input type="checkbox" data-k="${k}"${v ? " checked" : ""}></label>`);

@@ -234,7 +234,8 @@ def test_settings_check():
     s = IkSettings()
     assert s.updated({"elbow_mode": "anvil", "floor": 0.2}).elbow_mode == "anvil"
     for bad in ({"elbow_mode": "x"}, {"max_iterations": 0}, {"rest_gain": 2}, {"damping_lambda_sq": 0},
-                {"nope": 1}, {"floor": -1}, {"rot_weight": 0}, {"step_ik_iters": 0}):
+                {"nope": 1}, {"floor": -1}, {"rot_weight": 0}, {"step_ik_iters": 0}, {"limit_mode": "x"},
+                {"limit_margin": 0}, {"limit_damping": -1}):
         with pytest.raises(ValueError):
             s.updated(bad)
 
@@ -340,15 +341,18 @@ def test_capped_step_stays_straight(wmodel):
     assert len(cosv) > 20 and min(cosv) > 0.98, (len(cosv), min(cosv))
 
 
-def test_a_joint_on_its_range_is_held_and_the_hand_closes_the_gap(wmodel):
+@pytest.mark.parametrize("mode", ["hold", "smooth"])
+def test_a_joint_on_its_range_is_held_and_the_hand_closes_the_gap(wmodel, mode):
     """J1 on its range with the elbow bent, a target that would push it further: the stepped solve holds J1 (Anvil's
     rule inside it) and the other six close the gap, straight once the stepped pose is feasible for them (the first
     ticks, J1 just held, are the best achievable move: not straight); J1 never crosses its range. (Was: straight or
-    stop, cos > 0.98 on every tick; the stepped solve trades that for never freezing.)"""
+    stop, cos > 0.98 on every tick; the stepped solve trades that for never freezing.) Smooth: J1 eased off by the
+    cost instead of held, and the elbow's pull handed to the other joints; that pull is in J's null space only to first
+    order, so the gap may grow by its second-order drift (0.1 mm)."""
     m = wmodel
     lo, hi = m.arm_limits("arm_right")
     q0 = [float(lo[0]) + 0.0005, 0.3, 0.0, 1.2, 0.0, 0.0, 0.0]
-    r = Rig(wmodel, q0=q0)
+    r = Rig(wmodel, settings=IkSettings(limit_mode=mode), q0=q0)
     T0 = r.tcp("arm_right")
     J = m.jacobian(m.config((0, 0, 0), {"arm_right": np.array(q0)}), "arm_right")[:3, m.arm_v["arm_right"]]
     push = -J[:, 0] / np.linalg.norm(J[:, 0])                  # the direction J1 would move the hand past its limit
@@ -364,7 +368,7 @@ def test_a_joint_on_its_range_is_held_and_the_hand_closes_the_gap(wmodel):
         gap.append(np.linalg.norm(goal["arm_right"][0] - r.tcp("arm_right").translation))
         assert r.q["arm_right"][0] >= lo[0] - 1e-9
     gap = np.array(gap)
-    assert np.all(np.diff(gap) <= 1e-6), np.diff(gap).max()          # never away from the target
+    assert np.all(np.diff(gap) <= (1e-6 if mode == "hold" else 1e-4)), np.diff(gap).max()   # never away from it
     assert gap[-1] < 0.002, gap[-1]                                  # the other six reach it
     assert max(side) < 1.5e-3, max(side)                              # each tick within the tube (1 mm) sideways
     print(f"\nheld J1: gap {gap[0]*1e3:.0f} -> {gap[-1]*1e3:.1f} mm, sideways per tick max {max(side)*1e3:.2f} mm")
@@ -737,3 +741,29 @@ def test_stepped_solve_stays_in_its_tube(wmodel):
         worst = max(worst, float(np.linalg.norm(dev - (dev @ u) * u)))
         q = st.q
     assert worst <= 1.5 * s.step_tube, worst
+
+
+@pytest.mark.parametrize("j,side", [(0, 1), (0, -1), (1, -1), (5, -1)])
+def test_smooth_joint_ranges_no_chatter(wmodel, j, side):
+    """limit_mode smooth: the hand driven at 5 cm/s in the direction joint j moves it toward its range, from 0.12 rad
+    away, for 3 s (J1+ ends out of reach). The joints ease off continuously: no joint reverses direction tick to tick
+    by more than 0.2 mrad, no tick-to-tick change above 2 mrad, no range crossed. (Hold, J1+: ~300 such reversals
+    and 93 mrad per tick², the 2026-12-05 instability near a range.)"""
+    m = wmodel
+    lo, hi = m.arm_limits("arm_right")
+    q0 = [0.0, 0.3, 0.0, 1.2, 0.0, 0.0, 0.0]
+    q0[j] = (lo[j] + 0.12) if side < 0 else (hi[j] - 0.12)
+    r = Rig(wmodel, settings=IkSettings(limit_mode="smooth"), q0=q0)
+    T0 = r.tcp("arm_right")
+    J = m.jacobian(m.config((0, 0, 0), {"arm_right": np.array(q0)}), "arm_right")[:3, m.arm_v["arm_right"]]
+    push = side * J[:, j] / np.linalg.norm(J[:, j])
+    qs = []
+    for k in range(int(3.0 / r.cfg.dt)):
+        r.step({"arm_right": (T0.translation + push * 0.05 * k * r.cfg.dt, T0.rotation, np.r_[push * 0.05, 0, 0, 0]),
+                "arm_left": None})
+        qs.append(r.q["arm_right"].copy())
+        assert np.all(r.q["arm_right"] >= lo - 1e-9) and np.all(r.q["arm_right"] <= hi + 1e-9)
+    dq = np.diff(np.array(qs), axis=0)
+    rev = (np.sign(dq[1:]) * np.sign(dq[:-1]) < 0) & (np.abs(dq[1:]) > 2e-4) & (np.abs(dq[:-1]) > 2e-4)
+    assert rev.sum() <= 1, rev.sum(0)
+    assert np.abs(np.diff(dq, axis=0)).max() < 2e-3

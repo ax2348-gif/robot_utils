@@ -58,6 +58,7 @@ from ..wbc.targets import Target
 
 ANVIL_LOOP_HZ = 500.0      # Anvil's control loop: their per-step rest_gain is per 2 ms tick
 MAX_STEP = math.pi / 4     # rad: no joint moves more than this in one solve step (Anvil)
+LIMIT_GAIN = 0.5           # limit_mode smooth: a step covers at most this share of the room to a range
 FAR = 10.0                 # m: beyond this largest world-axis position error the whole error is scaled to it (Anvil)
 LEAN_TOL = 1e-12           # rad: the lean-vs-limit tolerance (fitted, not an Anvil constant)
 PINV_RCOND = 1e-6          # the elbow pull's exact null space drops directions this singular (relative to the largest)
@@ -111,6 +112,13 @@ class IkSettings:
     # stays within this of the segment from the command to the stepped pose (a tube), and between the two ends; a
     # step the arm cannot take straight becomes the best move inside the tube instead of a far local minimum
     step_tube: float = 0.001
+    # joint limits inside the solves (the owner, 2026-12-05: near a limit the binary hold flipped joints in and out and
+    # the solution jumped): "smooth": a joint moving toward its range within limit_margin gets a growing cost
+    # (limit_damping x ((margin - distance) / margin)^2 on its step), so the others take over gradually and it slows
+    # into the limit; "hold": Anvil's rule (held on its limit, the rest make up) and its restart from rest
+    limit_mode: str = "smooth"
+    limit_margin: float = 0.15             # rad: the cost starts this far from a limit
+    limit_damping: float = 2.0             # the cost at the limit (weighted-Jacobian units: J^T J is ~0.01-0.3)
     gap_half_life: float = 0.1             # s: the step limiter's gap halves this fast (independent of the loop rate)
     walk_acc_free: tuple = (5, 6, 7)       # joints (1-based) exempt from the speed-up limit: the wrist (the owner,
                                            # 2026-12-04 prototype: only its hardware speed cap; the arm node keeps its own)
@@ -131,6 +139,12 @@ class IkSettings:
             v = getattr(self, k)
             if v is not None and (isinstance(v, bool) or not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0)):
                 raise ValueError(f"{k}: null or finite and > 0")
+        if self.limit_mode not in ("smooth", "hold"):
+            raise ValueError(f"limit_mode: smooth | hold, not {self.limit_mode!r}")
+        for k in ("limit_margin", "limit_damping"):
+            v = getattr(self, k)
+            if not (math.isfinite(v) and v > 0):
+                raise ValueError(f"{k}: finite and > 0")
         if not (math.isfinite(self.step_tube) and self.step_tube > 0):
             raise ValueError("step_tube: finite and > 0")
         if not 1 <= int(self.step_ik_iters) <= 50:
@@ -211,7 +225,7 @@ PRESETS = {
     # walk floor and TCP cap, and no velocity feedforward to the motors
     # (their QuestTeleop's velocity_ff off: kd damps the measured velocity). Not here: their joint speed caps (the
     # URDF's top speeds; ours are the arm node's own), their MIT gains and gravity scales (the arm node's profile)
-    "anvil": {**_IK_DEFAULT, "elbow_mode": "anvil", "vel_ff": 0.0, "walk": "anvil", "rot_weight": 1.0,
+    "anvil": {**_IK_DEFAULT, "elbow_mode": "anvil", "vel_ff": 0.0, "walk": "anvil", "rot_weight": 1.0, "limit_mode": "hold",
               "residual_rad": 0.01},
 }
 
@@ -260,7 +274,43 @@ def rot_weight(s: "IkSettings", m, ee: str) -> float:
     return float(np.linalg.norm(m.ees[ee].tcp))
 
 
-def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi, w=1.0):
+def _limit_cost(qa, dq, lo, hi, margin, peak):
+    """The smooth joint-limit cost per joint: 0 farther than ``margin`` from the limit the step moves toward, rising
+    as ((margin - distance) / margin)^2 to ``peak`` at it; a step away from a limit costs nothing."""
+    dist = np.where(dq > 0, hi - qa, np.where(dq < 0, qa - lo, np.inf))
+    x = np.clip((margin - dist) / margin, 0.0, 1.0)
+    return peak * x * x
+
+
+def _null_pull(J, pull, qa, lo, hi, margin):
+    """limit_mode smooth: the elbow's pull in the exact null space of J (the hand unmoved to first order), closest to
+    ``pull`` in a metric that grows near each joint's range in the pull's direction: weight 1/(1 - x)^2 over the last
+    ``margin`` (x from 0 to 1, as ``_limit_cost``), so the pull eases off a joint approaching its range and the others
+    take it over; min (d - pull)^T W (d - pull) subject to J d = 0."""
+    dist = np.where(pull > 0, hi - qa, np.where(pull < 0, qa - lo, np.inf))
+    x = np.clip((margin - dist) / margin, 0.0, 1.0)
+    wi = np.clip(1.0 - x, 1e-3, 1.0) ** 2                       # W^-1
+    JW = J * wi
+    lam = np.linalg.lstsq(JW @ J.T, JW @ pull, rcond=PINV_RCOND)[0]
+    return pull - wi * (J.T @ lam)
+
+
+def _smooth_dls(J, lam2, target, qa, lo, hi, margin, peak, passes=2):
+    """Damped least squares with the smooth joint-limit cost: ``(J^T J + lam2 I + M)^-1 J^T target``, M = diag of
+    the cost for the step's own direction (re-evaluated ``passes`` times: the direction decides which limit counts)."""
+    n = J.shape[1]
+    A0 = J.T @ J + lam2 * np.eye(n)
+    b = J.T @ target
+    dq = np.linalg.solve(A0, b)
+    for _ in range(passes):
+        mu = _limit_cost(qa, dq, lo, hi, margin, peak)
+        if not mu.any():
+            break
+        dq = np.linalg.solve(A0 + np.diag(mu), b)
+    return dq
+
+
+def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi, w=1.0, smooth=None):
     """One solve step, Anvil's as measured (module docstring, "Anvil's solver"), in the weighted metric (rotation
     times ``w``; Anvil's is ``w`` 1)."""
     iq, iv = m.arm_q[ee], m.arm_v[ee]
@@ -278,7 +328,10 @@ def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi, w=1.0):
     lam2 = d + float(e @ e)
     free = np.ones(n, bool)
     dq = np.zeros(n)
-    for _ in range(n + 1):                             # hold one joint a pass: the one furthest past its limit
+    if smooth is not None:                             # the smooth limit cost (limit_mode smooth): no holds
+        dq = _smooth_dls(J, lam2, e, qa, lo, hi, *smooth)
+        free[:] = True
+    for _ in range(n + 1) if smooth is None else ():   # hold one joint a pass: the one furthest past its limit
         task = e - J[:, ~free] @ dq[~free]
         dq[free] = _damped_pinv(J[:, free], lam2) @ task
         x = qa + dq
@@ -318,7 +371,7 @@ def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi, w=1.0):
     return np.clip(qa + dq, lo, hi)
 
 
-def _descend(m, base, others, ee, p, R, seed, d, g, rest, lo, hi, w, n_it, done):
+def _descend(m, base, others, ee, p, R, seed, d, g, rest, lo, hi, w, n_it, done, smooth=None):
     """Solve steps (``_step``) from ``seed`` until ``done(em, ea)`` (the position and rotation residual norms) or
     ``n_it`` steps: (q, iterations, converged, em, ea)."""
     def errors(qa):
@@ -330,7 +383,7 @@ def _descend(m, base, others, ee, p, R, seed, d, g, rest, lo, hi, w, n_it, done)
     it = 0
     em, ea = errors(qa)
     while it < n_it and not done(em, ea):
-        qa = _step(m, base, {**others, ee: qa}, ee, p, R, d, g, rest, lo, hi, w)
+        qa = _step(m, base, {**others, ee: qa}, ee, p, R, d, g, rest, lo, hi, w, smooth)
         it += 1
         em, ea = errors(qa)
     return qa, it, done(em, ea), em, ea
@@ -348,6 +401,7 @@ def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray
     g = s.rest_gain if lean else 0.0
     w = rot_weight(s, m, ee)
     others = {k: v for k, v in arms.items() if k != ee}
+    smooth = (s.limit_margin, s.limit_damping) if s.limit_mode == "smooth" else None
     if s.residual_rad is None:
         def done(em, ea):
             return math.hypot(em, w * ea) <= s.residual_m
@@ -356,11 +410,11 @@ def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray
             return em <= s.residual_m and ea <= s.residual_rad
 
     def run(seed):
-        return _descend(m, base, others, ee, p, R, seed, s.damping_lambda_sq, g, rest, lo, hi, w, n_it, done)
+        return _descend(m, base, others, ee, p, R, seed, s.damping_lambda_sq, g, rest, lo, hi, w, n_it, done, smooth)
 
     qa, it, ok, em, ea = run(arms[ee])
     at_lim = bool(np.any((qa <= lo) | (qa >= hi)))
-    if not ok and at_lim:                              # the bend may not reach: start over from rest
+    if not ok and at_lim and smooth is None:           # the bend may not reach: start over from rest
         q2, it2, ok2, em2, ea2 = run(np.clip(rest, lo, hi))
         if ok2:
             return IkResult(q2, True, it + it2, em2, ea2, bool(np.any((q2 <= lo) | (q2 >= hi))), True)
@@ -375,7 +429,10 @@ def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: flo
     inside a **trust region**: the pose stays within ``step_tube`` of the segment from the command's pose to (p, R)
     and between its ends. Each step's predicted pose change is clamped into the tube (along the segment to [0, L],
     across it to the radius) and the joints re-solved for the clamped change, so directions leading out are walled
-    off; a joint on its range that a step pushes further is held (the others make up). Converged when the weighted
+    off. Joint ranges (``limit_mode``): smooth, a damping cost on each joint growing quadratically over the last
+    ``limit_margin`` before the range in the step's direction (``limit_damping`` at the range; the range clip a
+    backstop), so motion toward a range eases off and the others make up continuously; hold, a joint on its range
+    that a step pushes further is held (the others make up). Converged when the weighted
     residual is within ``STEP_RTOL`` of the step's size; else the best move the tube allows."""
     lo, hi = m.arm_limits(ee)
     w = rot_weight(s, m, ee)
@@ -394,6 +451,7 @@ def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: flo
     u = seg / L if L > 1e-15 else np.zeros(6)
     rad = float(s.step_tube)
     tol = STEP_RTOL * step_norm
+    smooth = s.limit_mode == "smooth"
 
     def state(q):
         _fk(m, m.config(base, {**others, ee: q}), ee)
@@ -420,7 +478,13 @@ def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: flo
         free = np.ones(len(qa), bool)
         dq = np.zeros(len(qa))
         target = clamp(dev + err) - dev                                  # this step's change, walled into the tube
-        for _ in range(len(qa)):
+        if smooth:                                                       # the range as a cost that grows near it
+            dq = _smooth_dls(Jw, lam2, target, qa, lo, hi, s.limit_margin, s.limit_damping)
+            d = Jw @ dq
+            dq_t = clamp(dev + d) - dev
+            if not np.allclose(dq_t, d, atol=1e-12):
+                dq = _smooth_dls(Jw, lam2, dq_t, qa, lo, hi, s.limit_margin, s.limit_damping)
+        for _ in (range(len(qa)) if not smooth else ()):
             dq = np.zeros(len(qa))
             Jf = Jw[:, free]
             dq[free] = _damped_pinv(Jf, lam2) @ target
@@ -576,7 +640,8 @@ class IkController(QPController):
     def _uniform_scale(self, name: str, e: EEState, q_cmd: np.ndarray, dq: np.ndarray, dt: float) -> float:
         """The largest s in [0, 1] keeping s dq within every joint's speed cap, speed-up limit (walk_acc_scale x the
         arm's acceleration cap, from its measured velocity: at most (|qd| + a dt) dt in the direction it already
-        moves, a dt^2 against it; slowing down never limited) and range."""
+        moves, a dt^2 against it; slowing down never limited) and range (``limit_mode`` hold; smooth leaves the range to
+        the solve's cost and the per-joint damper, so a joint near its range never freezes the whole step)."""
         s_, n = 1.0, len(dq)
         vm, acc = self.caps[name]
         lo, hi = self.m.arm_limits(name)
@@ -592,8 +657,9 @@ class IkController(QPController):
             free = np.zeros(n, bool)
             free[[j - 1 for j in self.ik.walk_acc_free if j <= n]] = True
             lim = np.where(free, lim, np.minimum(lim, acc_lim))
-        room = np.where(dq > 0, hi - q_cmd, q_cmd - lo)                 # to the range in the step's direction
-        lim = np.minimum(lim, np.maximum(room, 0.0))
+        if self.ik.limit_mode != "smooth":                               # smooth: the solve's cost and the damper
+            room = np.where(dq > 0, hi - q_cmd, q_cmd - lo)             # to the range in the step's direction
+            lim = np.minimum(lim, np.maximum(room, 0.0))
         s_ = min(s_, float(np.min(lim[nz] / mag[nz])))
         return max(0.0, s_)
 
@@ -721,7 +787,10 @@ class IkController(QPController):
             dqn = np.zeros(n)
             free = np.ones(n, bool)
             pull = c * e0
-            for _ in range(n):
+            if s.limit_mode == "smooth" and np.any(pull):
+                dqn = _null_pull(J, pull, q_cmd, lo, hi, s.limit_margin)
+                free[:] = False                                        # the hold loop below is hold mode's
+            for _ in range(n if free.any() else 0):
                 if not free.any() or not np.any(pull[free]):
                     break
                 Jf = J[:, free]
@@ -762,6 +831,9 @@ class IkController(QPController):
             dq = qd_c * dt
             diag.setdefault("lead", {})[name] = {k: [float(v) for v in vv] for k, vv in ld.items()}
         lo, hi = m.arm_limits(name)
+        if s.limit_mode == "smooth":                                     # the damper: a step covers at most LIMIT_GAIN
+            dq = np.clip(dq, -LIMIT_GAIN * np.maximum(q_cmd - lo, 0.0),  # of the room left (continuous in q; the
+                         LIMIT_GAIN * np.maximum(hi - q_cmd, 0.0))       # cost has already eased it off)
         dq = np.clip(q_cmd + dq, lo, hi) - q_cmd
         if r.at_limit and limited == "none":
             limited = "joint_limit"

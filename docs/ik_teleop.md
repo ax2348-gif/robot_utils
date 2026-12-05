@@ -48,7 +48,8 @@ hint** (the datagram's `swivel`, as on the WBC); **anvil** leans to `rest_q` and
 `IkSettings` (control.py): `elbow_mode` (humanlike | anvil), Anvil's IK parameters (`max_iterations` 1–200,
 `residual_m`, `residual_rad` (null: one weighted residual), `damping_lambda_sq` ≥ 1e-6, `rest_gain` 0–1,
 `rest_gain_match`), `rot_weight` (m per rad, null = |tcp|: the position/rotation cost; "The step limiter"),
-`walk` (step | anvil), `step_ik_iters` (1–50, 5), `gap_half_life`, `rest_q` per arm
+`walk` (step | anvil), `step_ik_iters` (1–50, 5), `gap_half_life`, `limit_mode` (smooth | hold), `limit_margin`
+(0.15 rad), `limit_damping` (2.0; "Joint ranges"), `rest_q` per arm
 (rad; missing = Anvil's OpenArm v2 rest: left (0, −10, 0, 90, 0, 0, 0)°, right (0, +10, 0, 90, 0, 0, 0)°, read from
 their SDK's shipped workcell; refused outside the arm's travel), `floor` (m/s, the walk above the hand speed; Anvil's
 0.09, measured), `tcp_max_mps` (the walk's TCP speed cap; Anvil's 1.5), `vel_ff` (0–1), `k_base` (1/s), `base_deadzone_m` (0.02: the
@@ -132,18 +133,18 @@ e    = target ⊖ FK(q_cmd)                         6D pose gap (world; position
 q_st = IK(FK(q_cmd) ⊕ λe) from q_cmd              the stepped solve (solve_step): position + λe_p, rotation
                                                   exp(λe_ω)·R_cmd; solve_ik's step and damping in the same metric,
                                                   no restart, no rest lean, ≤ step_ik_iters (5) steps, converged
-                                                  within 0.1 % of ‖λe‖; a joint on its range held (Anvil's rule)
-Δq   = (q_st − q_cmd) + k·N c (q_sol − q_cmd)     N: exact null space of J(q_cmd) (a joint on its range that the
-                                                  pull pushes further fixed); the elbow toward the full solution's
+                                                  within 0.1 % of ‖λe‖; joint ranges as a cost ("Joint ranges")
+Δq   = (q_st − q_cmd) + k·N c (q_sol − q_cmd)     N: exact null space of J(q_cmd) (limit-weighted: "Joint
+                                                  ranges"); the elbow toward the full solution's
                                                   (Anvil's lean lives in q_sol), k ∈ [0, 1]: only the headroom the
                                                   hand leaves
 step = s Δq                                       ONE scale s ∈ [0, 1] for the hand's part: every joint within its
                                                   speed cap, its speed-up limit (walk_acc_scale × the arm's
                                                   acceleration cap, from the measured velocity, the wrist exempt:
-                                                  walk_acc_free; slowing never limited) and its range
+                                                  walk_acc_free; slowing never limited); hold: and its range
 ```
 
-Then the lead bound clamp (the contact-force net) and the range clip. The stepped solve is the best pose for this tick
+Then the lead bound clamp (the contact-force net), the range damper (smooth) and the range clip. The stepped solve is the best pose for this tick
 under the explicit cost, a local minimum: when `FK(q_cmd) ⊕ λe` is reachable it lands there (a straight step); when it
 is not (out of reach, an orientation the wrist cannot take, a joint on its range) it moves as close as the arm can, so
 the hand slides along the boundary as the target moves. **Why (2026-12-05):** the version before mapped `λe` through
@@ -180,6 +181,20 @@ A step the arm cannot take straight becomes the best move inside the tube (a gen
 never a far local minimum (unconstrained, it landed up to 3 cm off in large swings). A final check halves the step
 back toward the command if the linearisation left the pose outside (rare). A tube, not a box: no arbitrary basis for
 the five directions across the segment.
+
+**Joint ranges (`limit_mode`, smooth; 2026-12-05):** inside the optimisation, not as holds and clips. Each damped
+least-squares step (the stepped solve and the full solve) solves `(JᵀJ + λ²I + diag μ) Δq = Jᵀe` with
+`μ_j = limit_damping · x_j²`, `x_j` rising from 0 to 1 over the last `limit_margin` before joint j's range in the
+direction the step moves it (two passes: the plain step names the direction). Motion toward a range eases off
+continuously and the other joints take it over; a joint moving away pays nothing. The elbow's null-space pull is the
+closest null-space motion in the metric `W = diag(1/(1 − x_j)²)` (it eases off a joint approaching its range too).
+The uniform scale leaves the range out (a joint near it no longer freezes the whole step); a damper lets a step cover at
+most half the room left (`LIMIT_GAIN`), then the range clip as the backstop; no restart from rest. **Why:** the
+owner, after the tube: "the solution appears to be unstable when the robot is close to a joint limit". The binary
+rules (a joint held when a step pushes it out, the pull's joint fixed, the scale's room term) switched on and off tick
+to tick. The hand pushed at 5 cm/s toward J1's upper range from 0.12 rad away (`test_smooth_joint_ranges_no_chatter`):
+hold, ~300 joint reversals in 3 s and 93 mrad/tick² peaks; smooth, none, 0.4 mrad/tick². `hold`: the binary rules,
+Anvil's (the anvil preset). `diag.ik[arm]` and the stream are unchanged.
 
 **State:** the controller keeps the last IK solution (the next solve's seed and the elbow's reference) and reads the
 arm's state (measured joints and velocities) each tick; no cached command drives a decision. (The node framework integrates the command
