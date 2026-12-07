@@ -1213,3 +1213,30 @@ def test_lenient_stale_limit_forgives_a_reading_gap_that_strict_faults(rig):
     rig.sim.drop_reads = 10                                   # ~100 ms without a complete reading
     rig.step(12)
     assert n.state != "fault"
+
+
+def test_state_window_statistics_cached_about_once_a_second(rig):
+    """/state's reply_latency and tick_time (core_state, written by the control loop every other tick) are the same
+    statistics as latency_stats() / tick_time(), recomputed at most every STATS_EVERY_S of the node's clock."""
+    from robot_utils.nodes.arm.node import STATS_EVERY_S
+    n = engaged(rig).node
+    rig.sim.reply_latency = 0.006
+    rig.step(120)
+    now = n.clock()
+    core = n.core_state(now)
+    assert core["reply_latency"] == n.latency_stats() and core["reply_latency"]["p50_ms"] == 6.0
+    assert core["tick_time"] == n.tick_time() and core["tick_time"]["n"] >= 50
+    a = np.array(list(n._tick_time), dtype=float) * 1e3    # the percentiles as computed one by one before
+    w, c = a[:, 0], a[:, 1]
+    off = np.maximum(w - c, 0.0)
+    r = lambda v: round(float(v), 3)                       # noqa: E731
+    assert n.tick_time() == {"n": len(a), "wall_p50_ms": r(np.percentile(w, 50)), "wall_p99_ms": r(np.percentile(w, 99)),
+                             "wall_max_ms": r(w.max()), "cpu_p50_ms": r(np.percentile(c, 50)),
+                             "cpu_p99_ms": r(np.percentile(c, 99)), "off_cpu_p50_ms": r(np.percentile(off, 50)),
+                             "off_cpu_p99_ms": r(np.percentile(off, 99)), "off_cpu_max_ms": r(off.max())}
+    rig.sim.reply_latency = 0.008
+    rig.step(half := int(0.5 * STATS_EVERY_S / 0.01))     # within the second: the cached value
+    assert n.core_state(n.clock())["reply_latency"] == core["reply_latency"]
+    rig.step(half + 600)                           # past it (and the window refilled): recomputed
+    core2 = n.core_state(n.clock())
+    assert core2["reply_latency"] == n.latency_stats() and core2["reply_latency"]["p50_ms"] == 8.0

@@ -111,7 +111,8 @@ in `/state` and the stream (`read_age`: 0 when this tick's read completed, else 
 a warning event (at most one every 5 s, counting the gaps in between), so a fault has warnings
 before it. The bus also times each tick's replies (requests to the last reply): `/state`
 `reply_latency` has p50, p99 and max over the last 500 complete reads and the margin to the 10 ms
-tick (a reply later than one tick is waited for one more; only one missing after two ticks counts as
+tick (recomputed at most once a second, like `process.tick_time`: they are diagnostics, and the control loop writes
+the snapshot every other tick) (a reply later than one tick is waited for one more; only one missing after two ticks counts as
 missed, and the waiting tick reuses the latest complete reading). The first 300 complete reads after
 connecting are reported as one event (motors off then, so lighter than in use), and a margin under
 1 ms is a warning event, at most one a minute. Each tick's requests are two per motor while the
