@@ -101,6 +101,14 @@ Each tick:
    error through a first-order low-pass, so a still joint's one-count flicker (45–64 a second) no longer becomes a
    torque step through the boost's steep ramp (up to 0.28 Nm on J4, the small fast ripple felt at hold); kp and kd
    inside the motor still act on the raw error.
+   plus the **ripple compensation** when the hardware file has one (`ripple:`, nodes/arm/ripple.py; EXPERIMENTAL,
+   2026-12-07, OpenArm J1 / J2): per joint `scale · amp · sin(2π q_mot / period + phase)`, faded out between `v_still`
+   and `v_off` of the low-passed `|qd|`, servoing only, independent of the command, error and gains. It cancels a
+   torque ripple locked to the rotor angle: the DM-J8009P's 2× electrical line (21 pole pairs × 9:1 → 16.62 mrad at the
+   output), 0.14–0.25 N m, phase-locked across three step scans, in whose detents the shoulder joints parked and then
+   moved in mm steps. **Hard cap:** `AMP_MAX` = 0.5 N m is a constant in the code: a larger `amp` is refused when the
+   file loads, `scale` must be 0..1, and the output is clipped to ±0.5 N m per joint every tick. Streamed per joint
+   (`j<i>_tau_r`, in `tau_est`); `GET /gains` `ripple`.
 5. One MIT frame per motor; the gripper's own command (below) unless it is in damping.
 6. Publish one state row.
 

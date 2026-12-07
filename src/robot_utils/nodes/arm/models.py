@@ -395,6 +395,20 @@ class StictionOut(BaseModel):
     e_tau: Optional[float] = Field(None, description="s: the boost and the integral read the error low-passed over this (0: raw).")
 
 
+class RippleOut(BaseModel):
+    """The angle-locked ripple compensation (nodes/arm/ripple.py): a feedforward torque per joint at the motor-side
+    angle, faded out at speed, capped at amp_max."""
+    enabled: bool = Field(description="On (the file's `enabled`).")
+    scale: float = Field(description="0..1: the share of the fit applied.")
+    period: list[float] = Field(description="Per joint: the ripple's period at the output (rad).")
+    amp: list[float] = Field(description="Per joint: the fitted amplitude before scale (N m; 0: none).")
+    phase: list[float] = Field(description="Per joint: phase (rad).")
+    v_still: float = Field(description="The low-passed |qd| below this: full (rad/s).")
+    v_off: float = Field(description="Above this: none (rad/s).")
+    v_tau: float = Field(description="The |qd| low-pass time constant (s).")
+    amp_max: float = Field(description="The hard cap per joint (N m; a constant in the code).")
+
+
 class GainsOut(BaseModel):
     """A gain profile (GET /gains, POST /profile)."""
     name: Literal["soft", "safe"] = Field(description="`soft` (production) or `safe` (debug).")
@@ -404,6 +418,7 @@ class GainsOut(BaseModel):
     gripper: GripperGains
     tau_scale: list[float] = Field(description="Gravity feedforward scale per joint (1 = the model's torque).")
     stiction: Optional[StictionOut] = Field(None, description="The stiction boost of the arm's hardware file; null: none.")
+    ripple: Optional[RippleOut] = Field(None, description="The ripple compensation of the arm's hardware file; null: none.")
 
 
 class SpeedLimits(BaseModel):

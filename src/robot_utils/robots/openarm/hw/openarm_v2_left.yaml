@@ -157,6 +157,24 @@ stiction:
   # tick-to-tick flicker's ripple ~7x; the MIT loop (kp, kd) still acts on the raw error inside the motor
   e_tau: 0.03
 
+ripple:
+  # EXPERIMENTAL (2026-12-07; nodes/arm/ripple.py, docs/arm.md): angle-locked torque-ripple compensation. J1 / J2
+  # (DM-J8009P-2EC: 21 pole pairs x 9:1) hold a ripple at 2x electrical, 2 pi / 378 = 16.62 mrad at the output, measured
+  # on both arms in three step scans (2026-12-05) as the angle-periodic part of the holding torque (kp e + boost), its
+  # phase locked across poses; an angle-only sine predicted 15-29 % of a held-out scan, a load-scaled one no better.
+  # The shoulder joints parked in its detents and moved between them in mm-scale steps. Feedforward + amp sin(2 pi q_mot
+  # / period + phase) x scale, faded out between v_still and v_off of |qd|; amp is the fit (95 % intervals in the
+  # comments), scale the share applied (0.7 to start: a wrong phase would add to the ripple). Hard cap 0.5 N m per joint
+  # in the code (ripple.AMP_MAX): a larger amp is refused, the output clipped. J3's 6.6 mrad line drifted in phase between
+  # scans and matches no published geometry: not compensated.
+  scale: 0.7
+  v_still: 0.15
+  v_off: 0.4
+  v_tau: 0.05
+  joints:
+    joint1: {period: 0.0166222, amp: 0.243, phase: 2.7882}   # +159.8 deg, 95% +-6.8 deg
+    joint2: {period: 0.0166222, amp: 0.252, phase: -2.5625}   # -146.8 deg, 95% +-7.6 deg
+
 # Gain profiles besides "safe" (this file's own MIT gains above): per-joint kp / kd overrides, resolved by
 # robots/arm_types.py hw_config into a file of their own. "soft" is production and the arm node's default on hardware
 # (the owner, 2026-12-01). EXPERIMENTAL (2026-12-05, the owner's tuning on the robot): J1-J3 kp 50 (was 40: friction /

@@ -1213,3 +1213,32 @@ def test_lenient_stale_limit_forgives_a_reading_gap_that_strict_faults(rig):
     rig.sim.drop_reads = 10                                   # ~100 ms without a complete reading
     rig.step(12)
     assert n.state != "fault"
+
+
+def test_ripple_compensation_is_sent_and_logged_while_servoing(rig):
+    """A ripple profile (nodes/arm/ripple.py) on the running node: while servoing, the torque sent to the bus is the
+    gravity feedforward + the stiction boost + the ripple term at the motor-side angle, and j<i>_tau_r logs it; floating
+    it is absent (servoing only)."""
+    import math
+
+    from robot_utils.nodes.arm.config import N
+    from robot_utils.nodes.arm.ripple import Ripple
+    P = 2 * math.pi / 378
+    rig.node.profile.ripple = Ripple(np.full(N, P), np.r_[0.2, 0.15, np.zeros(N - 2)], np.zeros(N), scale=0.7,
+                                     v_still=1.0, v_off=2.0, v_tau=0.0)
+    ready(rig)
+    rig.keep(0.1)
+    row = rig.row()
+    assert np.allclose([row[f"j{i}_tau_r"] for i in range(1, N + 1)], 0)          # floating: none
+    assert rig.node.track_cmd(rig.tok, rig.tcp())["ok"]                            # engage: servoing, holding
+    rig.keep(0.2)
+    assert rig.node.servo
+    row = rig.row()
+    q_mot = np.array([row[f"j{i}_q_mot"] for i in range(1, N + 1)])
+    want = 0.7 * np.r_[0.2, 0.15, np.zeros(N - 2)] * np.sin(2 * math.pi * q_mot / P)
+    got = np.array([row[f"j{i}_tau_r"] for i in range(1, N + 1)])
+    assert np.allclose(got, want, atol=2e-3), (got, want)                          # the row's q_mot is this tick's reading
+    tau_g = np.array([row[f"j{i}_tau_g"] for i in range(1, N + 1)])
+    tau_s = np.array([row[f"j{i}_tau_s"] for i in range(1, N + 1)])
+    sent = np.asarray(rig.node.bus.cmd[4], float)[:N]
+    assert np.allclose(sent, tau_g + tau_s + got, atol=1e-9)                     # what the bus was sent

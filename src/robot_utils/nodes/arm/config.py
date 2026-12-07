@@ -36,6 +36,7 @@ import yaml
 # The arm type of this process (robots/arm_types.py: the arm node's __main__ sets it in the environment before
 # importing the rest; None = the reBot, rebot_ctl's config): another type gives N, the gains and the limits below.
 from ...robots.arm_types import current as _current_type
+from .ripple import Ripple
 from .stiction import Stiction
 ARM_TYPE = _current_type()
 
@@ -131,11 +132,13 @@ class Profile:
     g_kd: float
     tau_scale: np.ndarray
     stiction: Optional["Stiction"] = None      # the stiction boost (stiction.py; the file's ``stiction:``), or none
+    ripple: Optional["Ripple"] = None          # the angle-locked ripple compensation (ripple.py; ``ripple:``), or none
 
     def public(self) -> dict:
         return {"name": self.name, "file": self.file, "kp": self.kp.tolist(), "kd": self.kd.tolist(),
                 "gripper": {"kp": self.g_kp, "kd": self.g_kd}, "tau_scale": self.tau_scale.tolist(),
-                "stiction": None if self.stiction is None else self.stiction.public()}
+                "stiction": None if self.stiction is None else self.stiction.public(),
+                "ripple": None if self.ripple is None else self.ripple.public()}
 
 
 def load_profile(name: str) -> Profile:
@@ -143,7 +146,7 @@ def load_profile(name: str) -> Profile:
         t = ARM_TYPE
         return Profile(name, f"arm type {t['name']}", np.array(t["kp"], float), np.array(t["kd"], float),
                        float(t["g_kp"]), float(t["g_kd"]), np.array(t["tau_scale"], float),
-                       Stiction.from_config(t.get("stiction"), N))
+                       Stiction.from_config(t.get("stiction"), N), Ripple.from_config(t.get("ripple"), N))
     if name not in PROFILES:
         raise ValueError(f"unknown gain profile {name!r} (one of {', '.join(PROFILES)})")
     from reBotArm_control_py.actuator.rebotarm import _resolve_hw_cfg_path, load_cfg
@@ -155,7 +158,7 @@ def load_profile(name: str) -> Profile:
     scale = gravity_scale((raw.get("gravity_compensation") or {}).get("tau_scale"), N, file)
     return Profile(name, file, np.array([j.kp for j in arm], float), np.array([j.kd for j in arm], float),
                    float(joints["gripper"].kp), float(joints["gripper"].kd), scale,
-                   Stiction.from_config(raw.get("stiction"), N))
+                   Stiction.from_config(raw.get("stiction"), N), Ripple.from_config(raw.get("ripple"), N))
 
 
 TAU_SCALE_MAX = 1.5      # a gravity scale above this is a typo, not a calibration
