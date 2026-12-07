@@ -140,6 +140,8 @@ class DescriptionNode:
         self.events = EventLog(on_add=self.hub.state_changed)
         self.estop = EStop(on_trigger=self._on_estop)
         self.lock = threading.Lock()
+        self._model_memo: dict = {}          # _memo: key -> (value, the files' (path, mtime_ns, size))
+        self._memo_lock = threading.Lock()
         self.jobs: dict[int, Job] = {}
         self.job: Optional[Job] = None         # the running one
         self._next_id = 1
@@ -261,19 +263,49 @@ class DescriptionNode:
     def model(self, opts) -> dict:
         """GET /model: the assembled model's components, frame tree and joints, and its version."""
         from .model import model_public
-        b = self.model_builder()
-        return model_public(b.build(opts), b.version())
+        return self._memo("model", opts, lambda b: model_public(b.build(opts), b.version()))
 
     def model_urdf(self, opts) -> tuple[str, str]:
         """(URDF text, model_version)."""
-        b = self.model_builder()
-        return b.build(opts).urdf, b.version()
+        return self._memo("urdf", opts, lambda b: (b.build(opts).urdf, b.version()))
 
     def model_tree(self, opts) -> dict:
         """GET /model/tree: the kinematic tree of the URDF these options assemble, as JSON (tree.py)."""
         from .tree import tree
-        b = self.model_builder()
-        return tree(b.build(opts).urdf, b.version(), opts.public())
+        return self._memo("tree", opts, lambda b: tree(b.build(opts).urdf, b.version(), opts.public()))
+
+    MODEL_MEMO_MAX = 16
+
+    def _memo(self, kind: str, opts, make: Callable):
+        """``make(builder)`` for these options, memoized: the AR view polls GET /model/tree every ~2 s, and each
+        answer assembled the model twice (build, then version's files()) and resolved every mesh path: ~0.2 s of CPU
+        a request on the Pi (~9 % of a core) for the same 18.7 KB. Keyed by exactly what the model and its
+        ``model_version`` are made from: the options, the description (shipped + overrides), the frames (active
+        calibrations, the camera nodes' factory frames) and the active calibrations; and valid while every file the
+        model was built from (``ModelBuilder.files``, the files the version hashes) has the same mtime and size. Any
+        change rebuilds. The cached value is shared: callers must not modify it (the routes only serialize it)."""
+        import dataclasses
+        import json
+        from .model import ModelBuilder
+        from .store import _json_default
+        d, fr, act = self.store.description(), self.frames(), self.store.active()
+        key = json.dumps([kind, dataclasses.asdict(opts), d, fr, act], sort_keys=True, default=_json_default)
+        with self._memo_lock:
+            hit = self._model_memo.get(key)
+        if hit is not None and _files_unchanged(hit[1]):
+            return hit[0]
+        b = ModelBuilder(d, fr, act)
+        value = make(b)
+        files = getattr(b, "last_files", None)
+        if files is None:
+            return value                          # nothing to check the files by: not cached
+        sig = _file_sigs(files)
+        if sig is not None:
+            with self._memo_lock:
+                if len(self._model_memo) >= self.MODEL_MEMO_MAX:
+                    self._model_memo.clear()
+                self._model_memo[key] = (value, sig)
+        return value
 
     def model_mesh(self, component: str, path: str):
         """The file of a mesh the full model uses (KeyError if it uses no such mesh)."""
@@ -484,3 +516,20 @@ class DescriptionNode:
                 "cameras": cams, "active": self.store.active(), "events": self.events.list(),
                 # the yaw routine drives through the swerve: its chocks apply here too
                 **lock_state(self._locks, chock={"swerve", "description"}, cover={"camera"})}
+
+
+def _file_sigs(files) -> Optional[tuple]:
+    """(path, mtime_ns, size) of each file, or None if one cannot be read."""
+    out = []
+    for p in files:
+        try:
+            st = p.stat()
+        except OSError:
+            return None
+        out.append((str(p), st.st_mtime_ns, st.st_size))
+    return tuple(out)
+
+
+def _files_unchanged(sig: tuple) -> bool:
+    from pathlib import Path
+    return _file_sigs([Path(p) for p, _, _ in sig]) == sig

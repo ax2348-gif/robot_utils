@@ -379,3 +379,52 @@ def test_boxes_variant_options(node):
         r = c.get("/model/urdf", params={"variant": "full,arm=boxes"}).text
         assert 'name="arm_link2_upper_arm"' in r and "<mesh" not in r     # the other components are procedural
         assert c.get("/model/urdf", params={"variant": "arm=box"}).status_code == 400
+
+
+def _fresh(node, opts):
+    """What the routes answered before the memo: built from scratch."""
+    from robot_utils.nodes.description.model import model_public
+    from robot_utils.nodes.description.tree import tree
+    b = node.model_builder()
+    t = tree(b.build(opts).urdf, b.version(), opts.public())
+    b = node.model_builder()
+    return t, model_public(b.build(opts), b.version()), (node.model_builder().build(opts).urdf, b.version())
+
+
+@pytest.mark.parametrize("variant", ["boxes", "simple"])
+def test_model_memo_answers_as_built_and_rebuilds_on_any_change(node, variant):
+    """node._memo (GET /model/tree, /model, /model/urdf): the same answers as a fresh build; cached while nothing
+    changes; rebuilt when the description, a calibration, the camera frames or a model file changes."""
+    import os
+    opts = Options.parse(variant=variant, base="swerve", mesh_uri="http", http_base="http://x/nodes/description")
+    t_ref, m_ref, u_ref = _fresh(node, opts)
+    t1 = node.model_tree(opts)
+    assert t1 == t_ref and node.model(opts) == m_ref and node.model_urdf(opts) == u_ref
+    assert node.model_tree(opts) is t1                                  # cached
+    assert node.model_tree(Options.parse(variant=variant, base="fixed", mesh_uri="http",
+                                         http_base="http://x/nodes/description")) != t1    # other options: own entry
+    # a calibration activated: the camera mount and the version change
+    ground(node)
+    t2 = node.model_tree(opts)
+    assert t2 is not t1 and t2 == _fresh(node, opts)[0] and t2["model_version"] != t1["model_version"]
+    # a description override
+    node.store.set_override(["name"], "renamed")
+    t3 = node.model_tree(opts)
+    assert t3 is not t2 and t3 == _fresh(node, opts)[0]
+    # the camera node's factory frames
+    import copy
+    cd = copy.deepcopy(CAMERA_DESC)
+    cd["frames"]["color_optical"]["translation"] = [0.03, 0.0, 0.0]
+    node.cams["camera"] = {**node.cams["camera"], "description": cd}
+    t4 = node.model_tree(opts)
+    assert t4 is not t3 and t4 == _fresh(node, opts)[0]
+    # a model file touched (its mtime): rebuilt (the version hashes the files; same content -> same answer)
+    key, (val, sig) = next((k, e) for k, e in node._model_memo.items() if e[0] is t4)
+    p, mt, _ = sig[-1]
+    st = os.stat(p)
+    try:
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        t5 = node.model_tree(opts)
+        assert t5 is not t4 and t5 == t4
+    finally:
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))

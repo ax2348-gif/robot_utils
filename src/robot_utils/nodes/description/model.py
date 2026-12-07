@@ -867,12 +867,14 @@ class ModelBuilder:
     # -- version ----------------------------------------------------------------------------------
 
     def files(self) -> list[Path]:
+        """Every file the model is built from (component URDFs, meshes); also kept in ``self.last_files``."""
         out = []
         a = self.build(Options(mesh_uri="relative"))
         for c in self.components.values():
             if c.get("source") == "urdf":
                 out.append(resolve_file(c["file"]))
         out += sorted(set(a.meshes.values()))
+        self.last_files = out
         return out
 
     def version(self) -> str:
