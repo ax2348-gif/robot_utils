@@ -1240,3 +1240,16 @@ def test_state_window_statistics_cached_about_once_a_second(rig):
     rig.step(half + 600)                           # past it (and the window refilled): recomputed
     core2 = n.core_state(n.clock())
     assert core2["reply_latency"] == n.latency_stats() and core2["reply_latency"]["p50_ms"] == 8.0
+
+
+def test_tick_row_manipulability_columns_are_the_singular_values():
+    """tick_row's w / w_lin / sigma_min come from ArmKinematics.manipulability_values (singular values only): equal
+    to manipulability()'s to rounding, at random poses (a singular one included)."""
+    from robot_utils.nodes.arm.kin import ArmKinematics
+    from reBotArm_control_py.actuator.rebotarm import joint_limits, load_cfg
+    kin = ArmKinematics(joint_limits(load_cfg(C.PROFILES["soft"])))
+    rng = np.random.default_rng(3)
+    for q in [np.zeros(C.N)] + [rng.uniform(-1.5, 1.5, C.N) for _ in range(50)]:
+        J = kin.jacobian(q, "arm")
+        ref, got = kin.manipulability(J), kin.manipulability_values(J)
+        assert got == pytest.approx((ref["w"], ref["w_lin"], ref["sigma_min"]), rel=1e-12, abs=1e-15)

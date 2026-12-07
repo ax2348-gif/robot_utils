@@ -193,6 +193,15 @@ class ArmKinematics:
                 "sigma": [float(v) for v in s], "lin_sigma": [float(v) for v in sl],
                 "lin_axes": [[float(v) for v in U[:, i]] for i in range(3)]}
 
+    @staticmethod
+    def manipulability_values(J: np.ndarray) -> tuple[float, float, float]:
+        """(w, w_lin, sigma_min) of ``manipulability``, singular values only (the telemetry row's three columns, every
+        tick): the translational SVD without its axes and no lists (15 -> 11 us on the Mac). LAPACK without the
+        vectors may round the last bit differently."""
+        s = np.linalg.svd(J, compute_uv=False)
+        sl = np.linalg.svd(J[:3], compute_uv=False)
+        return float(np.prod(s)), float(np.prod(sl)), float(s[-1])
+
     def gravity(self, q) -> np.ndarray:
         return np.array(compute_generalized_gravity(self.model, self._full(q), self._data())[:N])
 
