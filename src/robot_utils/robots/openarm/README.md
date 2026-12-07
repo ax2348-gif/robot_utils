@@ -96,6 +96,22 @@ reBot-mapped kd 8 / 2 chattered (8 is beyond the MIT kd range 0..5).
 3. **Safe gains** (the default; `--profile soft` is refused), the arm hanging, clear of people, one hand on the
    power. Enable, check it holds against gravity (`tau_scale` per joint, measured 2026-12-03), then small moves.
 
+**Zeroing a gripper** (the gripper only; not `rebot_zero`, which zeroes every joint at its current pose). The gripper
+motor's encoder is single-turn and the open position (-2.78 rad) sits near -π, so after a power cycle a reading can
+come up 2π off and the first enable's gripper check fails (retry once first: the check itself retries). One arm at a
+time, on the robot, with **that arm's node stopped** (the tool needs the bus; refused while the node's socket answers;
+the arm sinks in damping meanwhile):
+
+    python -m robot_utils.robots.openarm.zero_gripper --arm left            # drive closed, show the reading
+    python -m robot_utils.robots.openarm.zero_gripper --arm left --zero     # then write that position as zero
+
+It runs rebot_ctl's `rebot_zero_gripper` (`rebot_ctl/README.md`) on the arm's generated hardware config (rebot_ctl
+cannot read the raw file's `robot_utils:` URDF path): the gripper motor only, an MIT velocity loop closing against
+the stop for 0.5 s (kp 0; the DM4310 clips the 36 rad/s target to its 30 rad/s VMAX, so the stall push is ~0.6 N m,
+not the 0.72 it prints), then with `--zero` disabled and its position written as zero (closed, backlash taken up;
+it should then read ~0). The arm motors stay disabled; it ends by disabling every motor of that arm. Afterwards
+restart the arm node (its first enable re-checks the gripper) and put the arm back as the work needs.
+
 ## Source and licence
 
 - **Anvil's package** (`anvil/`): `openarm_v2_bimanual.urdf` (2774 lines, 34 links, 33 joints; SHA-256
