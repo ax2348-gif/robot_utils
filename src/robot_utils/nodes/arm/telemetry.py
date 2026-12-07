@@ -118,7 +118,7 @@ def tick_row(now: float, base: list, r, kin, profile, q_cmd: Optional[np.ndarray
                                       r.t_mos[i], r.status[i]]
     T = kin.fk(r.q)
     J = kin.jacobian(r.q, "arm")
-    mn = kin.manipulability(J)
+    mn = kin.manipulability_values(J)
     quat = pin.Quaternion(T.rotation)
     b = COL["x"]
     row[b:b + 7] = [*T.translation, quat.x, quat.y, quat.z, quat.w]
@@ -128,7 +128,7 @@ def tick_row(now: float, base: list, r, kin, profile, q_cmd: Optional[np.ndarray
         row[COL["err_pos"]], row[COL["err_rot"]] = pose_error(T, Tc)
         if goal is not None:
             row[COL["goal_err_pos"]], row[COL["goal_err_rot"]] = pose_error(Tc, goal)
-    row[COL["w"]], row[COL["w_lin"]], row[COL["sigma_min"]] = mn["w"], mn["w_lin"], mn["sigma_min"]
+    row[COL["w"]], row[COL["w_lin"]], row[COL["sigma_min"]] = mn
     g, gd, gl = gripper, g_est, g_live
     row[COL["g_gap"]:COL["g_gap"] + len(_GRIP)] = [
         C.rad_to_gap(r.g_q), g.sent if (gl and g.sent is not None) else nan,

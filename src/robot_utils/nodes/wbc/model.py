@@ -133,6 +133,7 @@ class WbcModel:
                                                     place, pin.FrameType.OP_FRAME))
             self.mount[e.name] = m.getFrameId(e.mount) if m.existFrame(e.mount) else 0
         self.data = m.createData()
+        self._neutral = pin.neutral(m)        # config's template (the joints' neutral values: no limit or frame in it)
         # the arm mount's x axis in base_link: "facing" a point turns the base so it lies along it
         q0 = self.config((0.0, 0.0, 0.0), {k: np.zeros(len(v)) for k, v in self.arm_q.items()})
         pin.framesForwardKinematics(m, self.data, q0)
@@ -169,7 +170,7 @@ class WbcModel:
 
     def config(self, base, arms: dict) -> np.ndarray:
         """q from the base pose (x, y, yaw) and the arms' joint vectors."""
-        q = pin.neutral(self.model)
+        q = self._neutral.copy()           # pin.neutral(self.model), made once (config runs ~15 times an IK tick)
         ix, iy, iw = self.base_q
         q[ix], q[iy] = base[0], base[1]
         q[iw], q[iw + 1] = math.cos(base[2]), math.sin(base[2])

@@ -177,6 +177,9 @@ links and joints with the robot drawn as this page draws it (boxes only; tested 
 `model_version` hashes the YAML, the active calibrations, the camera nodes' factory frames and every component
 file; it changes when a calibration is activated, not with the options. `/description` and `/transform` agree
 with the model at zero joint positions (tested for every frame both have).
+`/model`, `/model/urdf` and `/model/tree` answers are memoized per options on exactly those inputs (the
+description, the frames, the active calibrations) while every model file keeps its mtime and size; any change
+rebuilds (the AR view polls `/model/tree` every ~2 s: ~0.2 s of CPU a request on the Pi before, 29 -> 0.9 ms on a Mac).
 
 ### Robot profiles, arms and mirrored components
 

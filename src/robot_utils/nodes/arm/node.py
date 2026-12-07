@@ -74,6 +74,7 @@ STALE_OFF = 1.0               # s ... with the motors off
 STALE_WARN = 0.03             # s without a complete reading (motors on) that is reported as a warning event,
 STALE_WARN_EVERY = 5.0        # at most this often (the gaps in between are counted in the next one)
 LATENCY_WINDOW = 500          # ticks (5 s) of reply latencies behind the stats in /state
+STATS_EVERY_S = 1.0           # /state's reply_latency and tick_time are recomputed at most this often (core_state)
 LATENCY_FIRST = 300           # ticks after connecting whose latencies are reported as one event
 LATENCY_MARGIN_WARN = 0.001   # s between the p99 reply latency and the tick period below which it warns:
 LATENCY_WARN_EVERY = 60.0     # replies later than one tick are waited for one more (at most one warning a minute)
@@ -204,6 +205,7 @@ class ArmNode(JointStream, ArmRequests):
         self.misses_by_motor: dict = {}
         self._lat: deque = deque(maxlen=LATENCY_WINDOW)   # s, complete reads only
         self._tick_time: deque = deque(maxlen=LATENCY_WINDOW)   # (wall s, thread CPU s) per tick
+        self._stats_cache: dict = {}      # /state's window statistics: key -> (when computed, value) (_window_stats)
         self._lat_n = 0
         self._lat_reported = False
         self._lat_warn_t = -math.inf
@@ -328,10 +330,24 @@ class ArmNode(JointStream, ArmRequests):
         w, c = a[:, 0], a[:, 1]
         off = np.maximum(w - c, 0.0)
         r = lambda v: round(float(v), 3)   # noqa: E731
-        return {"n": int(len(a)), "wall_p50_ms": r(np.percentile(w, 50)), "wall_p99_ms": r(np.percentile(w, 99)),
-                "wall_max_ms": r(w.max()), "cpu_p50_ms": r(np.percentile(c, 50)), "cpu_p99_ms": r(np.percentile(c, 99)),
-                "off_cpu_p50_ms": r(np.percentile(off, 50)), "off_cpu_p99_ms": r(np.percentile(off, 99)),
+        (w50, w99), (c50, c99), (o50, o99) = (np.percentile(x, [50, 99]) for x in (w, c, off))
+        return {"n": int(len(a)), "wall_p50_ms": r(w50), "wall_p99_ms": r(w99),
+                "wall_max_ms": r(w.max()), "cpu_p50_ms": r(c50), "cpu_p99_ms": r(c99),
+                "off_cpu_p50_ms": r(o50), "off_cpu_p99_ms": r(o99),
                 "off_cpu_max_ms": r(off.max())}
+
+    def _window_stats(self, now: float) -> tuple:
+        """(latency_stats(), tick_time()) for /state, recomputed at most every STATS_EVERY_S (and while either has too
+        few samples yet): core_state runs in the control loop every other tick (the snapshot), and these percentiles
+        over the 500-tick windows were most of its cost (140 of 150 us on the Mac, ~1.3 ms on the Pi, 50 times a
+        second); /state is read about once a second. Diagnostics only: nothing in the loop reads them."""
+        out = []
+        for key, fn in (("lat", self.latency_stats), ("tick", self.tick_time)):
+            c = self._stats_cache.get(key)
+            if c is None or c[1] is None or not 0.0 <= now - c[0] < STATS_EVERY_S:
+                c = self._stats_cache[key] = (now, fn())
+            out.append(c[1])
+        return tuple(out)
 
     def _connect(self) -> None:
         before = realtime.task_ids()        # the bus driver's own threads: those that appear by the end of connect
@@ -1278,6 +1294,7 @@ class ArmNode(JointStream, ArmRequests):
             m = self.motion or self.last_motion
             tr = self.track if self._arm_engaged() else None      # incl. a track the next tick engages
             motion = m.public(now) if m else None
+        lat, tick_time = self._window_stats(now)
         return {
             "state": self.state, "error": self.error, "sim": bool(self.bus and self.bus.sim),
             "initialized": self.initialized, "enabled": self.enabled, "motors_on": self.motors_on,
@@ -1295,11 +1312,11 @@ class ArmNode(JointStream, ArmRequests):
             "limits": self.limits(),
             "overruns": self.overruns, "late_ticks": self.late_ticks, "read_misses": self.read_misses,
             "read_misses_by_motor": dict(self.misses_by_motor),
-            "reply_latency": self.latency_stats(),
+            "reply_latency": lat,
             "feedback_refresh": self.feedback_refresh(),
             "realtime": dict(self.realtime),
             "joint_channel": self.stream_state(),
-            "tick_time": self.tick_time(),
+            "tick_time": tick_time,
         }
 
     def state_dict(self) -> dict:

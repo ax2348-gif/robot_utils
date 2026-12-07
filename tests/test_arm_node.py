@@ -1242,3 +1242,43 @@ def test_ripple_compensation_is_sent_and_logged_while_servoing(rig):
     tau_s = np.array([row[f"j{i}_tau_s"] for i in range(1, N + 1)])
     sent = np.asarray(rig.node.bus.cmd[4], float)[:N]
     assert np.allclose(sent, tau_g + tau_s + got, atol=1e-9)                     # what the bus was sent
+
+
+def test_state_window_statistics_cached_about_once_a_second(rig):
+    """/state's reply_latency and tick_time (core_state, written by the control loop every other tick) are the same
+    statistics as latency_stats() / tick_time(), recomputed at most every STATS_EVERY_S of the node's clock."""
+    from robot_utils.nodes.arm.node import STATS_EVERY_S
+    n = engaged(rig).node
+    rig.sim.reply_latency = 0.006
+    rig.step(120)
+    now = n.clock()
+    core = n.core_state(now)
+    assert core["reply_latency"] == n.latency_stats() and core["reply_latency"]["p50_ms"] == 6.0
+    assert core["tick_time"] == n.tick_time() and core["tick_time"]["n"] >= 50
+    a = np.array(list(n._tick_time), dtype=float) * 1e3    # the percentiles as computed one by one before
+    w, c = a[:, 0], a[:, 1]
+    off = np.maximum(w - c, 0.0)
+    r = lambda v: round(float(v), 3)                       # noqa: E731
+    assert n.tick_time() == {"n": len(a), "wall_p50_ms": r(np.percentile(w, 50)), "wall_p99_ms": r(np.percentile(w, 99)),
+                             "wall_max_ms": r(w.max()), "cpu_p50_ms": r(np.percentile(c, 50)),
+                             "cpu_p99_ms": r(np.percentile(c, 99)), "off_cpu_p50_ms": r(np.percentile(off, 50)),
+                             "off_cpu_p99_ms": r(np.percentile(off, 99)), "off_cpu_max_ms": r(off.max())}
+    rig.sim.reply_latency = 0.008
+    rig.step(half := int(0.5 * STATS_EVERY_S / 0.01))     # within the second: the cached value
+    assert n.core_state(n.clock())["reply_latency"] == core["reply_latency"]
+    rig.step(half + 600)                           # past it (and the window refilled): recomputed
+    core2 = n.core_state(n.clock())
+    assert core2["reply_latency"] == n.latency_stats() and core2["reply_latency"]["p50_ms"] == 8.0
+
+
+def test_tick_row_manipulability_columns_are_the_singular_values():
+    """tick_row's w / w_lin / sigma_min come from ArmKinematics.manipulability_values (singular values only): equal
+    to manipulability()'s to rounding, at random poses (a singular one included)."""
+    from robot_utils.nodes.arm.kin import ArmKinematics
+    from reBotArm_control_py.actuator.rebotarm import joint_limits, load_cfg
+    kin = ArmKinematics(joint_limits(load_cfg(C.PROFILES["soft"])))
+    rng = np.random.default_rng(3)
+    for q in [np.zeros(C.N)] + [rng.uniform(-1.5, 1.5, C.N) for _ in range(50)]:
+        J = kin.jacobian(q, "arm")
+        ref, got = kin.manipulability(J), kin.manipulability_values(J)
+        assert got == pytest.approx((ref["w"], ref["w_lin"], ref["sigma_min"]), rel=1e-12, abs=1e-15)

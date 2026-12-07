@@ -247,6 +247,31 @@ class IkResult:
     restarted: bool = False
 
 
+# Bit-identical, cheaper stand-ins for numpy calls made thousands of times a tick (the IK is mostly small-array call
+# overhead: ~2.8k calls a tick; on the Pi the controller took 6-9 ms of the 10 ms tick, 2026-12-07). Each computes
+# exactly what the numpy call does (tests/test_ik_teleop_control.py replays the controller against them).
+def _clip(x, lo, hi):
+    """np.clip(x, lo, hi): numpy's own definition, minimum(maximum(x, lo), hi), without its dispatch."""
+    return _minimum(_maximum(x, lo), hi)
+
+
+def _norm(v) -> float:
+    """float(np.linalg.norm(v)) of a real vector: numpy's sqrt(x.dot(x)) (math.sqrt and np.sqrt both round
+    correctly)."""
+    v = np.asarray(v, dtype=float).ravel()
+    return math.sqrt(v.dot(v))
+
+
+def _allclose(a, b, atol: float) -> bool:
+    """np.allclose(a, b, atol=atol) (rtol 1e-5): |a - b| <= atol + rtol |b|; non-finite values go to numpy's own."""
+    if not (_isfinite(a).all() and _isfinite(b).all()):
+        return bool(np.allclose(a, b, atol=atol))
+    return bool((_abs(a - b) <= atol + 1e-5 * _abs(b)).all())
+
+
+_minimum, _maximum, _abs, _isfinite = np.minimum, np.maximum, np.abs, np.isfinite
+
+
 def _pose_error(T: pin.SE3, p, R) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(p, float) - T.translation, pin.log3(np.asarray(R, float) @ T.rotation.T)
 
@@ -277,14 +302,14 @@ def rot_weight(s: "IkSettings", m, ee: str) -> float:
     """The position/rotation cost's weight (m per rad) for arm ``ee``: ``s.rot_weight``, or the fingertip length |tcp|."""
     if s.rot_weight is not None:
         return float(s.rot_weight)
-    return float(np.linalg.norm(m.ees[ee].tcp))
+    return _norm(m.ees[ee].tcp)
 
 
 def _limit_cost(qa, dq, lo, hi, margin, peak):
     """The smooth joint-limit cost per joint: 0 farther than ``margin`` from the limit the step moves toward, rising
     as ((margin - distance) / margin)^2 to ``peak`` at it; a step away from a limit costs nothing."""
     dist = np.where(dq > 0, hi - qa, np.where(dq < 0, qa - lo, np.inf))
-    x = np.clip((margin - dist) / margin, 0.0, 1.0)
+    x = _clip((margin - dist) / margin, 0.0, 1.0)
     return peak * x * x
 
 
@@ -294,8 +319,8 @@ def _null_pull(J, pull, qa, lo, hi, margin):
     ``margin`` (x from 0 to 1, as ``_limit_cost``), so the pull eases off a joint approaching its range and the others
     take it over; min (d - pull)^T W (d - pull) subject to J d = 0."""
     dist = np.where(pull > 0, hi - qa, np.where(pull < 0, qa - lo, np.inf))
-    x = np.clip((margin - dist) / margin, 0.0, 1.0)
-    wi = np.clip(1.0 - x, 1e-3, 1.0) ** 2                       # W^-1
+    x = _clip((margin - dist) / margin, 0.0, 1.0)
+    wi = _clip(1.0 - x, 1e-3, 1.0) ** 2                          # W^-1
     JW = J * wi
     lam = np.linalg.lstsq(JW @ J.T, JW @ pull, rcond=PINV_RCOND)[0]
     return pull - wi * (J.T @ lam)
@@ -345,7 +370,7 @@ def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi, w=1.0, smooth=None):
         if not (viol > 0).any():
             break
         k = int(np.argmax(viol))
-        dq[k] = float(np.clip(x[k], lo[k], hi[k])) - qa[k]
+        dq[k] = float(_clip(x[k], lo[k], hi[k])) - qa[k]
         free[k] = False
         if not free.any():
             break
@@ -374,7 +399,7 @@ def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi, w=1.0, smooth=None):
     b = float(np.max(np.abs(dq)))
     if b > MAX_STEP:
         dq = dq * (MAX_STEP / b)
-    return np.clip(qa + dq, lo, hi)
+    return _clip(qa + dq, lo, hi)
 
 
 def _descend(m, base, others, ee, p, R, seed, d, g, rest, lo, hi, w, n_it, done, smooth=None):
@@ -383,9 +408,9 @@ def _descend(m, base, others, ee, p, R, seed, d, g, rest, lo, hi, w, n_it, done,
     def errors(qa):
         _fk(m, m.config(base, {**others, ee: qa}), ee)
         ep, er = _pose_error(m.data.oMf[m.tcp[ee]], p, R)
-        return float(np.linalg.norm(ep)), float(np.linalg.norm(er))
+        return _norm(ep), _norm(er)
 
-    qa = np.clip(np.asarray(seed, float), lo, hi)
+    qa = _clip(np.asarray(seed, float), lo, hi)
     it = 0
     em, ea = errors(qa)
     while it < n_it and not done(em, ea):
@@ -421,7 +446,7 @@ def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray
     qa, it, ok, em, ea = run(arms[ee])
     at_lim = bool(np.any((qa <= lo) | (qa >= hi)))
     if not ok and at_lim and smooth is None:           # the bend may not reach: start over from rest
-        q2, it2, ok2, em2, ea2 = run(np.clip(rest, lo, hi))
+        q2, it2, ok2, em2, ea2 = run(_clip(rest, lo, hi))
         if ok2:
             return IkResult(q2, True, it + it2, em2, ea2, bool(np.any((q2 <= lo) | (q2 >= hi))), True)
         it += it2
@@ -445,7 +470,7 @@ def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: flo
     wv = np.array([1.0, 1.0, 1.0, w, w, w])
     others = {k: v for k, v in arms.items() if k != ee}
     iv = m.arm_v[ee]
-    qa = np.clip(np.asarray(arms[ee], float), lo, hi)
+    qa = _clip(np.asarray(arms[ee], float), lo, hi)
     q0 = qa.copy()
     if p0 is None or R0 is None:
         _fk(m, m.config(base, {**others, ee: qa}), ee)
@@ -453,7 +478,7 @@ def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: flo
         p0, R0 = np.array(T0.translation), np.array(T0.rotation)
     P, R = np.asarray(p, float), np.asarray(R, float)
     seg = wv * np.concatenate([P - p0, pin.log3(R @ R0.T)])          # the segment (weighted), from the command
-    L = float(np.linalg.norm(seg))
+    L = _norm(seg)
     u = seg / L if L > 1e-15 else np.zeros(6)
     rad = float(s.step_tube)
     tol = STEP_RTOL * step_norm
@@ -468,16 +493,16 @@ def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: flo
         return dev, err
 
     def clamp(dev):
-        a = float(np.clip(dev @ u, 0.0, L))
+        a = float(_clip(dev @ u, 0.0, L))
         perp = dev - (dev @ u) * u
-        n = float(np.linalg.norm(perp))
+        n = _norm(perp)
         if n > rad:
             perp = perp * (rad / n)
         return a * u + perp
 
     it = 0
     dev, err = state(qa)
-    while it < int(s.step_ik_iters) and float(np.linalg.norm(err)) > tol:
+    while it < int(s.step_ik_iters) and _norm(err) > tol:
         q = m.config(base, {**others, ee: qa})
         Jw = wv[:, None] * m.jacobian(q, ee)[:, iv]
         lam2 = s.damping_lambda_sq + float(err @ err)
@@ -488,7 +513,7 @@ def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: flo
             dq = _smooth_dls(Jw, lam2, target, qa, lo, hi, s.limit_margin, s.limit_damping)
             d = Jw @ dq
             dq_t = clamp(dev + d) - dev
-            if not np.allclose(dq_t, d, atol=1e-12):
+            if not _allclose(dq_t, d, 1e-12):
                 dq = _smooth_dls(Jw, lam2, dq_t, qa, lo, hi, s.limit_margin, s.limit_damping)
         for _ in (range(len(qa)) if not smooth else ()):
             dq = np.zeros(len(qa))
@@ -496,7 +521,7 @@ def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: flo
             dq[free] = _damped_pinv(Jf, lam2) @ target
             d = Jw @ dq
             dq_t = clamp(dev + d) - dev                                   # its predicted change, walled again
-            if not np.allclose(dq_t, d, atol=1e-12):
+            if not _allclose(dq_t, d, 1e-12):
                 dq[free] = _damped_pinv(Jf, lam2) @ dq_t
             out = free & (((qa + dq) > hi) | ((qa + dq) < lo))
             if not out.any():
@@ -508,19 +533,19 @@ def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: flo
         big = float(np.max(np.abs(dq)))
         if big > MAX_STEP:
             dq *= MAX_STEP / big
-        qa = np.clip(qa + dq, lo, hi)
+        qa = _clip(qa + dq, lo, hi)
         it += 1
         dev, err = state(qa)
     # the linearisation's leftover: back off along the joint step until the pose is inside the tube (rarely needed)
     for _ in range(6):
         perp = dev - (dev @ u) * u
-        if float(np.linalg.norm(perp)) <= 1.5 * rad and -rad <= float(dev @ u) <= L + rad:
+        if _norm(perp) <= 1.5 * rad and -rad <= float(dev @ u) <= L + rad:
             break
         qa = q0 + 0.5 * (qa - q0)
         dev, err = state(qa)
-    em = float(np.linalg.norm(err[:3]))
-    ea = float(np.linalg.norm(err[3:])) / w
-    return IkResult(qa, float(np.linalg.norm(err)) <= tol, it, em, ea, bool(np.any((qa <= lo) | (qa >= hi))))
+    em = _norm(err[:3])
+    ea = _norm(err[3:]) / w
+    return IkResult(qa, _norm(err) <= tol, it, em, ea, bool(np.any((qa <= lo) | (qa >= hi))))
 
 
 class IkController(QPController):
@@ -706,7 +731,7 @@ class IkController(QPController):
                 return qa
             arms = {k: e_.q_cmd for k, e_ in snap.ees.items()}
             ln = ln * self._chord_scale(snap.base, arms, name, qa, ln, s.floor * dt)
-            return np.clip(qa + ln, lo, hi)
+            return _clip(qa + ln, lo, hi)
         else:
             # the human-like attractor (a joint velocity, slow: <= null_posture_speed) is refreshed every
             # POSTURE_EVERY ticks and applied every tick (its kinematics and gravity derivatives were half a tick)
@@ -725,7 +750,7 @@ class IkController(QPController):
                 hs = ((diag.get("swivel") or {}).get(name) or {}).get("hint")
                 if hs and hs["weight"] > 0:
                     cap += hs["weight"] * max(cfg.swivel_hint_speed - cap, 0.0)
-                nv_ = float(np.linalg.norm(vp))
+                nv_ = _norm(vp)
                 if nv_ > cap:
                     vp *= cap / nv_
                 cache = [POSTURE_EVERY, vp, ((diag.get("swivel") or {}).get(name)), self.human.psi_acc.get(name)]
@@ -738,7 +763,7 @@ class IkController(QPController):
             cache[0] -= 1
             vp = cache[1]
             N = np.eye(len(qa)) - _damped_pinv(J, s.damping_lambda_sq) @ J
-            return np.clip(qa + N @ (vp * dt), lo, hi)
+            return _clip(qa + N @ (vp * dt), lo, hi)
 
     def _arm(self, snap: Snapshot, name: str, e: EEState, arms: dict, diag: dict, dt: float) -> tuple:
         """(dq, qd, limited) for one arm this tick."""
@@ -774,12 +799,12 @@ class IkController(QPController):
         if s.walk == "anvil":
             # Anvil's walk: along the line to the solution, every joint origin's chord within (hand speed + floor) dt,
             # then one uniform scale for the joint speed caps and the TCP speed
-            v_lim = float(np.linalg.norm(tw[:3])) + s.floor
+            v_lim = _norm(tw[:3]) + s.floor
             scale = self._chord_scale(snap.base, arms, name, q_cmd, e0, v_lim * dt) if np.any(e0) else 1.0
             big = float(np.max(np.abs(scale * e0) / (vm * dt)))
             if big > 1.0:
                 scale /= big
-            tcp = float(np.linalg.norm(J[:3] @ (scale * e0)))
+            tcp = _norm(J[:3] @ (scale * e0))
             if tcp > s.tcp_max_mps * dt:
                 scale *= s.tcp_max_mps * dt / tcp
             dq = e0 * scale
@@ -800,8 +825,8 @@ class IkController(QPController):
             n2 = float(ew @ ew)
             lam = 0.0
             if n2 > 1e-18:
-                lam = float(np.clip(float((wv * tw) @ ew) / n2 * dt + c + min(1.0, s.floor * dt / math.sqrt(n2)),
-                                    -1.0, 1.0))
+                lam = float(_clip(float((wv * tw) @ ew) / n2 * dt + c + min(1.0, s.floor * dt / math.sqrt(n2)),
+                                 -1.0, 1.0))
             lo, hi = m.arm_limits(name)
             dqh = np.zeros(n)
             st = None
@@ -853,7 +878,7 @@ class IkController(QPController):
         lw = self._lead_window(name, e, dt)                            # the backstop (the scale already keeps
         if lw is not None:                                             # the hand's step and the pull inside it)
             lo_d, hi_d, ld = lw
-            dq_c = np.clip(dq, lo_d, hi_d)
+            dq_c = _clip(dq, lo_d, hi_d)
             if np.any(np.abs(dq_c - dq) > 1e-9 * dt):
                 limited = "lead"
                 diag["lead_binding"] = True
@@ -861,9 +886,9 @@ class IkController(QPController):
             diag.setdefault("lead", {})[name] = {k: [float(v) for v in vv] for k, vv in ld.items()}
         lo, hi = m.arm_limits(name)
         if s.limit_mode == "smooth":                                     # the damper: a step covers at most LIMIT_GAIN
-            dq = np.clip(dq, -LIMIT_GAIN * np.maximum(q_cmd - lo, 0.0),  # of the room left (continuous in q; the
-                         LIMIT_GAIN * np.maximum(hi - q_cmd, 0.0))       # cost has already eased it off)
-        dq = np.clip(q_cmd + dq, lo, hi) - q_cmd
+            dq = _clip(dq, -LIMIT_GAIN * np.maximum(q_cmd - lo, 0.0),  # of the room left (continuous in q; the
+                      LIMIT_GAIN * np.maximum(hi - q_cmd, 0.0))          # cost has already eased it off)
+        dq = _clip(q_cmd + dq, lo, hi) - q_cmd
         if r.at_limit and limited == "none":
             limited = "joint_limit"
         if not r.converged:
@@ -880,7 +905,7 @@ class IkController(QPController):
         if s.vel_ff > 0:
             # a sphere of fingertip radius around the wrist centre (the TCP): |v| + |w| |tcp|, every rotation axis
             # alike (the tip point itself, |v + w x r|, counted a roll about the gripper's axis as still)
-            speed = float(np.linalg.norm(tw[:3]) + np.linalg.norm(tw[3:]) * np.linalg.norm(m.ees[name].tcp))
+            speed = _norm(tw[:3]) + _norm(tw[3:]) * _norm(m.ees[name].tcp)
             k = s.vel_ff * ff_scale(speed, s.ff_mid, s.ff_width)
             diag.setdefault("ff_scale", {})[name] = k
             if k > 0:
@@ -934,6 +959,6 @@ class IkController(QPController):
             if e.target is None:
                 continue
             ep, er = _pose_error(m.data.oMf[m.tcp[name]], e.target.p, e.target.R)
-            diag["err_pos"][name], diag["err_rot"][name] = float(np.linalg.norm(ep)), float(np.linalg.norm(er))
+            diag["err_pos"][name], diag["err_rot"][name] = _norm(ep), _norm(er)
         diag["wheel_max"] = self._wheel_max(twist)
         return Output("ok", np.asarray(twist, float), dq, qd, base_fixed=why, limited_by=limited, diag=diag)

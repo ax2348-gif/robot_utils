@@ -131,6 +131,7 @@ class RowsDecoder:
 
     def __init__(self):
         self.schemas: dict[int, dict] = {}
+        self._dtypes: dict[tuple, np.dtype] = {}
 
     def decode(self, header: dict, payload: bytes):
         kind = header.get("type")
@@ -145,8 +146,23 @@ class RowsDecoder:
             fields = schema["fields"]
         if fields is None:
             return None
-        a = np.frombuffer(payload, header.get("dtype", ROW_DTYPE)).reshape(-1, len(fields))
-        return np.rec.fromarrays(a.T, names=list(fields))
+        rdt = self._record_dtype(fields, header.get("dtype", ROW_DTYPE))
+        buf = bytearray(payload)                 # a writable copy, as np.rec.fromarrays made
+        if len(buf) % rdt.itemsize:
+            raise ValueError(f"rows payload of {len(buf)} bytes is not a whole number of {len(fields)}-column rows")
+        return np.recarray((len(buf) // rdt.itemsize,), dtype=rdt, buf=buf)
+
+    def _record_dtype(self, fields, dtype) -> np.dtype:
+        """The record dtype of one row (one named field per column), built once per (fields, dtype): building it
+        (``np.rec.fromarrays``) for every record was 17-100 us a record for 23-152 columns (Mac, ~8-10x on the Pi),
+        most of a 100 Hz stream reader's CPU; the values, field names, dtype and writability are the same."""
+        key = (tuple(fields), dtype)
+        rdt = self._dtypes.get(key)
+        if rdt is None:
+            base = np.dtype(dtype)
+            rdt = np.dtype((np.record, [(str(f), base) for f in fields]))
+            self._dtypes[key] = rdt
+        return rdt
 
     def units(self, schema_id: int) -> dict[str, str]:
         s = self.schemas[schema_id]
