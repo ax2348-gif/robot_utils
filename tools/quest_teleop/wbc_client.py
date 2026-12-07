@@ -19,6 +19,12 @@ from urllib.parse import urlparse
 from robot_utils.nodes.common.client import NodeClient, NodeError   # noqa: F401 (re-exported)
 
 
+def row_dict(rows) -> dict:
+    """The newest row of a decoded batch as ``{field: float}``: the same dict as ``{n: float(rows[-1][n]) for n in
+    names}``, from one tuple of the record (152 columns: 55 -> 3 us a row on the Mac; it ran for every 100 Hz row)."""
+    return dict(zip(rows.dtype.names, map(float, rows[-1].item())))
+
+
 class WbcStream:
     """Newest WBC stream row (``{field: value}``) and when it arrived on our clock; reconnects on its own."""
 
@@ -84,8 +90,7 @@ class WbcStream:
                     if self._stop.is_set():
                         return
                     t = self.clock()
-                    last = rows[-1]
-                    row = {name: float(last[name]) for name in rows.dtype.names}
+                    row = row_dict(rows)
                     with self._lock:
                         if gen != self._gen:          # retargeted meanwhile: reconnect to the new node
                             break
