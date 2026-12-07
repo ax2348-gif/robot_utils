@@ -166,8 +166,9 @@ same structure and symptoms; its own process fixed them (docs/wbc.md "Processes"
   stream / hold, the gripper loop, jam detection, faults), the enable (the gripper check, the MIT mode switches) and
   the **joint channel** (`<name>.joint.sock`: no receiver thread; the loop waits for its tick on the command socket
   and the joint socket together, handles each datagram as it arrives, and polls once more right before the command
-  for goals that arrived during the bus read). No HTTP, no planning, no other Python threads; `gc.freeze()` after
-  the setup.
+  for goals that arrived during the bus read). No HTTP, no planning, no other Python threads (but `profile-sampler`
+  during a `/debug/profile?process=control` window: docs/nodes.md); `gc.freeze()` after the setup. The loop's
+  thread is `arm-control`, motorbridge's native reader `arm bus reader (motorbridge, native)` in that report.
 - **Server process** (`arm/proc_node.py`, `ProcNode`: the same request API as `ArmNode`, server.py serves either):
   HTTP and the page, SSE, `/stream` (the tick and Jacobian rows from two rings), the **lease** (its holder and a
   digest of its token published to the control process for the joint channel's hello; renewed for every

@@ -129,6 +129,7 @@ drive-encoder rebases ([swerve_node.md](swerve_node.md#drive-encoder-rebase)) ar
 | `GET /` | the node's own page (relative URLs, uses the toolkit) |
 | `GET /docs` | interactive OpenAPI docs |
 | `GET /common/ui.js`, `/common/ui.css` | the shared browser toolkit |
+| `GET /debug/profile` | on-demand stack sampling (below; added by `serve`) |
 
 CORS is open on every route (including preflight), so a dashboard on another port can call any
 node from the browser. Errors are `{"detail": "..."}` with a meaningful status (400 bad input,
@@ -145,6 +146,32 @@ node from the browser. Errors are `{"detail": "..."}` with a meaningful status (
 All paths are **relative to the node root**; `estop` is `null` for nodes that can't move
 anything. Extra keys are allowed. Build it with `common.server.node_meta(...)` and serve it with
 `common.server.add_page_routes(app, meta)` (which also serves the toolkit).
+
+### Debug: stack sampling
+
+`GET /debug/profile?seconds=20&hz=100&folded=false&process=server` (`common/sampler.py`; no py-spy needed) samples
+every Python thread's stack for `seconds` (blocking; one window per process at a time, else 409) and returns JSON:
+per thread (by name) CPU % and run-queue wait % (Linux), runnable vs sleeping share, the top runnable / sleeping
+stacks, `functions` (inclusive share per `file:func`); native threads with CPU (named ones always);
+`sampler_late_ms` (how long a Python thread waits to run: core + GIL); `sample_ms` (each sample's GIL hold: the
+cost); `process`, `hz`. `folded=true` adds flamegraph lines of the runnable stacks. Sample times are jittered so a
+periodic loop is not caught at one phase. The sampler needs the GIL to look: in a server process (Python's 5 ms
+switch interval) a thread computing for less than that between blocking calls is seen mostly at its next one.
+
+`process=control` samples the **control process** of a proc node instead: the arm (`--control process`), wbc and
+ik_teleop; 404 elsewhere (a thread-mode node is one process: `process=server` sees its loop). The server sends a
+`profile` command on the port; a `profile-sampler` thread in the control process runs the window (the loop never
+waits for it), writes the report to the `prof` shared slot and replies; the request waits `seconds` + 10 s (then
+503). Cost, bounded: `hz` defaults to 50 there, at most 100 (400 above); the sampler thread runs at SCHED_FIFO 1
+(if the loop is real time) and the GIL switch interval is 0.1 ms for the window (restored after), so the loop is
+seen inside its tick and gives the GIL up within ~0.1 ms of a sample; a tick waking during a sample waits for it
+(`sample_ms`: p50 0.05 ms, p99 0.3–0.6 ms on the Mac at 100 Hz; tick period unchanged). The report adds
+`control` (`switch_interval_ms`, `sampler_sched`). Threads: `arm-control` / `wbc-control` (the loop, named as in
+thread mode), the arm's motorbridge reader `arm bus reader (motorbridge, native)` (Linux).
+
+```bash
+curl -s --unix-socket $XDG_RUNTIME_DIR/robot/arm.sock "http://x/debug/profile?seconds=20&process=control"
+```
 
 ### Actuated nodes: lease and e-stop
 
