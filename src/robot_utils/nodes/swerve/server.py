@@ -247,6 +247,27 @@ Telemetry = create_model("Telemetry", __doc__="The last control tick's row, as i
                          **{n: _column(n, u) for n, u in zip(FIELDS, UNITS)})
 
 
+class TwistSessionOut(BaseModel):
+    id: int
+    client: str
+    lease_id: int
+    address: str = Field(description="The client's bound socket.")
+    age: float = Field(description="s since the hello.")
+    seq: int = Field(description="Newest accepted seq (= cmd_seq of its commands).")
+    last_age: Optional[float] = Field(description="s since the newest accepted datagram; null if none.")
+    counts: dict[str, int] = Field(description="twists, steers, keepalives, nacks (refused commands).")
+    refused: dict[str, int] = Field(description="Refused commands by HTTP status (409 not enabled / e-stop, 422 bad).")
+    dropped: dict[str, int] = Field(description="Datagrams dropped: addr (another socket), old (seq not newer).")
+    last_refusal: Optional[str] = Field(description="Status and detail of the last refusal; null if none.")
+
+
+class TwistChannelOut(BaseModel):
+    socket: str = Field(description="The Unix datagram socket (owner-only).")
+    open: bool = Field(description="Bound and receiving.")
+    session: Optional[TwistSessionOut] = Field(description="The open session; null if none.")
+    bad: dict[str, int] = Field(description="Datagrams without a session or unreadable, by reason.")
+
+
 class SwerveState(BaseModel):
     state: str = Field(description="Drive status: starting | running | error | no drive.")
     error: Optional[str] = Field(description="Why the drive failed to start or the control loop stopped; null if fine.")
@@ -265,6 +286,9 @@ class SwerveState(BaseModel):
                                                  "while there are too few.")
     status_period_ms: int = Field(description="Period of the SPARKs' per-tick status frames (ms; GET / POST /status_period).")
     realtime: RealtimeOut = Field(description="How the drive loop's thread is scheduled.")
+    twist_channel: Optional[TwistChannelOut] = Field(None, description="The twist channel (the streaming fast path for "
+                                                   "commands, robot-local; docs/swerve_node.md \"Twist channel\"); null: "
+                                                   "HTTP only (a node started without one).")
     clients: int = Field(description="Open /stream subscribers.")
     encoders: Encoders
     events: list[Event] = Field(description="Latest node events (up to 20), oldest first.")
@@ -291,6 +315,7 @@ def create_app(node: SwerveNode, start: bool = True) -> FastAPI:
             node.lock_names.add(name)            # chocks may name this instance as well as "swerve"
         if start:
             await asyncio.to_thread(node.start)
+            node.start_channels()
         yield
         await asyncio.to_thread(node.close)
 
@@ -375,8 +400,8 @@ def create_app(node: SwerveNode, start: bool = True) -> FastAPI:
 
     @app.post("/command", response_model=CommandOut, tags=["control"], summary="Set the twist (holds for 0.25 s; resend to keep moving)")
     async def command(body: CommandIn, token: LeaseToken = None):
-        """The slow path: one command per request. It writes the same latest-command slot a future
-        streaming fast path will write; the control tick applies whatever was written last."""
+        """The slow path: one command per request. It writes the same latest-command slot as the twist channel
+        (the robot-local fast path, docs/swerve_node.md); the control tick applies whatever was written last."""
         return node.command(token, body.twist, body.seq, source="slow", steer=body.steer)
 
     @app.get("/limits", response_model=Limits, tags=["control"], summary="Hard and soft limits")

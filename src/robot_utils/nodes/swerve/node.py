@@ -27,9 +27,9 @@ does not affect control; the steering (absolute encoder) is never touched.
 Everything else (web requests) only writes small pieces of state under locks: the CommandSlot,
 the Lease, the EStop and a few flags. Requests never touch the CAN bus.
 
-Fast path (not implemented yet): datagram commands, arm first, the base later with the same
-pattern; see docs/plans/fast_path_v1.md. It would write the same CommandSlot; the tick reads
-whatever was written last, from either path.
+Fast path: the twist channel (twist_channel.py, docs/swerve_node.md "Twist channel"), datagrams on a Unix
+socket. It writes the same CommandSlot through the same checks (``write_command``); the tick applies whatever was
+written last, from either path.
 """
 from __future__ import annotations
 
@@ -155,7 +155,7 @@ def clamp(twist, max_speed: float, max_omega: float) -> tuple[tuple[float, float
 
 class SwerveNode:
     def __init__(self, interface: str, hub: Optional[RowHub] = None, locks: Optional[LockStore] = None,
-                 status_period_ms: int = STATUS_PERIOD_MS):
+                 status_period_ms: int = STATUS_PERIOD_MS, twist_socket=None):
         self.interface = interface
         self.status_period_ms = check_status_period(status_period_ms)   # kept across drive resets
         self.locks = locks or LockStore()
@@ -185,6 +185,11 @@ class SwerveNode:
         self._motion: Optional[str] = "no drive readings yet"   # why the base is not stationary
         self._wants_motion = False               # this tick's command is non-zero (even if held)
         self._max_abs_pos: Optional[float] = None
+        # the twist channel (the fast path), started with start_channels; None: HTTP only
+        self.twist_channel = None
+        if twist_socket is not None:
+            from .twist_channel import TwistChannel
+            self.twist_channel = TwistChannel(self, twist_socket)
 
     # -- lifecycle (blocking: call from a worker thread) -------------------------------------------
 
@@ -199,7 +204,19 @@ class SwerveNode:
             self.drive, self.drive_error = None, f"{type(e).__name__}: {e}"
             self.events.add(f"drive failed to start: {self.drive_error}", "error")
 
+    def start_channels(self) -> None:
+        """Bind the twist channel (if configured) and start its receiver; a failure is an event, HTTP stays."""
+        ch = self.twist_channel
+        if ch is not None and ch.sock is None:
+            try:
+                ch.start()
+                self.events.add(f"twist channel on {ch.path}")
+            except Exception as e:  # noqa: BLE001 - e.g. another node bound to it: HTTP commands still work
+                self.events.add(f"twist channel not started: {type(e).__name__}: {e}", "error")
+
     def close(self) -> None:
+        if self.twist_channel is not None and self.twist_channel.sock is not None:
+            self.twist_channel.stop()
         if self.drive is not None:
             self.drive.close()
             self.drive = None
@@ -265,6 +282,12 @@ class SwerveNode:
         ``steer``, a unit twist [vx, vy, omega] (only its direction matters): every wheel set the way it would roll
         for it, with the drive motors off so they coast (steer-only)."""
         self.lease.renew(token)   # checks the token; any accepted command renews the lease
+        return self.write_command(twist, seq, source, steer, reply=True)
+
+    def write_command(self, twist=None, seq: int = 0, source: str = "slow", steer=None, reply: bool = False):
+        """``command`` after the lease check (the twist channel checked the token at hello and renewed the lease
+        with ``renew_holder``): the same checks, then the CommandSlot. ``reply`` False skips building the HTTP
+        answer (the channel acknowledges nothing per command)."""
         if self.estop.active:
             raise RequestError(409, "e-stop is latched")
         if not self.enabled:
@@ -278,6 +301,8 @@ class SwerveNode:
         if len(twist) != 3 or not all(math.isfinite(float(v)) for v in twist):
             raise ValueError("twist must be three finite numbers [vx, vy, omega]")
         cmd = self.slot.write(twist, seq, source, steer)
+        if not reply:
+            return None
         applied, clamped = clamp(cmd.twist, *self.soft)
         return {"seq": cmd.seq, "applied": list(applied), "clamped": clamped,
                 "soft_limits": {"max_speed": self.soft[0], "max_omega": self.soft[1]}}
@@ -349,6 +374,8 @@ class SwerveNode:
         self.soft = (HARD_MAX_SPEED, HARD_MAX_OMEGA)
         self._disable(f"lease {reason}: stopped and disabled")
         self.events.add(f"lease {reason}")
+        if self.twist_channel is not None:
+            self.twist_channel.close_session(f"the lease {reason}")
 
     def _estop_triggered(self, info: EStopInfo) -> None:
         self._disable(f"E-STOP ({info.source}: {info.reason})")
@@ -599,6 +626,7 @@ class SwerveNode:
             "loop_hz": None if rate is None else round(rate, 1),
             "status_period_ms": self.status_period_ms,
             "realtime": self._realtime(),
+            "twist_channel": None if self.twist_channel is None else self.twist_channel.public(),
             "clients": self.hub.subscribers,
             "events": self.events.list()[-20:],
             "encoders": self.encoders(),
