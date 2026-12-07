@@ -71,7 +71,10 @@ def test_openarm_hw_files_carry_the_tuned_boost_and_integral(side):
         assert np.all(s.torque <= static.max(0) + 1e-9), (prof, s.torque)
         assert np.all(s.torque >= 0.8 * static.min(0)), (prof, s.torque)
         assert np.all(s.i_max <= s.torque + 1e-12) and np.all(s.i_max >= 0.25 * static.min(0)), (prof, s.i_max)
-        assert s.i_floor is not None and np.all(s.i_floor <= s.i_max) and np.all(s.i_floor[:2] > 0.2), (prof, s.i_floor)
+        # the validated 12-05 tuning (tag openarm-tuning-2026-12-05-experimental; the floor, e_tau and the raised i_max
+        # of 2026-12-07 reverted: teleop jitter, left J1 hunting at a still command)
+        assert s.i_floor is None and s.e_tau == 0.0, (prof, s.i_floor, s.e_tau)
+        assert np.all(s.i_max[:2] <= 0.35 * static.max(0)[:2]), (prof, s.i_max)
         assert (s.v_still, s.v_off, s.v_tau, s.i_time) == (0.03, 0.1, 0.02, 0.1)
 
 

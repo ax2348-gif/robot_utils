@@ -97,19 +97,22 @@ Each tick:
    slip's momentum). In the stream with the boost (`j<i>_tau_s`). Why:
    the step scans (tools/sysid/arm_step_scan.py) left J1–J4 parked 1.2–1.5 mrad short inside the friction band. Sim
    (Anvil's friction, 0.3 s holds after steps): hold-end error 2.5 / 2.8 / 2.5 / 5.0 → 1.0 / 1.6 / 1.4 / 1.6 mrad on
-   J1–J4, no hunting. **Filtered error** (`e_tau`, OpenArm 30 ms; 2026-12-07): the boost and the integral read the
+   J1–J4, no hunting. **Filtered error** (`e_tau`; OpenArm 30 ms 2026-12-07, reverted: see below): the boost and the integral read the
    error through a first-order low-pass, so a still joint's one-count flicker (45–64 a second) no longer becomes a
    torque step through the boost's steep ramp (up to 0.28 Nm on J4, the small fast ripple felt at hold); kp and kd
-   inside the motor still act on the raw error. **Integral floor** (`i_floor`, OpenArm J1 / J2 at their measured
-   moving friction; 2026-12-07): the shrink and the velocity fade only reduce the integral's magnitude, down to the
+   inside the motor still act on the raw error. **Integral floor** (`i_floor`; OpenArm J1 / J2 at their measured
+   moving friction 2026-12-07, reverted: see below): the shrink and the velocity fade only reduce the integral's magnitude, down to the
    floor and never through zero, so it rests at ±floor in the direction it last pushed and a slow steady slide keeps the
    push the moving friction needs (through a steady 11 mrad/s sweep the joints stalled 33–54 % of the time: while
    slipping the push fell below the moving friction). Only integration (the error beyond the deadband the other way)
    carries it through zero, continuously; if the floor is ever too high, the joint creeps, the error turns, and
    integration takes it below the floor. Caps: `i_max` ≤ the boost's `torque` (below static friction) and
-   `stiction.I_HARD_MAX` (1.5 N m, a constant), `i_floor` ≤ `i_max`.
+   `stiction.I_HARD_MAX` (1.5 N m, a constant), `i_floor` ≤ `i_max`. **Not in force on the OpenArm** (2026-12-07): with `e_tau`, the floor (and `i_max` raised
+   with it) and the ripple compensation on top of the validated 12-05 tuning the arms jittered in teleop and left J1
+   hunted at a still command (1.7 Hz, ±3.5 counts); its hardware files are back to that tuning (tag
+   `openarm-tuning-2026-12-05-experimental`), the values kept there as comments. The code supports all three.
    plus the **ripple compensation** when the hardware file has one (`ripple:`, nodes/arm/ripple.py; EXPERIMENTAL,
-   2026-12-07, OpenArm J1 / J2, scale 1.0): per joint `scale · amp · sin(2π q_mot / period + phase)`, faded out between `v_still`
+   OpenArm J1 / J2 calibrated 2026-12-07, not in force: see above): per joint `scale · amp · sin(2π q_mot / period + phase)`, faded out between `v_still`
    and `v_off` of the low-passed `|qd|`, servoing only, independent of the command, error and gains. It cancels a
    torque ripple locked to the rotor angle: the DM-J8009P's 2× electrical line (21 pole pairs × 9:1 → 16.62 mrad at the
    output), 0.14–0.25 N m, phase-locked across three step scans, in whose detents the shoulder joints parked and then

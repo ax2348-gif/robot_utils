@@ -151,40 +151,17 @@ stiction:
   v_still: 0.03
   v_off: 0.1
   v_tau: 0.02
-  # integral floor (2026-12-07): the shrink and the velocity fade stop at i_floor, the joint's moving friction (12-05
-  # step-scan breakaway analysis, J1 / J2), so the integral rests there in its own direction and a steady slow slide
-  # keeps that push (it fell below the moving friction while slipping: stop-go through a steady sweep); only
-  # integration carries it through zero. i_max raised to 1.2 x the floor on J1 / J2 (capped by the boost's torque,
-  # below the static friction, and stiction.I_HARD_MAX in the code)
-  i_max: [0.390, 0.337, 0.216, 0.441, 0.062, 0.055, 0.054]
-  i_floor: [0.325, 0.281, 0.0, 0.0, 0.0, 0.0, 0.0]
+  i_max: [0.243, 0.192, 0.216, 0.441, 0.062, 0.055, 0.054]
   i_time: 0.1
   i_shrink: true
-  # the boost and the integral read the error low-passed over e_tau (2026-12-07): a still joint's error flickered by one
-  # encoder count 45-64 times a second, and the boost's steep ramp made each flicker a torque step (up to 0.28 Nm on J4,
-  # seen in the motor's own torque): the small, fast ripple felt at hold and in slow moves. 30 ms (~3 ticks) cuts a
-  # tick-to-tick flicker's ripple ~7x; the MIT loop (kp, kd) still acts on the raw error inside the motor
-  e_tau: 0.03
-
-ripple:
-  # EXPERIMENTAL (2026-12-07; nodes/arm/ripple.py, docs/arm.md): angle-locked torque-ripple compensation. J1 / J2
-  # (DM-J8009P-2EC: 21 pole pairs x 9:1) hold a ripple at 2x electrical, 2 pi / 378 = 16.62 mrad at the output, measured
-  # on both arms in three step scans (2026-12-05) as the angle-periodic part of the holding torque (kp e + boost), its
-  # phase locked across poses; an angle-only sine predicted 15-29 % of a held-out scan, a load-scaled one no better.
-  # The shoulder joints parked in its detents and moved between them in mm-scale steps. Feedforward + amp sin(2 pi q_mot
-  # / period + phase) x scale, faded out between v_still and v_off of |qd|; amp is the fit (95 % intervals in the
-  # comments), scale the share applied: 1.0. Calibrated 2026-12-07 by slow joint sweeps through the arm node
-  # (tools/sysid/ripple_sweep.py, 11 mrad/s, +-50 mrad): the step-scan fit had the phase right (2-11 deg) but the
-  # amplitude 1.3-2x low; iteration 1 left 0.025-0.05 N m of the 0.25-0.33 N m ripple (~90 % cancelled). Hard cap 0.5 N m per joint
-  # in the code (ripple.AMP_MAX): a larger amp is refused, the output clipped. J3's 6.6 mrad line drifted in phase between
-  # scans and matches no published geometry: not compensated.
-  scale: 1.0
-  v_still: 0.15
-  v_off: 0.4
-  v_tau: 0.05
-  joints:
-    joint1: {period: 0.0166222, amp: 0.247, phase: -1.6293}   # sweep-calibrated 2026-12-07 (iteration 1)
-    joint2: {period: 0.0166222, amp: 0.269, phase: -1.2106}   # sweep-calibrated 2026-12-07 (iteration 1)
+  # NOT IN FORCE (reverted 2026-12-07 to the validated 12-05 tuning, tag openarm-tuning-2026-12-05-experimental): in
+  # teleop the arms jittered and left J1 hunted at a still command (1.7 Hz, +-3.5 counts) with these added on top
+  # (40f5e11, 8b49462, cddf9d8). The code still supports them (docs/arm.md); the values, for later:
+  #   i_max: [0.390, 0.337, 0.216, 0.441, 0.062, 0.055, 0.054]   # raised with the floor
+  #   i_floor: [0.325, 0.281, 0.0, 0.0, 0.0, 0.0, 0.0]
+  #   e_tau: 0.03
+  # ripple: {scale: 1.0, v_still: 0.15, v_off: 0.4, v_tau: 0.05, joints: {joint1: {period: 0.0166222, amp: 0.247, phase: -1.6293},
+  #          joint2: {period: 0.0166222, amp: 0.269, phase: -1.2106}}}   # sweep-calibrated, iteration 1
 
 # Gain profiles besides "safe" (this file's own MIT gains above): per-joint kp / kd overrides, resolved by
 # robots/arm_types.py hw_config into a file of their own. "soft" is production and the arm node's default on hardware

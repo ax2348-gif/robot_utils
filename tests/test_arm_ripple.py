@@ -50,7 +50,9 @@ def test_hard_cap_cannot_be_configured_away():
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
-def test_openarm_files_carry_the_j1_j2_fit(side):
+def test_openarm_files_carry_no_ripple_compensation(side):
+    """Reverted 2026-12-07 to the validated 12-05 tuning (teleop jitter with it on): no profile has a ripple block (the
+    calibrated J1/J2 fit is kept in the files as comments)."""
     import yaml
 
     from robot_utils import robots
@@ -58,8 +60,6 @@ def test_openarm_files_carry_the_j1_j2_fit(side):
     arm = robots.load("openarm_bimanual").arm(f"arm_{side}")
     for prof in hw_profile_names(arm.hw):
         raw = yaml.safe_load(open(hw_config(arm.hw, prof)).read())
-        r = Ripple.from_config(raw["ripple"], 7)
-        assert r.scale == 1.0 and np.allclose(r.period[:2], P, rtol=1e-5)
-        assert np.all(r.amp[:2] > 0.2) and np.all(r.amp[:2] < 0.35) and np.all(r.amp[2:] == 0)
+        assert Ripple.from_config(raw.get("ripple"), 7) is None, prof
 
 
