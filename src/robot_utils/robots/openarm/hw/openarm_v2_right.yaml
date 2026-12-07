@@ -151,7 +151,13 @@ stiction:
   v_still: 0.03
   v_off: 0.1
   v_tau: 0.02
-  i_max: [0.243, 0.192, 0.216, 0.441, 0.062, 0.055, 0.054]
+  # integral floor (2026-12-07): the shrink and the velocity fade stop at i_floor, the joint's moving friction (12-05
+  # step-scan breakaway analysis, J1 / J2), so the integral rests there in its own direction and a steady slow slide
+  # keeps that push (it fell below the moving friction while slipping: stop-go through a steady sweep); only
+  # integration carries it through zero. i_max raised to 1.2 x the floor on J1 / J2 (capped by the boost's torque,
+  # below the static friction, and stiction.I_HARD_MAX in the code)
+  i_max: [0.390, 0.337, 0.216, 0.441, 0.062, 0.055, 0.054]
+  i_floor: [0.325, 0.281, 0.0, 0.0, 0.0, 0.0, 0.0]
   i_time: 0.1
   i_shrink: true
   # the boost and the integral read the error low-passed over e_tau (2026-12-07): a still joint's error flickered by one

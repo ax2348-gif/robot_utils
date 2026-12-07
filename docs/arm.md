@@ -100,7 +100,14 @@ Each tick:
    J1–J4, no hunting. **Filtered error** (`e_tau`, OpenArm 30 ms; 2026-12-07): the boost and the integral read the
    error through a first-order low-pass, so a still joint's one-count flicker (45–64 a second) no longer becomes a
    torque step through the boost's steep ramp (up to 0.28 Nm on J4, the small fast ripple felt at hold); kp and kd
-   inside the motor still act on the raw error.
+   inside the motor still act on the raw error. **Integral floor** (`i_floor`, OpenArm J1 / J2 at their measured
+   moving friction; 2026-12-07): the shrink and the velocity fade only reduce the integral's magnitude, down to the
+   floor and never through zero, so it rests at ±floor in the direction it last pushed and a slow steady slide keeps the
+   push the moving friction needs (through a steady 11 mrad/s sweep the joints stalled 33–54 % of the time: while
+   slipping the push fell below the moving friction). Only integration (the error beyond the deadband the other way)
+   carries it through zero, continuously; if the floor is ever too high, the joint creeps, the error turns, and
+   integration takes it below the floor. Caps: `i_max` ≤ the boost's `torque` (below static friction) and
+   `stiction.I_HARD_MAX` (1.5 N m, a constant), `i_floor` ≤ `i_max`.
    plus the **ripple compensation** when the hardware file has one (`ripple:`, nodes/arm/ripple.py; EXPERIMENTAL,
    2026-12-07, OpenArm J1 / J2, scale 1.0): per joint `scale · amp · sin(2π q_mot / period + phase)`, faded out between `v_still`
    and `v_off` of the low-passed `|qd|`, servoing only, independent of the command, error and gains. It cancels a

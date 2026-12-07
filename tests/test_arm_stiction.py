@@ -70,7 +70,8 @@ def test_openarm_hw_files_carry_the_tuned_boost_and_integral(side):
         assert s.enabled and s.i_max is not None and s.i_shrink
         assert np.all(s.torque <= static.max(0) + 1e-9), (prof, s.torque)
         assert np.all(s.torque >= 0.8 * static.min(0)), (prof, s.torque)
-        assert np.all(s.i_max <= 0.35 * static.max(0)) and np.all(s.i_max >= 0.25 * static.min(0)), (prof, s.i_max)
+        assert np.all(s.i_max <= s.torque + 1e-12) and np.all(s.i_max >= 0.25 * static.min(0)), (prof, s.i_max)
+        assert s.i_floor is not None and np.all(s.i_floor <= s.i_max) and np.all(s.i_floor[:2] > 0.2), (prof, s.i_floor)
         assert (s.v_still, s.v_off, s.v_tau, s.i_time) == (0.03, 0.1, 0.02, 0.1)
 
 
@@ -145,6 +146,11 @@ def test_slow_commands_track_with_the_boost_without_trembling(world):
     from robot_utils.nodes.description.model import resolve_file
     raw = yaml.safe_load(resolve_file(robots.load("openarm_bimanual").arm("arm_left").hw).read_text())["stiction"]
     ramp0, end0, _ = slow_ramp(world, None)
+    # the file's torques are the robot's: tuned against its measured friction (static 1.3-2 x Anvil's figure, which the
+    # sim uses). Applied as they are, they would overdrive the sim's joints; the law is tested at the same proportions
+    # to friction: torque, i_max and i_floor scaled per joint by sim friction / the robot's measured static friction
+    k = ANVIL_LEFT / STATIC["left"].mean(0)
+    raw = {**raw, **{key: (np.asarray(raw[key], float) * k).tolist() for key in ("torque", "i_max", "i_floor") if key in raw}}
     ramp1, end1, jumps = slow_ramp(world, Stiction.from_config(raw, 7))
     print(f"\nslow ramp p90 without {np.round(ramp0, 4)}, with {np.round(ramp1, 4)}; final without {np.round(end0, 4)}, "
           f"with {np.round(end1, 4)}; boost jumps per s {np.round(jumps, 1)}")
@@ -297,3 +303,74 @@ def test_filtered_error_turns_count_flicker_into_a_steady_boost():
     with pytest.raises(ValueError):
         Stiction.from_config({"torque": [0.5, 0.5], "e_tau": -1}, 2)
     assert Stiction.from_config({"torque": [0.5, 0.5], "e_tau": 0.03}, 2).public()["e_tau"] == 0.03
+
+
+# -- the integral's floor (2026-12-07): it rests at the moving friction, in its own direction ---------------------------
+
+def _floor_law(**kw):
+    a = dict(torque=np.array([0.8, 0.8]), e_on=np.array([0.0004, 0.0004]), e_full=np.array([0.003, 0.003]),
+             v_still=0.03, v_off=0.1, v_tau=0.0, i_max=np.array([0.5, 0.5]), i_time=0.1, i_floor=np.array([0.3, 0.0]))
+    a.update(kw)
+    return Stiction(**a)
+
+
+def test_floor_holds_the_integral_at_zero_error_in_its_direction():
+    s, z = _floor_law(), np.zeros(2)
+    for _ in range(30):
+        s(np.array([0.002, 0.002]), z, z)                                   # stuck: winds to the bound
+    assert np.allclose(s._i, 0.5)
+    for _ in range(5):
+        s(np.zeros(2), z, z)                                                # the joint arrives: zero error
+    assert s._i[0] == pytest.approx(0.3) and s._i[1] == pytest.approx(0.0)  # rests at +floor (floor 0: drained)
+    for k in range(40):                                                     # one-count flicker either side at rest
+        s(np.array([0.0004 if k % 2 else -0.0004, 0.0]), z, z)
+    assert s._i[0] == pytest.approx(0.3)                                    # never flipped, never drained
+
+
+def test_motion_fades_only_the_part_above_the_floor():
+    s, z = _floor_law(), np.zeros(2)
+    for _ in range(30):
+        s(np.array([0.002, 0.002]), z, z)
+    s(np.array([0.002, 0.002]), z, np.array([0.5, 0.5]))                    # slipping fast: the fade cuts above the floor
+    assert s._i[0] == pytest.approx(0.3) and s._i[1] == pytest.approx(0.0)
+
+
+def test_reversal_is_integration_through_zero_never_a_jump():
+    s, z = _floor_law(), np.zeros(2)
+    for _ in range(30):
+        s(np.array([0.002, 0.0]), z, z)
+    s(np.zeros(2), z, z)
+    hist = []
+    for _ in range(60):                                                     # the error stays beyond the deadband the other way
+        s(np.array([-0.002, 0.0]), z, z); hist.append(s._i[0])
+    hist = np.array(hist)
+    step = 0.5 / 0.1 * 0.01                                                 # i_max / i_time x dt: the integration rate per tick
+    assert np.all(np.abs(np.diff(np.r_[0.3, hist])) <= step + 1e-9)         # continuous: no jump
+    assert hist[-1] == pytest.approx(-0.5)                                  # through zero to the other bound
+    s(np.zeros(2), z, z)
+    assert s._i[0] == pytest.approx(-0.3)                                   # and rests at -floor
+
+
+def test_shrink_and_fade_never_change_the_sign():
+    """Random errors and speeds, but no integration (|e| within one count): whatever the shrink and the fade do, the
+    integral's sign never changes and its magnitude never drops below the floor once above it."""
+    rng = np.random.default_rng(0)
+    s, z = _floor_law(), np.zeros(2)
+    for _ in range(30):
+        s(np.array([0.002, -0.002]), z, z)
+    sign0 = np.sign(s._i)
+    for _ in range(500):
+        e = rng.uniform(-0.0004, 0.0004, 2)                                 # inside one count: no integration
+        s(e, z, rng.uniform(0, 0.5, 2))
+        assert np.all(np.sign(s._i[0]) == sign0[0]) and abs(s._i[0]) >= 0.3 - 1e-12
+
+
+def test_integral_caps():
+    base = {"torque": [0.6, 0.6], "i_max": [0.4, 0.4], "i_floor": [0.3, 0.3]}
+    assert Stiction.from_config(base, 2).public()["i_floor"] == [0.3, 0.3]
+    for bad in ({**base, "i_max": [0.7, 0.4]},                              # above the boost's cap (below static friction)
+                {**base, "torque": [3.0, 3.0], "i_max": [2.0, 2.0]},          # above I_HARD_MAX
+                {**base, "i_floor": [0.5, 0.3]},                            # floor above the bound
+                {"torque": [0.6, 0.6], "i_floor": [0.3, 0.3]}):             # floor without an integral
+        with pytest.raises(ValueError):
+            Stiction.from_config(bad, 2)
