@@ -164,8 +164,9 @@ ripple:
   # phase locked across poses; an angle-only sine predicted 15-29 % of a held-out scan, a load-scaled one no better.
   # The shoulder joints parked in its detents and moved between them in mm-scale steps. Feedforward + amp sin(2 pi q_mot
   # / period + phase) x scale, faded out between v_still and v_off of |qd|; amp is the fit (95 % intervals in the
-  # comments), scale the share applied: 1.0 (held-out: fits from two scans left 25-41 % of the third scan's ripple at
-  # 1.0, 32-41 % at 0.7; phase errors -15..+23 deg). Hard cap 0.5 N m per joint
+  # comments), scale the share applied: 1.0. Calibrated 2026-12-07 by slow joint sweeps through the arm node
+  # (tools/sysid/ripple_sweep.py, 11 mrad/s, +-50 mrad): the step-scan fit had the phase right (2-11 deg) but the
+  # amplitude 1.3-2x low; iteration 1 left 0.025-0.05 N m of the 0.25-0.33 N m ripple (~90 % cancelled). Hard cap 0.5 N m per joint
   # in the code (ripple.AMP_MAX): a larger amp is refused, the output clipped. J3's 6.6 mrad line drifted in phase between
   # scans and matches no published geometry: not compensated.
   scale: 1.0
@@ -173,8 +174,8 @@ ripple:
   v_off: 0.4
   v_tau: 0.05
   joints:
-    joint1: {period: 0.0166222, amp: 0.243, phase: 2.7882}   # +159.8 deg, 95% +-6.8 deg
-    joint2: {period: 0.0166222, amp: 0.252, phase: -2.5625}   # -146.8 deg, 95% +-7.6 deg
+    joint1: {period: 0.0166222, amp: 0.311, phase: 2.9878}   # sweep-calibrated 2026-12-07 (iteration 1)
+    joint2: {period: 0.0166222, amp: 0.329, phase: -2.5031}   # sweep-calibrated 2026-12-07 (iteration 1)
 
 # Gain profiles besides "safe" (this file's own MIT gains above): per-joint kp / kd overrides, resolved by
 # robots/arm_types.py hw_config into a file of their own. "soft" is production and the arm node's default on hardware

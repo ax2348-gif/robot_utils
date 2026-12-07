@@ -60,6 +60,6 @@ def test_openarm_files_carry_the_j1_j2_fit(side):
         raw = yaml.safe_load(open(hw_config(arm.hw, prof)).read())
         r = Ripple.from_config(raw["ripple"], 7)
         assert r.scale == 1.0 and np.allclose(r.period[:2], P, rtol=1e-5)
-        assert np.all(r.amp[:2] > 0.1) and np.all(r.amp[:2] < 0.3) and np.all(r.amp[2:] == 0)
+        assert np.all(r.amp[:2] > 0.2) and np.all(r.amp[:2] < 0.35) and np.all(r.amp[2:] == 0)
 
 
