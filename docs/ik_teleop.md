@@ -46,7 +46,7 @@ hint** (the datagram's `swivel`, as on the WBC); **anvil** leans to `rest_q` and
 ## IK settings: `GET` / `POST /ik/settings`
 
 `IkSettings` (control.py): `elbow_mode` (humanlike | anvil), Anvil's IK parameters (`max_iterations` 1–200, default
-10: the owner's cap on the robot, 2026-12-05, the anvil preset 50,
+2 (2026-12-07; 10 on 2026-12-05), the anvil preset 50,
 `residual_m`, `residual_rad` (null: one weighted residual), `damping_lambda_sq` ≥ 1e-6, `rest_gain` 0–1,
 `rest_gain_match`), `rot_weight` (m per rad, null = |tcp|: the position/rotation cost; "The step limiter"),
 `walk` (step | anvil), `step_ik_iters` (1–50, 5), `gap_half_life`, `limit_mode` (smooth | hold), `limit_margin`
@@ -72,7 +72,7 @@ joint on its limit), and its EePoseController's walk (joint-origin chords ≤ (h
 Ours runs at 100 Hz (theirs 500): `rest_gain_match` keeps their posture time constant.
 
 - **Defaults = the deployed configuration** (2026-12-05, EXPERIMENTAL; tag `openarm-tuning-2026-12-05-experimental`):
-  `walk` step, `limit_mode` smooth, `elbow_mode` anvil, `max_iterations` 10, `walk_acc_free` every joint (the
+  `walk` step, `limit_mode` smooth, `elbow_mode` anvil, `max_iterations` 2 (2026-12-07; was 10: under `walk` step the full solve only gives the elbow's reference, the seed and the reach flags, and it converges over ticks), `walk_acc_free` every joint (the
   speed-up limit off: only the joint speed caps and the lead bound; with the arm's TEMPORARY 10000 rad/s² caps,
   nothing limits acceleration), `base_deadzone_m` / `base_ff_min` 0.05. The `anvil` preset keeps Anvil's binary
   limit rules: with a joint on its range its posture lean chattered in a 3-tick (33 Hz) null-space cycle that the

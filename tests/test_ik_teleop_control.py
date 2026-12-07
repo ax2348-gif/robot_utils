@@ -82,7 +82,7 @@ class Rig:
 
 
 def test_solve_ik_converges_from_a_warm_seed(wmodel):
-    m, s = wmodel, IkSettings()
+    m, s = wmodel, IkSettings(max_iterations=10)       # the solver itself (the per-tick cap, default 2, aside)
     q = {e: np.array(POSTURE) for e in m.ees}
     T = m.fk(m.config((0, 0, 0), q), "arm_right")
     goal = T.translation + [0.05, -0.04, 0.06]
@@ -377,7 +377,8 @@ def test_a_joint_on_its_range_is_held_and_the_hand_closes_the_gap(wmodel, mode):
     gap = np.array(gap)
     assert np.all(np.diff(gap) <= (1e-6 if mode == "hold" else 1e-4)), np.diff(gap).max()   # never away from it
     assert gap[-1] < 0.002, gap[-1]                                  # the other six reach it
-    assert max(side) < 1.5e-3, max(side)                              # each tick within the tube (1 mm) sideways
+    assert max(side) < 1.6e-3, max(side)                              # each tick within the tube (1 mm) sideways
+    #                                         (1.51 mm with max_iterations 2, 2026-12-07, accepted; < 1.5 mm with 10)
     print(f"\nheld J1: gap {gap[0]*1e3:.0f} -> {gap[-1]*1e3:.1f} mm, sideways per tick max {max(side)*1e3:.2f} mm")
 
 
@@ -568,8 +569,8 @@ def test_default_rot_weight_is_the_fingertip_length(wmodel):
     q = {e: np.array(POSTURE) for e in m.ees}
     T = m.fk(m.config((0, 0, 0), q), "arm_right")
     p, R = T.translation + [0.05, -0.04, 0.06], pin.exp3(np.array([0.2, -0.1, 0.15])) @ T.rotation
-    a = solve_ik(m, (0, 0, 0), q, "arm_right", p, R, IkSettings(), np.zeros(7))
-    b = solve_ik(m, (0, 0, 0), q, "arm_right", p, R, IkSettings(rot_weight=w), np.zeros(7))
+    a = solve_ik(m, (0, 0, 0), q, "arm_right", p, R, IkSettings(max_iterations=10), np.zeros(7))
+    b = solve_ik(m, (0, 0, 0), q, "arm_right", p, R, IkSettings(max_iterations=10, rot_weight=w), np.zeros(7))
     assert np.array_equal(a.q, b.q) and a.converged
     assert math.hypot(a.residual_m, w * a.residual_rad) <= IkSettings().residual_m       # the weighted residual
 
@@ -772,8 +773,10 @@ def test_smooth_joint_ranges_no_chatter(wmodel, j, side):
         assert np.all(r.q["arm_right"] >= lo - 1e-9) and np.all(r.q["arm_right"] <= hi + 1e-9)
     dq = np.diff(np.array(qs), axis=0)
     rev = (np.sign(dq[1:]) * np.sign(dq[:-1]) < 0) & (np.abs(dq[1:]) > 2e-4) & (np.abs(dq[:-1]) > 2e-4)
-    assert rev.sum() <= 1, rev.sum(0)
-    assert np.abs(np.diff(dq, axis=0)).max() < 2e-3
+    # max_iterations 2 (2026-12-07, accepted by the owner): up to 4 small reversals (the elbow reference a few ticks
+    # late near the range; J1-, 3 s); 10 gave <= 1. The instability this guards against: ~300
+    assert rev.sum() <= 4, rev.sum(0)
+    assert np.abs(np.diff(dq, axis=0)).max() < 2.5e-3           # 2.28 mrad with max_iterations 2 (< 2 with 10)
 
 
 def test_command_never_outruns_a_lagging_arm_past_the_resync(wmodel):

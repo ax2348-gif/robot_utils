@@ -74,7 +74,12 @@ ANVIL_REST = {"left": np.radians([0, -10, 0, 90, 0, 0, 0]), "right": np.radians(
 class IkSettings:
     """The IK teleop's own settings (page / API). Anvil's ``IkParams`` defaults where they exist."""
     elbow_mode: str = "anvil"              # anvil (the default since 2026-12-04, the owner: it works better) | humanlike
-    max_iterations: int = 10               # 1..200 (Anvil's 50, the anvil preset's): the owner's cap on the robot, 2026-12-05
+    max_iterations: int = 2                # 1..200 (Anvil's 50, the anvil preset's). Under walk step the full solve moves no
+                                           # hand: it gives the elbow's null-space reference, the next seed and the reach /
+                                           # joint-limit flags, seeded from last tick's solution so it converges over ticks;
+                                           # 2 (2026-12-07, the owner, tested in teleop): the hand path as with 10, its work
+                                           # out of reach 20 -> 4 iterations a tick (both arms), the elbow reference a few
+                                           # ticks later (<= 0.21 rad apart in fast replayed moves). Was 10 (2026-12-05)
                                            # (the full solve runs every tick; out of reach it is the tick's cost)
     residual_m: float = 0.001              # converged: |[dp; rot_weight dtheta]| within this (the weighted metric)
     residual_rad: Optional[float] = None   # set: Anvil's two tests instead (|dp| <= residual_m, |dtheta| <= this)
