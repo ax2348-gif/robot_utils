@@ -29,6 +29,7 @@ class Shared(SharedFile):
                                 ("twist", "slot", 1024),           # control -> server: the base twist command
                                 ("srv", "slot", 8192),             # server -> control: lease held, the sender's health
                                 ("snap", "slot", 1 << 19),         # control -> server: the state snapshot (/state)
+                                ("prof", "slot", 1 << 20),         # control -> server: a /debug/profile report
                                 ("rows", "ring", (2048, width)),   # control -> server: the stream rows
                                 ("est", "ring", (1024, len(EST_COLS))),     # server -> control: estimator rows
                                 ("sw", "ring", (256, len(SW_COLS)))],       # server -> control: swerve rows

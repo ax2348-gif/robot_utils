@@ -101,6 +101,8 @@ def create_app(node: WbcNode, start: bool = True) -> FastAPI:
             "`GET /stream` carries every tick, including the commanded and measured EE poses."),
         version=__version__, lifespan=lifespan, openapi_tags=TAGS)
     setup_app(app)
+    if hasattr(node, "profile_control"):           # process mode: GET /debug/profile?process=control
+        app.state.control_profile = node.profile_control
 
     @app.exception_handler(ValueError)
     async def _value_error(request: Request, exc: ValueError):

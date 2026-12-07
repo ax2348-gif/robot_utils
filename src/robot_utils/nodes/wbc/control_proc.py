@@ -16,6 +16,10 @@ Commands from the server (enable, disable, e-stop, session, hints, config, disar
 and are applied between ticks (the loop waits on that socket, so an e-stop is applied at once, not at the next tick).
 Every tick writes a heartbeat; the server's is watched: missing for ``srv_heartbeat`` -> disarm and hold (the arm
 channel stays alive). The server's process gone -> the control process ends (the arm channel's bye).
+
+``/debug/profile?process=control`` (common/sampler.py): a ``profile`` command starts a sampling window in a second
+thread (``profile-sampler``) for its duration; the report comes back in the ``prof`` slot. The loop's thread is
+``wbc-control``.
 """
 from __future__ import annotations
 
@@ -24,12 +28,13 @@ import logging
 import os
 import select
 import signal
+import threading
 import time
 from typing import Optional
 
 import numpy as np
 
-from ..common import realtime
+from ..common import realtime, sampler
 from ..common.lease import RequestError
 from . import ipc
 from .arm_channel import ArmChannel, ChannelError
@@ -38,6 +43,8 @@ from .slots import check_dof
 from .spec import make_config
 
 log = logging.getLogger("wbc")
+
+_DEFERRED = object()        # a command answered later (the profile window)
 
 SNAPSHOT_EVERY = 2          # ticks between /state snapshots (and after every command)
 
@@ -167,6 +174,7 @@ class ControlCore(WbcNode):
         self._srv_lost = False
         self._ticks = 0
         self.running = True
+        self.profiler = sampler.ControlSampler(shm.prof, self._profile_reply)
 
     def srv(self) -> dict:
         return self.shm.srv.read() or {}
@@ -271,10 +279,14 @@ class ControlCore(WbcNode):
             kind, rid, args = m[0], m[1], list(m[2:])
             if kind == "enable":
                 args[0]["rid"] = rid
+            elif kind == "profile":
+                args.insert(0, rid)
             try:
                 out = getattr(self, "cmd_" + kind)(*args)
                 if kind == "enable" and out is None:
                     continue                             # answered when the joint channel is up
+                if out is _DEFERRED:
+                    continue                             # answered when done (the profile window)
                 self.write_snapshot()
                 if rid is not None:
                     self.port.send(("reply", rid, True, out))
@@ -296,6 +308,17 @@ class ControlCore(WbcNode):
         with self.lock:
             self._estop_stop_locked(reason)
         return {"held": True}
+
+    def cmd_profile(self, rid, seconds: float, hz: float, folded: bool):
+        """/debug/profile?process=control: a window in the sampler's own thread; answered when done."""
+        try:
+            self.profiler.start(rid, seconds, hz, folded)
+        except RuntimeError as e:
+            raise RequestError(409, str(e))
+        return _DEFERRED
+
+    def _profile_reply(self, rid, ok: bool, payload) -> None:
+        self.port.send(("reply", rid, True, payload) if ok else ("reply", rid, False, payload))
 
     def cmd_estop_clear(self):
         self.estop.active = False
@@ -467,6 +490,7 @@ class ControlCore(WbcNode):
 def control_main(params: dict) -> None:
     """The control process's entry (multiprocessing 'spawn')."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)          # the server process stops it (Ctrl-C goes to the group)
+    threading.current_thread().name = "wbc-control"       # the loop's thread, as in thread mode (/debug/profile)
     logging.basicConfig(level=params.get("log_level", logging.INFO),
                         format="%(asctime)s %(levelname)s %(name)s[control]: %(message)s", datefmt="%H:%M:%S")
     shm = ipc.Shared(params["shm"], params["width"], create=False)

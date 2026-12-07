@@ -17,6 +17,7 @@ import pytest
 
 from helpers import serve, stop, wait_for
 from wbc_fakes import FakeArm
+from robot_utils.nodes.common.sampler import add_profile_route
 from robot_utils.nodes.wbc import ipc
 from robot_utils.nodes.wbc.model import EESpec, WbcModel, arm_config_limits, fetch_urdf
 from robot_utils.nodes.wbc.proc_node import ProcNode
@@ -87,7 +88,9 @@ def rig(model):
     aurl, asrv, ath = serve(arm.app)
     node = ProcNode(model, arm=aurl, swerve=None, estimator=None, udp_host="127.0.0.1", udp_port=0,
                     unix_socket=d + "/t.sock", arm_socket=d + "/arm.joint.sock")
-    url, srv, th = serve(create_app(node))           # the lifespan spawns the control process
+    app = create_app(node)
+    add_profile_route(app)                           # as common.serve does: GET /debug/profile
+    url, srv, th = serve(app)                        # the lifespan spawns the control process
     r = Rig(node, url, arm)
     yield r
     r.http.close()
@@ -277,6 +280,61 @@ def test_ipc_slot_and_ring(tmp_path):
     assert out[-1, 0] == 4999 and other.rows.dropped == 4990 - len(out) and np.all(np.diff(out[:, 0]) == 1)
     shm.close()
     other.close()
+
+
+# -- /debug/profile?process=control (common/sampler.py) ----------------------------------------------------------
+
+def test_debug_profile_samples_the_control_process_and_the_tick_stays_on_time(rig, capsys):
+    node, c = rig.node, rig.http
+    rig.enable_session()
+    p0, q0 = rig.arm_now()
+    stop_tx = threading.Event()
+
+    def tx():                                          # the QP at work: a target circling 3 cm
+        t0 = time.monotonic()
+        while not stop_tx.is_set():
+            a = 2 * np.pi * 0.5 * (time.monotonic() - t0)
+            rig.target(p0 + 0.03 * np.array([0, np.cos(a) - 1, np.sin(a)]), q0)
+            time.sleep(0.01)
+    threading.Thread(target=tx, daemon=True).start()
+    try:
+        disarms0 = rig.state()["latch"]["disarms"]
+        t_from = time.monotonic()
+        time.sleep(2.0)
+        t_mid = time.monotonic()
+        out = {}
+        th = threading.Thread(target=lambda: out.update(
+            r=c.get("/debug/profile", params={"seconds": 3.0, "hz": 100, "process": "control"}, timeout=30)))
+        th.start()
+        time.sleep(0.5)
+        with httpx.Client(base_url=rig.url, timeout=10) as c2:     # one window at a time
+            r = c2.get("/debug/profile", params={"seconds": 1, "process": "control"})
+            assert r.status_code == 409, r.text
+        th.join(30)
+        t_end = time.monotonic()
+        st = rig.state()
+    finally:
+        stop_tx.set()
+    r = out["r"]
+    assert r.status_code == 200, r.text
+    rep = r.json()
+    assert rep["process"] == "control" and rep["pid"] == node.ready["pid"] and rep["hz"] == 100
+    by = {t["name"]: t for t in rep["threads"]}
+    assert "wbc-control" in by and "profile-sampler" not in by, list(by)
+    funcs = [f["func"] for f in by["wbc-control"]["functions"]]
+    assert "nodes/wbc/node.py:step" in funcs, funcs                 # inside the tick (the QP), not only its wait
+    rows = node.hub.recent(1000, "tick")
+    t, per = rows[:, node.fields.index("t_tick")], rows[:, node.fields.index("tick_period")]
+    before, during = per[(t >= t_from) & (t < t_mid)], per[(t >= t_mid + 0.6) & (t < t_end - 0.2)]
+    before, during = before[np.isfinite(before)], during[np.isfinite(during)]
+    with capsys.disabled():
+        print(f"\n  wbc control process, profile window at {rep['hz']:g} Hz: sample_ms {rep['sample_ms']}, aggregate "
+              f"{rep['aggregate_ms']} ms; tick period p50/p99/max before {np.percentile(before, 50):.2f}/"
+              f"{np.percentile(before, 99):.2f}/{before.max():.2f} ms, during {np.percentile(during, 50):.2f}/"
+              f"{np.percentile(during, 99):.2f}/{during.max():.2f} ms")
+    assert len(during) > 150 and abs(np.percentile(during, 50) - 10.0) < 0.5
+    assert np.percentile(during, 99) <= max(np.percentile(before, 99), 10.5) + 2.0
+    assert st["armed"] and st["latch"]["disarms"] == disarms0 and st["tick"]["late"] == 0   # no late-tick disarm
 
 
 # -- load: the control tick while the server process is hammered ------------------------------------------------
