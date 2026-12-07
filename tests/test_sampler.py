@@ -2,6 +2,7 @@
 import threading
 import time
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -53,3 +54,50 @@ def test_profile_route_one_at_a_time_and_bounds():
         assert c.get("/debug/profile", params={"seconds": 0.5}).status_code == 409
     finally:
         sampler._busy.release()
+    assert c.get("/debug/profile", params={"process": "x"}).status_code == 400
+    r = c.get("/debug/profile", params={"seconds": 0.5, "process": "control"})     # no control process here
+    assert r.status_code == 404 and "process=server" in r.json()["detail"]
+
+
+class _Slot:
+    def __init__(self):
+        self.v = None
+
+    def write(self, v):
+        self.v = v
+
+    def read(self):
+        return self.v
+
+
+def test_control_sampler_answers_through_the_slot_and_one_window_at_a_time():
+    """The control process's side (ControlSampler, in its own thread) and the server's (control_window), wired
+    directly; the arm's and the WBC's proc tests run them across the two processes."""
+    slot, replies = _Slot(), []
+    done = threading.Event()
+    cs = sampler.ControlSampler(slot, lambda rid, ok, p: (replies.append((rid, ok, p)), done.set()))
+    stop = threading.Event()
+    th = threading.Thread(target=_busy, args=(stop,), name="spinner", daemon=True)
+    th.start()
+
+    def call(seconds, hz, folded, timeout):
+        assert timeout == seconds + sampler.CONTROL_GRACE_S
+        cs.start(7, seconds, hz, folded)
+        with pytest.raises(RuntimeError):                       # one window at a time
+            cs.start(8, seconds, hz, folded)
+        assert done.wait(timeout)
+        return replies[-1][2]
+    try:
+        rep = sampler.control_window(threading.Lock(), call, slot, 0.6, 500, True)   # hz capped
+    finally:
+        stop.set()
+    assert replies == [(7, True, {"rid": 7})] and slot.v["rid"] == 7
+    assert rep["process"] == "control" and rep["hz"] == sampler.CONTROL_MAX_HZ and "folded_runnable" in rep
+    spin = {t["name"]: t for t in rep["threads"]}["spinner"]
+    assert spin["samples"] > 20 and any("_busy" in s["stack"] for s in spin["runnable_stacks"] + spin["sleeping_stacks"])
+    assert all(f["pct"] < 100 for f in spin["functions"])      # the always-there frames left out
+    assert rep["sample_ms"]["p50"] is not None and rep["aggregate_ms"] >= 0
+    lock = threading.Lock()
+    lock.acquire()
+    with pytest.raises(RuntimeError):                          # the server's own lock: refused before sending
+        sampler.control_window(lock, call, slot, 0.6, 50, False)
