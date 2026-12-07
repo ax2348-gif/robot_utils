@@ -485,3 +485,26 @@ def test_admin_config_file_is_per_arm_type(tmp_path):
     env[ENV] = json.dumps(load("openarm_v2").public())
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
     assert out.strip() == "arm_openarm_v2.yaml"
+
+
+def test_openarm_named_poses_ready_and_home():
+    """arm_type.yaml's named poses reach the arm node's settings (a fresh process: config.py fixes N on import): home
+    (zero) and ready (the elbow at exactly pi/2), both inside the URDF's limits; the admin file still adds to them."""
+    code = """
+import json, os
+from robot_utils.robots import arm_types as A
+os.environ[A.ENV] = json.dumps(A.load("openarm_v2").public())
+from pathlib import Path
+from robot_utils.nodes.arm import config as C
+s = C.load_settings(Path("/nonexistent/arm.yaml"))
+print(json.dumps({k: v.tolist() for k, v in s.named_poses.items()}))
+"""
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    poses = json.loads(out.stdout.strip().splitlines()[-1])
+    assert poses["home"] == [0.0] * 7
+    assert np.allclose(poses["ready"], [0, 0, 0, math.pi / 2, 0, 0, 0], atol=1e-15)
+    for side in ("left", "right"):
+        arm = robots.load("openarm_bimanual").arm(f"arm_{side}")
+        lim = joint_limits(arm.urdf_path(), arm.joints)
+        for q, j in zip(poses["ready"], arm.joints):
+            assert lim[j][0] < q < lim[j][1], (side, j, q, lim[j])

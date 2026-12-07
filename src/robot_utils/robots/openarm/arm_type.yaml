@@ -39,6 +39,12 @@ joint_acc_soft: [10000.0, 10000.0, 10000.0, 10000.0, 10000.0, 10000.0, 10000.0]
 # reBot's draft bands (1.0-4.0 N m on its DM4340 joints, 0.6-0.8 on its DM4310s) by the motors' torque
 jam_bands: [12.0, 12.0, 8.0, 8.0, 3.0, 3.0, 3.0]   # raised 2026-12-01 with the WBC's lead_torque (12 / 4.5 Nm), below it
 # (were 6 / 6 / 4 / 4 / 0.8 / 0.8 / 0.6: the hand held a stoppered door with 3-6 N before a jam fired)
+# the arm node's named poses (joint degrees, joint1..joint7; POST /servo {"name": ...}), with home (all zero);
+# ~/.config/robot_utils/arm_openarm_v2.yaml adds to or replaces them. ready: the elbow bent forward 90 deg, the rest
+# straight (both arms the same): the sweeps' and the teleop's working posture, exact (added 2026-12-07, the owner;
+# the hand-set pose it replaces read J2 -0.08 / +0.01, J4 1.65 rad)
+named_poses:
+  ready: [0, 0, 0, 90, 0, 0, 0]
 # the arm page's view centre (m, the arm's base_link): the arm hangs from its shoulder, its workspace below and ahead
 # (the reBot's, standing on its plate: 0.12, 0, 0.2)
 view_centre: [0.2, 0.0, -0.3]

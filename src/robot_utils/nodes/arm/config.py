@@ -244,9 +244,21 @@ class GripperContact:
     forget: float = 0.010
 
 
+def _packaged_poses() -> dict:
+    """``home`` (all zero) and the arm type's own named poses (arm_type.yaml ``named_poses``, joint degrees); the
+    admin file adds to or replaces them."""
+    out = {"home": np.zeros(N)}
+    for name, deg in ((ARM_TYPE or {}).get("named_poses") or {}).items():
+        v = np.radians(np.asarray(deg, dtype=float))
+        if v.shape != (N,) or not np.all(np.isfinite(v)):
+            raise ValueError(f"arm type {ARM_TYPE['name']}: named pose {name!r} must be {N} joint angles in degrees")
+        out[str(name)] = v
+    return out
+
+
 @dataclass
 class NodeSettings:
-    named_poses: dict = field(default_factory=lambda: {"home": np.zeros(N)})   # rad
+    named_poses: dict = field(default_factory=_packaged_poses)   # rad
     home_via: list = field(default_factory=list)
     hard: Limits = field(default_factory=HARD.copy)
     # servo / home abort: output-side TCP error from the command beyond these for ABORT_HOLD_S

@@ -579,7 +579,9 @@ profiles are `soft` (production, the default) and `safe` (the file's `profiles:`
 - Both profiles: `tau_scale [1, 1, 1, 0.84, 0.84, 1]`.
 - Joint limits independent of the profile: joint 1's lower limit −36° in both (safe has −39°
   today).
-- `named_poses:` (joint degrees) with `home`, and `home_via:` (optional list of names).
+- `named_poses:` (joint degrees) with `home`, and `home_via:` (optional list of names). Another arm type's packaged
+  poses come from its `arm_type.yaml` `named_poses` (the OpenArm: `ready`, the elbow bent forward 90°); the admin
+  file adds to or replaces them.
 
 ## Companion page
 
