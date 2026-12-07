@@ -102,7 +102,7 @@ Each tick:
    torque step through the boost's steep ramp (up to 0.28 Nm on J4, the small fast ripple felt at hold); kp and kd
    inside the motor still act on the raw error.
    plus the **ripple compensation** when the hardware file has one (`ripple:`, nodes/arm/ripple.py; EXPERIMENTAL,
-   2026-12-07, OpenArm J1 / J2): per joint `scale · amp · sin(2π q_mot / period + phase)`, faded out between `v_still`
+   2026-12-07, OpenArm J1 / J2, scale 1.0): per joint `scale · amp · sin(2π q_mot / period + phase)`, faded out between `v_still`
    and `v_off` of the low-passed `|qd|`, servoing only, independent of the command, error and gains. It cancels a
    torque ripple locked to the rotor angle: the DM-J8009P's 2× electrical line (21 pole pairs × 9:1 → 16.62 mrad at the
    output), 0.14–0.25 N m, phase-locked across three step scans, in whose detents the shoulder joints parked and then

@@ -164,10 +164,11 @@ ripple:
   # phase locked across poses; an angle-only sine predicted 15-29 % of a held-out scan, a load-scaled one no better.
   # The shoulder joints parked in its detents and moved between them in mm-scale steps. Feedforward + amp sin(2 pi q_mot
   # / period + phase) x scale, faded out between v_still and v_off of |qd|; amp is the fit (95 % intervals in the
-  # comments), scale the share applied (0.7 to start: a wrong phase would add to the ripple). Hard cap 0.5 N m per joint
+  # comments), scale the share applied: 1.0 (held-out: fits from two scans left 25-41 % of the third scan's ripple at
+  # 1.0, 32-41 % at 0.7; phase errors -15..+23 deg). Hard cap 0.5 N m per joint
   # in the code (ripple.AMP_MAX): a larger amp is refused, the output clipped. J3's 6.6 mrad line drifted in phase between
   # scans and matches no published geometry: not compensated.
-  scale: 0.7
+  scale: 1.0
   v_still: 0.15
   v_off: 0.4
   v_tau: 0.05
