@@ -8,6 +8,9 @@ DEPTH: how the head camera's raw (non-MJPG) frames come: raw or zlib. Environmen
   HEAD_STREAMS     the head camera's streams (default color,depth; e.g. color)
   WRIST_STREAMS    the wrist camera's streams (default color,depth; e.g. color, or color,color_right)
   WRIST_COMPRESS   raw or zlib for the wrist's raw frames (default: as DEPTH)
+  CAMERAS          the camera nodes to read (default camera,wrist_camera; "" for none)
+  ROW_STREAMS      the row streams to read (default arm,swerve,estimator,pose_servo; the OpenArm:
+                   arm_left,arm_right,swerve,estimator)
 
 Opens each source stream once, through the robot's nginx proxy over the network, in its cheapest form:
   camera        stream?streams=color,depth&mode=raw[&compress=zlib]   colour = the camera's MJPG, depth Y16
@@ -33,12 +36,16 @@ CZ = "&compress=zlib" if DEPTH == "zlib" else ""
 HEAD_STREAMS = os.environ.get("HEAD_STREAMS", "color,depth")
 WRIST_STREAMS = os.environ.get("WRIST_STREAMS", "color,depth")
 WZ = "&compress=zlib" if os.environ.get("WRIST_COMPRESS", DEPTH) == "zlib" else ""
-STREAMS = {
-    "camera": f"camera/stream?streams={HEAD_STREAMS}&mode=raw{CZ}",
-    "wrist_camera": f"wrist_camera/stream?streams={WRIST_STREAMS}&mode=raw{WZ}",
-    "camera_imu": "camera/imu/stream?raw=true",
-    "arm": "arm/stream", "swerve": "swerve/stream", "estimator": "estimator/stream", "pose_servo": "pose_servo/stream",
-}
+CAMERAS = [c for c in os.environ.get("CAMERAS", "camera,wrist_camera").split(",") if c]
+ROW_STREAMS = [r for r in os.environ.get("ROW_STREAMS", "arm,swerve,estimator,pose_servo").split(",") if r]
+STREAMS = {}
+if "camera" in CAMERAS:
+    STREAMS["camera"] = f"camera/stream?streams={HEAD_STREAMS}&mode=raw{CZ}"
+if "wrist_camera" in CAMERAS:
+    STREAMS["wrist_camera"] = f"wrist_camera/stream?streams={WRIST_STREAMS}&mode=raw{WZ}"
+if "camera" in CAMERAS:
+    STREAMS["camera_imu"] = "camera/imu/stream?raw=true"
+STREAMS.update({r: f"{r}/stream" for r in ROW_STREAMS})
 stop = threading.Event()
 stats: dict = {}
 
@@ -58,7 +65,7 @@ def clock_offset(node):
 
 def consume(name, path, offset):
     s = stats[name] = {"bytes": 0, "records": 0, "frames": {}, "dropped": {}, "gaps": {}, "lat": {}, "max_gap_s": 0.0,
-                       "errors": 0, "rows": 0}
+                       "errors": 0, "rows": 0, "rows_dropped": 0}
     last_seq, last_arrival = {}, None
     while not stop.is_set():
         try:
@@ -89,6 +96,7 @@ def consume(name, path, offset):
                                 s["lat"].setdefault(st, []).append(now + offset - h["t_capture"])
                         elif typ == "rows":
                             s["rows"] += int(h.get("n") or h.get("count") or 0) or 1
+                            s["rows_dropped"] += int(h.get("dropped") or 0)    # rows the server dropped for this client
         except Exception as e:  # noqa: BLE001
             s["errors"] += 1
             s["last_error"] = f"{type(e).__name__}: {e}"[:120]
@@ -102,7 +110,7 @@ def pct(a, q):
 
 def main():
     offsets = {}
-    for node in ("camera", "wrist_camera"):
+    for node in CAMERAS:
         off, rtt = clock_offset(node)
         offsets[node] = off
         print(f"{node} clock offset {off:.4f} s (best round trip {rtt * 1e3:.1f} ms)", flush=True)
@@ -128,6 +136,9 @@ def main():
             r["seq_gaps"] = s["gaps"]
             r["latency_ms_p50_p95_p99_max"] = {st: [pct(v, 50), pct(v, 95), pct(v, 99), pct(v, 100)]
                                                for st, v in s["lat"].items()}
+        if s["rows"]:
+            r["rows_s"] = round(s["rows"] / dt, 1)
+            r["rows_dropped"] = s["rows_dropped"]
         if s.get("last_error"):
             r["last_error"] = s["last_error"]
         report["streams"][n] = r
