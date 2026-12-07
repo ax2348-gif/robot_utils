@@ -389,8 +389,27 @@ class ArmNode(JointStream, ArmRequests):
             self.realtime = {**self.realtime, "bus_threads": None}
             return
         rec = realtime.raise_native_threads(before, realtime.PRIO_BUS_IO, "bus reader")
+        off = (rec["error"] or "").startswith("real time switched off")
+        self._name_bus_threads(before, None if off else [t["tid"] for t in rec["threads"]])
         self.realtime = {**self.realtime, "bus_threads": rec["threads"]}
         self.events.add(realtime.describe_threads(rec, "bus reader"), rec["level"])
+
+    @staticmethod
+    def _name_bus_threads(before, new: Optional[list]) -> None:
+        """The native threads the bus driver started (``new``: found by ``raise_native_threads``; None, real time
+        switched off: those since ``before``), named for /debug/profile (common/sampler.py). Linux only (/proc)."""
+        try:
+            from ..common import sampler
+            if new is None:
+                now = realtime.task_ids()
+                if now is None:
+                    return
+                new = sorted(now - before - {t.native_id for t in threading.enumerate()})
+            for tid in new:
+                sampler.name_native(tid, "arm bus reader (motorbridge, native)" if len(new) == 1
+                                    else "arm bus driver thread (native, new at connect)")
+        except Exception:  # noqa: BLE001 - diagnostics only, never into connect
+            pass
 
     # -- control tick ------------------------------------------------------------------------------
 

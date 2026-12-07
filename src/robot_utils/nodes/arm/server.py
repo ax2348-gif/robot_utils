@@ -236,6 +236,8 @@ def create_app(node: ArmNode, start: bool = True, sim: bool = False) -> FastAPI:
             "No joint-space commands: joint positions are readings, named poses and lookup inputs only."),
         version="0.1.0", lifespan=lifespan, openapi_tags=TAGS)
     setup_app(app)
+    if hasattr(node, "profile_control"):           # process mode: GET /debug/profile?process=control
+        app.state.control_profile = node.profile_control
 
     @app.exception_handler(ValueError)
     async def _value_error(request: Request, exc: ValueError):

@@ -24,6 +24,10 @@ gripper check, the MIT mode switches) announces how long it may take instead. Th
 missing for SRV_HEARTBEAT -> the arm holds where its command is (planned motion, track and stream dropped; the
 gripper keeps its goal) and accepts no new motion (joint-channel goals dropped: ``server``) until it is back. The
 server's process gone -> the joint channel's bye, the motors off (damping), the process ends.
+
+``/debug/profile?process=control`` (common/sampler.py): a ``profile`` command starts a sampling window in a second
+thread (``profile-sampler``) for its duration; the report comes back in the ``prof`` slot. The loop's thread is
+``arm-control``.
 """
 from __future__ import annotations
 
@@ -35,12 +39,13 @@ import os
 import secrets
 import select
 import signal
+import threading
 import time
 from typing import Optional
 
 import numpy as np
 
-from ..common import ipc, realtime
+from ..common import ipc, realtime, sampler
 from ..common.lease import LeaseError, LeaseInfo, RequestError
 from ..common.locks import LockStore
 from .node import DT, ENABLE_TIMEOUT, LEASE_HEARTBEAT, ArmNode
@@ -76,6 +81,7 @@ def shared(path: str, create: bool) -> ipc.SharedFile:
                                  ("srv", "slot", 4096),                     # server -> control: the lease
                                  ("bulk", "slot", BULK_BYTES),              # server -> control: a large command
                                  ("snap", "slot", 1 << 19),                 # control -> server: the snapshot
+                                 ("prof", "slot", 1 << 20),                 # control -> server: a /debug/profile
                                  ("rows", "ring", (2048, len(FIELDS))),     # control -> server: tick rows
                                  ("jac", "ring", (2048, len(JAC_FIELDS)))],  # control -> server: Jacobian rows
                           create)
@@ -210,6 +216,7 @@ class ControlCore(ArmNode):
         self._snap_due = False
         self.snap_max_ms = 0.0
         self.running = True
+        self.profiler = sampler.ControlSampler(shm.prof, self._profile_reply)
 
     # -- the loop ------------------------------------------------------------------------------------------
 
@@ -444,10 +451,23 @@ class ControlCore(ArmNode):
         self._cut_now()
         return {}
 
+    def cmd_profile(self, rid, seconds: float, hz: float, folded: bool):
+        """/debug/profile?process=control: a window in the sampler's own thread; answered when done."""
+        try:
+            self.profiler.start(rid, seconds, hz, folded)
+        except RuntimeError as e:
+            raise RequestError(409, str(e))
+        return _DEFERRED
+
+    def _profile_reply(self, rid, ok: bool, payload) -> None:
+        self.port.send(("reply", rid, True, payload) if ok else
+                       ("reply", rid, False, ("request", payload[0], payload[1], {})))
+
 
 def control_main(params: dict) -> None:
     """The control process's entry (multiprocessing 'spawn')."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)          # the server process stops it (Ctrl-C goes to the group)
+    threading.current_thread().name = "arm-control"       # the loop's thread, as in thread mode (/debug/profile)
     logging.basicConfig(level=params.get("log_level", logging.INFO),
                         format="%(asctime)s %(levelname)s %(name)s[control]: %(message)s", datefmt="%H:%M:%S")
     shm = shared(params["shm"], create=False)

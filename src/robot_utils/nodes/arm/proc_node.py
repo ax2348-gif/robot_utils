@@ -34,7 +34,7 @@ from typing import Optional
 
 import numpy as np
 
-from ..common import ipc
+from ..common import ipc, sampler
 from ..common.estop import EStop, EStopInfo
 from ..common.fastpath import unlink_socket
 from ..common.hub import RowHub
@@ -101,6 +101,7 @@ class ProcNode(ArmRequests):
         self._wlock = threading.Lock()
         self._bulk_lock = threading.Lock()          # one large command in the bulk slot at a time, until answered
         self._srv_lock = threading.Lock()
+        self._prof_lock = threading.Lock()          # one control-process profile window at a time
         self._stop = threading.Event()
         self._threads: list = []
         self._stats = {"service_max_ms": 0.0}
@@ -500,6 +501,16 @@ class ProcNode(ArmRequests):
 
     def set_jam(self, changes: dict) -> dict:
         return self._call("call", "set_jam", (changes,), {})
+
+    def profile_control(self, seconds: float, hz: float, folded: bool = False) -> dict:
+        """``GET /debug/profile?process=control`` (common/sampler.py): sampled in the control process, by its own
+        sampler thread; blocking for ``seconds`` (call from a worker thread)."""
+        self._live()
+
+        def call(s, h, f, timeout):
+            return self._call("profile", s, h, f, timeout=timeout,
+                              timeout_msg=f"the arm's control process sent no profile within {timeout:g} s")
+        return sampler.control_window(self._prof_lock, call, self.shm.prof, seconds, hz, folded)
 
     # -- state ---------------------------------------------------------------------------------------------
 
