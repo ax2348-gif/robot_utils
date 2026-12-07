@@ -41,7 +41,8 @@ def test_whole_body_reach_in_the_sim_world(world, arm_control):
     from robot_utils.nodes.wbc.proc_node import ProcNode
     from robot_utils.nodes.wbc.server import create_app as wbc_app
     sims, iface, coupler = start_world_sim(SIM)
-    sw = SwerveNode(iface)
+    d = tempfile.mkdtemp(prefix="wbcs")                     # short: macOS limits socket paths to ~104 bytes
+    sw = SwerveNode(iface, twist_socket=os.path.join(d, "sw.twist.sock"))   # the WBC drives it over the twist channel
     sw_url, sw_srv, sw_t = serve(swerve_app(sw))
     est = EstimatorNode(sw_url, None)
     est_url, est_srv, est_t = serve(estimator_app(est))
@@ -51,7 +52,6 @@ def test_whole_body_reach_in_the_sim_world(world, arm_control):
     from robot_utils.nodes.arm.server import create_app as arm_app
     from robot_utils.nodes.common.locks import LockStore
     from robot_utils.nodes.sim.backends.arm import WorldArmBus
-    d = tempfile.mkdtemp(prefix="wbcs")                     # short: macOS limits socket paths to ~104 bytes
     limits = joint_limits(load_cfg(C.PROFILES["soft"]))
     import functools
     from robot_utils.nodes.arm.proc_node import ProcNode as ArmProcNode
@@ -114,6 +114,9 @@ def test_whole_body_reach_in_the_sim_world(world, arm_control):
         js = arm.state_dict()["joint_channel"]["session"]       # the arm took the WBC's goals: none dropped
         assert js["counts"]["goals"] > 200 and not {k: v for k, v in js["dropped"].items() if v}, js
         assert st["arm"]["resyncs"] == 0 and st["arm"]["limits"]["max_lead"] > 0
+        # the base link (the server process's pump) sent its twists over the swerve's twist channel
+        assert st["swerve"]["transport"] == "datagram" and st["swerve"]["sent"] > 100 and st["swerve"]["errors"] == 0
+        assert sw.twist_channel.session.counts["twists"] > 100 and sw.slot.read().source == "fast"
         # the world's own TCP: the WBC model at the world's base pose and arm joints
         m = node.model
         c, s_ = math.cos(-b0["rpy"][2]), math.sin(-b0["rpy"][2])   # world displacement into the start frame
