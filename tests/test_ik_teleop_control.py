@@ -812,3 +812,63 @@ def test_feedforward_fade_counts_every_rotation_axis_alike(wmodel):
         out[name] = o.diag["ff_scale"]["arm_right"]
     assert out["roll"] > 0.9 and abs(out["roll"] - out["cross"]) < 1e-9, out
     assert 0.4 < out["both"] < 0.6, out              # 0.06 + 0.2 x 0.2026 = 0.10 m/s: about half (ff_mid)
+
+
+def _replay(m, settings, far, ticks=400):
+    """The controller in the Rig on a moving target (out of reach by ``far`` m along x): every tick's output."""
+    r = Rig(m, settings, q0=[0.1, 0.2, 0.0, 1.2, 0.1, 0.2, 0.0])
+    T0 = {e: r.tcp(e) for e in m.ees}
+    outs = []
+    for _ in range(ticks):
+        t = r.t
+        goal = {}
+        for i, e in enumerate(m.ees):
+            d = np.array([0.08 * math.sin(2 * t + i) + far, 0.06 * math.sin(1.3 * t), 0.05 * math.cos(1.7 * t)])
+            v = np.array([0.16 * math.cos(2 * t + i), 0.078 * math.cos(1.3 * t), -0.085 * math.sin(1.7 * t), 0, 0, 0.1])
+            goal[e] = (T0[e].translation + d, pin.exp3(np.array([0, 0, 0.1 * math.sin(t)])) @ T0[e].rotation, v)
+        o = r.step(goal)
+        outs.append(np.concatenate([np.concatenate([o.dq[e], o.qd[e]]) for e in m.ees] + [o.base_twist]))
+    return np.array(outs)
+
+
+@pytest.mark.parametrize("over", [{}, {"limit_mode": "hold", "walk": "anvil"}, {"elbow_mode": "humanlike"},
+                                  {"preset": "anvil"}])
+@pytest.mark.parametrize("far", [0.0, 0.5])
+def test_numpy_stand_ins_are_bit_identical(wmodel, monkeypatch, over, far):
+    """control.py's _clip / _norm / _allclose and WbcModel.config's neutral template (CPU, 2026-12-07) give the
+    controller's outputs bit for bit as np.clip / np.linalg.norm / np.allclose / pin.neutral did, over a replay (in
+    reach and out of it, each limit mode and walk, both elbow modes)."""
+    from robot_utils.nodes.ik_teleop import control
+    from robot_utils.nodes.wbc.model import WbcModel
+    s = IkSettings().updated({"max_iterations": 10, **over})
+    fast = _replay(wmodel, s, far)
+    monkeypatch.setattr(control, "_clip", np.clip)
+    monkeypatch.setattr(control, "_norm", lambda v: float(np.linalg.norm(v)))
+    monkeypatch.setattr(control, "_allclose", lambda a, b, atol: np.allclose(a, b, atol=atol))
+    orig_config = WbcModel.config
+
+    def config(self, base, arms):
+        q = orig_config(self, base, arms)
+        q0 = pin.neutral(self.model)
+        assert np.array_equal(q0, self._neutral)
+        return q
+    monkeypatch.setattr(WbcModel, "config", config)
+    ref = _replay(wmodel, s, far)
+    assert np.isfinite(ref).all() and np.array_equal(fast, ref, equal_nan=True)
+
+
+def test_stand_ins_match_numpy_on_edge_values():
+    from robot_utils.nodes.ik_teleop.control import _allclose, _clip, _norm
+    rng = np.random.default_rng(1)
+    for _ in range(200):
+        x, lo, hi = rng.normal(size=7), rng.normal(size=7) - 1, rng.normal(size=7) + 1
+        assert np.array_equal(_clip(x, lo, hi), np.clip(x, lo, hi))
+        assert _norm(x) == float(np.linalg.norm(x)) and _norm(x[:3]) == float(np.linalg.norm(x[:3]))
+        y = x + rng.normal(size=7) * 10.0 ** rng.integers(-16, -8)
+        assert _allclose(x, y, 1e-12) == np.allclose(x, y, atol=1e-12)
+    assert _norm((0.1, -0.2, 0.05)) == float(np.linalg.norm((0.1, -0.2, 0.05)))
+    a = np.array([1.0, np.inf, np.nan])
+    for b in (np.array([1.0, np.inf, np.nan]), np.array([1.0, np.inf, 0.0]), np.array([1.0, -np.inf, 2.0])):
+        assert _allclose(a, b, 1e-12) == np.allclose(a, b, atol=1e-12)
+    assert np.isnan(_clip(np.array([np.nan]), 0.0, 1.0)[0]) and np.isnan(np.clip(np.array([np.nan]), 0.0, 1.0)[0])
+    assert float(_clip(1.7, -1.0, 1.0)) == float(np.clip(1.7, -1.0, 1.0))
