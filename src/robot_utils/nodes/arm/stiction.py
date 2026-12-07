@@ -45,7 +45,9 @@ class Stiction:
     i_max: Optional[np.ndarray] = None   # Nm per joint: the integral term's bound (None: no integral term)
     i_time: float = 0.2                  # s: from 0 to i_max at full rate
     i_shrink: bool = True                # each tick I *= min(1, |e_t| / |e_t-1|): no windup at zero error
+    e_tau: float = 0.0                   # s: the boost and the integral read the error through this low-pass (0: raw)
     _v: Optional[np.ndarray] = field(default=None, repr=False)
+    _ef: Optional[np.ndarray] = field(default=None, repr=False)
     _i: Optional[np.ndarray] = field(default=None, repr=False)
     _e_prev: Optional[np.ndarray] = field(default=None, repr=False)
 
@@ -67,7 +69,9 @@ class Stiction:
                 float(raw.get("v_still", 0.15)), float(raw.get("v_off", 0.4)), float(raw.get("v_tau", 0.05)),
                 bool(raw.get("enabled", True)),
                 None if raw.get("i_max") is None else per_joint("i_max"), float(raw.get("i_time", 0.2)),
-                bool(raw.get("i_shrink", True)))
+                bool(raw.get("i_shrink", True)), float(raw.get("e_tau", 0.0)))
+        if not (np.isfinite(s.e_tau) and s.e_tau >= 0):
+            raise ValueError(f"stiction: e_tau >= 0 ({s.e_tau})")
         if not (np.isfinite(s.i_time) and s.i_time > 0):
             raise ValueError(f"stiction: i_time > 0 ({s.i_time})")
         if np.any(s.e_full <= s.e_on):
@@ -83,11 +87,20 @@ class Stiction:
         self._v = None
         self._i = None
         self._e_prev = None
+        self._ef = None
 
     def __call__(self, q_cmd: np.ndarray, q_mot: np.ndarray, qd: np.ndarray, dt: float = 0.01) -> np.ndarray:
         if not self.enabled:
             return np.zeros_like(self.torque)
         e = np.asarray(q_cmd, float) - np.asarray(q_mot, float)
+        if self.e_tau > 0:
+            # the error low-passed (first order, e_tau): a still joint's error flickers by one encoder count tens of
+            # times a second, and the boost's ramp (full within ~1 mm at the fingertips) made each flicker a torque
+            # step (2026-12-07: up to 0.28 Nm on J4, in the motor's own torque); the MIT loop's kp still sees it raw
+            ef = np.where(np.isfinite(e), e, 0.0)
+            a_e = dt / (self.e_tau + dt)
+            self._ef = ef.copy() if self._ef is None else self._ef + a_e * (ef - self._ef)
+            e = np.where(np.isfinite(e), self._ef, e)
         av = np.abs(np.asarray(qd, float))
         av = np.where(np.isfinite(av), av, self.v_off)                  # an unknown velocity: no boost
         if self._v is None:
@@ -130,4 +143,4 @@ class Stiction:
         return {"enabled": self.enabled, "torque": self.torque.tolist(), "e_on": self.e_on.tolist(),
                 "e_full": self.e_full.tolist(), "v_still": self.v_still, "v_off": self.v_off, "v_tau": self.v_tau,
                 "i_max": None if self.i_max is None else self.i_max.tolist(), "i_time": self.i_time,
-                "i_shrink": self.i_shrink}
+                "i_shrink": self.i_shrink, "e_tau": self.e_tau}

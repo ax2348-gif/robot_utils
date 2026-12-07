@@ -281,3 +281,19 @@ def test_integral_term_settles_holds_without_hunting(world):
           f"error reversals /s: {np.round(flips0, 1)} -> {np.round(flips1, 1)}")
     assert np.median(end1[:4]) < np.median(end0[:4])                         # J1-J4 settle closer
     assert flips1.max() <= flips0.max() + 0.5                                # no hunting added
+
+
+def test_filtered_error_turns_count_flicker_into_a_steady_boost():
+    """A still joint whose error flickers between 2 and 3 encoder counts every tick: the raw boost steps by a count's
+    worth of its ramp each tick; with e_tau 30 ms the boost (and the integral's input) barely moves."""
+    z = np.zeros(2)
+    seq = [np.array([0.0008, 0.0008]) if k % 2 else np.array([0.0012, 0.0012]) for k in range(200)]
+    def ripple(**kw):
+        s = law(e_full=np.array([0.002, 0.002]), **kw)
+        out = np.array([s(e, z, z) for e in seq])[100:]
+        return np.abs(np.diff(out, axis=0)).mean(0)
+    raw, filt = ripple(), ripple(e_tau=0.03)
+    assert raw[0] > 0.1 and filt[0] < 0.2 * raw[0], (raw, filt)               # J1 (0.8 Nm): 0.2 Nm steps -> ~14 % (a / (2 - a), a = dt / (e_tau + dt))
+    with pytest.raises(ValueError):
+        Stiction.from_config({"torque": [0.5, 0.5], "e_tau": -1}, 2)
+    assert Stiction.from_config({"torque": [0.5, 0.5], "e_tau": 0.03}, 2).public()["e_tau"] == 0.03

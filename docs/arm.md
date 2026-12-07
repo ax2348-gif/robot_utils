@@ -97,7 +97,10 @@ Each tick:
    slip's momentum). In the stream with the boost (`j<i>_tau_s`). Why:
    the step scans (tools/sysid/arm_step_scan.py) left J1–J4 parked 1.2–1.5 mrad short inside the friction band. Sim
    (Anvil's friction, 0.3 s holds after steps): hold-end error 2.5 / 2.8 / 2.5 / 5.0 → 1.0 / 1.6 / 1.4 / 1.6 mrad on
-   J1–J4, no hunting.
+   J1–J4, no hunting. **Filtered error** (`e_tau`, OpenArm 30 ms; 2026-12-07): the boost and the integral read the
+   error through a first-order low-pass, so a still joint's one-count flicker (45–64 a second) no longer becomes a
+   torque step through the boost's steep ramp (up to 0.28 Nm on J4, the small fast ripple felt at hold); kp and kd
+   inside the motor still act on the raw error.
 5. One MIT frame per motor; the gripper's own command (below) unless it is in damping.
 6. Publish one state row.
 

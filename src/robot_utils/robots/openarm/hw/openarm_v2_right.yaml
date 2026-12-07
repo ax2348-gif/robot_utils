@@ -154,6 +154,11 @@ stiction:
   i_max: [0.243, 0.192, 0.216, 0.441, 0.062, 0.055, 0.054]
   i_time: 0.1
   i_shrink: true
+  # the boost and the integral read the error low-passed over e_tau (2026-12-07): a still joint's error flickered by one
+  # encoder count 45-64 times a second, and the boost's steep ramp made each flicker a torque step (up to 0.28 Nm on J4,
+  # seen in the motor's own torque): the small, fast ripple felt at hold and in slow moves. 30 ms (~3 ticks) cuts a
+  # tick-to-tick flicker's ripple ~7x; the MIT loop (kp, kd) still acts on the raw error inside the motor
+  e_tau: 0.03
 
 # Gain profiles besides "safe" (this file's own MIT gains above): per-joint kp / kd overrides, resolved by
 # robots/arm_types.py hw_config into a file of their own. "soft" is production and the arm node's default on hardware
