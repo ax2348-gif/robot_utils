@@ -1,14 +1,20 @@
 """The WBC's links to its peers: the arm (HTTP control plane; the joint channel is arm_channel.py) and the swerve
-base (HTTP: lease, limits, enable, and the existing ``POST /command`` every tick from a sender thread, so a slow
-HTTP round trip never stalls the 100 Hz loop; newest twist wins)."""
+base (HTTP: lease, limits, enable; then one twist per tick over the swerve's twist channel, a Unix datagram sent
+from the caller's thread (docs/swerve_node.md "Twist channel"), or, when the swerve node offers none (an older node,
+another host), the existing ``POST /command`` from a sender thread, so a slow HTTP round trip never stalls the 100 Hz
+loop; newest twist wins either way)."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 from typing import Optional
 
 from ..common.client import NodeClient
 from ..swerve.client import SwerveClient
+from ..swerve.twist_client import TwistClient, TwistError
+
+TRANSPORT_ENV = "ROBOT_UTILS_SWERVE_TRANSPORT"     # "http": never the twist channel (default "auto")
 
 
 class ArmHttp(NodeClient):
@@ -55,12 +61,18 @@ class LimitsError(ValueError):
 
 
 class SwerveBase:
-    """The swerve node as the WBC's base: lease + limits + enable, then one twist per tick through a sender
-    thread (``send`` never blocks). ``failing_for()`` says how long commands have been failing."""
+    """The swerve node as the WBC's base: lease + limits + enable, then one twist per tick (``send`` never blocks):
+    a datagram on the swerve's twist channel when it offers one (``transport`` "datagram"), else through a sender
+    thread over HTTP ("http", ``transport_reason`` says why). ``failing_for()`` says how long commands have been
+    failing: HTTP errors, or the channel's nack (until its ack), its bye, a failed sendto."""
 
-    def __init__(self, target: str, timeout: float = 0.25):
+    def __init__(self, target: str, timeout: float = 0.25, transport: Optional[str] = None):
         self.target = target
         self.timeout = timeout
+        self.transport_pref = (transport or os.environ.get(TRANSPORT_ENV) or "auto").strip().lower()
+        self.transport: Optional[str] = None          # datagram | http, once open
+        self.transport_reason: Optional[str] = None   # why HTTP (null on the datagram path)
+        self._tc: Optional[TwistClient] = None
         self.client: Optional[SwerveClient] = None
         self.lease_id: Optional[int] = None
         self.hard: dict = {}                      # the swerve's GET /limits "hard", read at open
@@ -100,16 +112,70 @@ class SwerveBase:
         self.client, self.lease_id = c, int(out["lease_id"])
         self._stop, self._pending, self._fail_since = False, None, None
         self.last_ok = time.monotonic()
-        self._thread = threading.Thread(target=self._run, name="wbc-base", daemon=True)
-        self._thread.start()
+        self._tc, self.transport_reason = self._open_channel(c, client)
+        self.transport = "http" if self._tc is None else "datagram"
+        if self._tc is None:
+            self._thread = threading.Thread(target=self._run, name="wbc-base", daemon=True)
+            self._thread.start()
         return self.lease_id
+
+    def _open_channel(self, c: SwerveClient, client: str):
+        """(TwistClient, None) on the twist channel, or (None, why not): HTTP then."""
+        if self.transport_pref == "http":
+            return None, f"{TRANSPORT_ENV}=http"
+        try:
+            ch = (c.get("/state") or {}).get("twist_channel")
+        except Exception as e:  # noqa: BLE001
+            return None, f"GET /state: {type(e).__name__}: {e}"
+        if not ch or not ch.get("open"):
+            return None, "the swerve node offers no twist channel"
+        tc = TwistClient(ch["socket"], client="wbc")
+        try:
+            w = tc.open(c.token, client, timeout=0.5)
+        except (TwistError, OSError, RuntimeError, ValueError) as e:
+            tc.close(send_bye=False)
+            return None, f"twist channel: {e}"
+        if w.get("lease_id") != self.lease_id:      # another node's socket at that path (another host's swerve)
+            tc.close()
+            return None, f"twist channel: lease {w.get('lease_id')} is not ours ({self.lease_id})"
+        return tc, None
+
+    def status(self) -> dict:
+        """The link's part of the WBC /state ``swerve`` block."""
+        tc = self._tc
+        return {"lease_id": self.lease_id, "sent": self.sent, "errors": self.errors, "transport": self.transport,
+                "transport_reason": self.transport_reason, "nacks": None if tc is None else tc.nacks}
 
     def send(self, twist) -> None:
         with self._cond:
             if self._muted:
                 return
+            tc = self._tc
+            if tc is not None:                       # the datagram path: one sendto, here
+                self._send_datagram(tc, twist)
+                return
             self._pending = tuple(float(v) for v in twist)
             self._cond.notify()
+
+    def _send_datagram(self, tc: TwistClient, twist) -> None:
+        """Under _cond. Fails like an HTTP command would: the node refusing (nack, until its ack), the session
+        closed (bye: the lease ended), the socket gone."""
+        ok = tc.send((float(twist[0]), float(twist[1]), float(twist[2])))
+        if tc.closed_reason is not None:
+            err = f"twist channel closed: {tc.closed_reason}"
+        elif tc.refusing is not None:
+            err = f"refused ({tc.refusing.get('status')}): {tc.refusing.get('reason')}"
+        elif not ok:
+            err = f"twist channel: {tc.last_error or 'not open'}"
+        else:
+            self.sent += 1
+            self._fail_since = None
+            self.last_ok = time.monotonic()
+            return
+        self.errors += 1
+        self.last_error = err
+        if self._fail_since is None:
+            self._fail_since = time.monotonic()
 
     def mute(self) -> None:
         """No further commands (the e-stop): a queued twist is dropped and ``send`` does nothing from now on. Not a
@@ -149,6 +215,9 @@ class SwerveBase:
         with self._cond:
             self._stop = True
             self._cond.notify()
+            tc, self._tc = self._tc, None
+        if tc is not None:
+            tc.close()                               # bye: no further datagram from us
         c, self.client = self.client, None
         self.lease_id = None
         if c is None:

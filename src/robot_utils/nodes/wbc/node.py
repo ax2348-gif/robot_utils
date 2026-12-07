@@ -1549,7 +1549,7 @@ class WbcNode:
         return {"estop": self.estop.info, "lease": self.lease.info, "arm_target": self.arm_target,
                 "arm_targets": dict(self.arm_targets), "slots": self._slots_state(),
                 "swerve_target": self.swerve_target, "model": model_doc(self.model, self.model_info, self.model_error),
-                "base": None if base is None else {"lease_id": base.lease_id, "sent": base.sent, "errors": base.errors},
+                "base": base_doc(base),
                 "inputs": {k: u.status() for k, u in self.inputs.items()},
                 "latest": ({k: (v if math.isfinite(v) else None) for k, v in zip(self.fields, last[0].tolist())}
                            if len(last) else None),
@@ -1781,6 +1781,15 @@ def model_doc(model, info, error) -> dict:
                     for k, v in model.ees.items()} if model else {}}
 
 
+def base_doc(base) -> Optional[dict]:
+    """The swerve link's part of /state (links.SwerveBase.status; a stand-in without it: the counters)."""
+    if base is None:
+        return None
+    if hasattr(base, "status"):
+        return base.status()
+    return {"lease_id": base.lease_id, "sent": base.sent, "errors": base.errors}
+
+
 def state_document(sn: dict, now: float, srv: dict) -> dict:
     """The /state document from a control snapshot (``WbcNode._snapshot_locked``) and the HTTP side's parts
     (``WbcNode._server_parts``)."""
@@ -1817,6 +1826,11 @@ def state_document(sn: dict, now: float, srv: dict) -> dict:
                    "lease_id": base["lease_id"] if base else None,
                    "sent": base["sent"] if base else None,
                    "errors": base["errors"] if base else None,
+                   # how the twists go: "datagram" (the swerve's twist channel) or "http" (POST /command; the
+                   # reason says why: an older swerve node, another host, ROBOT_UTILS_SWERVE_TRANSPORT=http)
+                   "transport": base.get("transport") if base else None,
+                   "transport_reason": base.get("transport_reason") if base else None,
+                   "nacks": base.get("nacks") if base else None,
                    "telemetry": sw and {k: v for k, v in sw.items() if k != "rx"}},
         "estimator": {"health": sn["est_health"], "reset_id": sn["reset_id"],
                       "pose_jumps": sn["jumps"], "age": sn["est_age"]},

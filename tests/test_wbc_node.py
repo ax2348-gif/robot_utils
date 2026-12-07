@@ -447,12 +447,12 @@ def stack(model):
     from robot_utils.nodes.swerve.sim import start_sim, stop_sim
     from robot_utils.nodes.wbc.server import create_app as wbc_app
     sims, iface = start_sim()
-    sw = SwerveNode(iface)
+    d = tempfile.mkdtemp(prefix="wbc")
+    sw = SwerveNode(iface, twist_socket=d + "/sw.twist.sock")      # the WBC drives it over the twist channel
     sw_url, sw_srv, sw_t = serve(swerve_app(sw))
     wait_for(lambda: sw.status == "running", 10)
     est = EstimatorNode(sw_url, None)
     est_url, est_srv, est_t = serve(estimator_app(est))
-    d = tempfile.mkdtemp(prefix="wbc")
     arm = FakeArm(d + "/arm.joint.sock")
     arm_url, arm_srv, arm_t = serve(arm.app)
     node = WbcNode(model, arm=arm_url, swerve=sw_url, estimator=est_url, udp_host="127.0.0.1", udp_port=0,
@@ -481,6 +481,7 @@ def test_whole_body_reach_with_the_real_swerve_and_estimator(stack):
     assert r.status_code == 200, r.text
     sw = httpx.get(stack["swerve"] + "/state").json()
     assert sw["lease"]["holder"].startswith("wbc") and sw["enabled"] and arm.token is not None
+    assert node.state_dict()["swerve"]["transport"] == "datagram" and sw["twist_channel"]["session"]["client"].startswith("wbc")
     s = httpx.post(url + "/session", json={}, headers=h).json()
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     latest = lambda: httpx.get(url + "/state").json()["latest"]   # noqa: E731
@@ -516,6 +517,8 @@ def test_whole_body_reach_with_the_real_swerve_and_estimator(stack):
     assert L["status"] == 1 and node.state_dict()["fault"] is None
     st = node.state_dict()
     assert st["loop_hz"] > 80, st["loop_hz"]
+    assert st["swerve"]["sent"] > 50 and st["swerve"]["errors"] == 0
+    assert httpx.get(stack["swerve"] + "/state").json()["command"]["source"] == "fast"
     # a swerve e-stop: the WBC faults and e-stops the arm too (cross-bus)
     httpx.post(stack["swerve"] + "/estop", json={"reason": "test"})
     wait_for(lambda: node.state == "fault", 3)
