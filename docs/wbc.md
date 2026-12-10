@@ -41,7 +41,8 @@ stale`. Neither a shorter switch interval nor higher thresholds fixed it: the GI
   below), reads the estimator and swerve rows from shared memory, runs the tick (the latch, staleness, holds, the QP,
   integration, the outputs: the same `WbcNode` code), sends the arm command, and writes the base twist, the stream
   row and (every 2nd tick and after every command) a `/state` snapshot to shared memory. No HTTP, no JSON documents,
-  no other threads; `gc.freeze()` after the setup.
+  no other threads (but `profile-sampler` during a `/debug/profile?process=control` window: docs/nodes.md; the
+  loop's thread is `wbc-control`, ik_teleop's too); `gc.freeze()` after the setup.
 - **Server process** (the FastAPI node, `proc_node.py`): HTTP and the page, SSE, `/stream` (the rows from the
   shared ring), the estimator and swerve stream readers (their rows into rings for the control process), the swerve
   sender (posting the twist slot; muted on e-stop / disable as before), the client lease (renewed for every

@@ -28,6 +28,7 @@ from robot_utils.nodes.arm.proc_node import ProcNode
 from robot_utils.nodes.arm.server import create_app
 from robot_utils.nodes.common import fastpath as F
 from robot_utils.nodes.common.locks import LockStore
+from robot_utils.nodes.common.sampler import add_profile_route
 
 Q0 = (0.0, -0.6, -0.9, 0.0, 0.5, 0.0)
 LIMITS = joint_limits(load_cfg(C.PROFILES["soft"]))
@@ -53,7 +54,9 @@ class Rig:
     def __init__(self, kind):
         self.d = tempfile.mkdtemp(prefix="arp")                     # short: macOS limits socket paths to ~104 bytes
         self.node = make_node(kind, self.d)
-        self.url, self.srv, self.th = serve(create_app(self.node, sim=True))   # the lifespan starts the node
+        app = create_app(self.node, sim=True)
+        add_profile_route(app)                                       # as common.serve does: GET /debug/profile
+        self.url, self.srv, self.th = serve(app)                     # the lifespan starts the node
         self.http = httpx.Client(base_url=self.url, timeout=10)
         self.h = {}
         self.jc = None
@@ -497,3 +500,80 @@ def test_profile_reload_refreshes_the_servers_gains(rig, monkeypatch):
     r = c.post("/profile", headers=h, json={"name": name})
     assert r.status_code == 200
     assert c.get("/gains").json()["kp"] == [float(v) + 7.0 for v in real(name).kp]
+
+
+# -- /debug/profile?process=control (common/sampler.py) ------------------------------------------------------------
+
+def _stacks(t):
+    return [s["stack"] for s in t["runnable_stacks"] + t["sleeping_stacks"]] + [f["func"] for f in t["functions"]]
+
+
+def test_debug_profile_samples_the_control_process_and_the_tick_stays_on_time(rig, capsys):
+    c = rig.http
+    rig.enable()
+    c.post("/servo", headers=rig.h, json={"name": "home"})
+    wait_for(lambda: rig.state()["servo"], 2)
+    pid = rig.state()["process"]["pid"]
+    t_from = time.monotonic()
+    time.sleep(3.0)
+    t_mid = time.monotonic()
+    out = {}
+    th = threading.Thread(target=lambda: out.update(
+        r=c.get("/debug/profile", params={"seconds": 3.0, "hz": 100, "process": "control"}, timeout=30)))
+    th.start()
+    time.sleep(0.5)
+    with httpx.Client(base_url=rig.url, timeout=10) as c2:     # one window at a time
+        assert c2.get("/debug/profile", params={"seconds": 1, "process": "control"}).status_code == 409
+        r = c2.get("/debug/profile", params={"seconds": 0.5})   # the server process meanwhile: its own window
+        assert r.status_code == 200 and r.json()["process"] == "server" and r.json()["pid"] == os.getpid()
+    th.join(30)
+    t_end = time.monotonic()
+    r = out["r"]
+    assert r.status_code == 200, r.text
+    rep = r.json()
+    assert rep["process"] == "control" and rep["pid"] == pid and rep["hz"] == 100 and rep["samples"] > 200
+    by = {t["name"]: t for t in rep["threads"]}
+    assert "arm-control" in by and "profile-sampler" not in by, list(by)
+    loop = _stacks(by["arm-control"])
+    assert any("nodes/arm/control_proc.py:run:" in s for s in loop), loop
+    assert "nodes/arm/node.py:step" in loop, loop                    # the tick's own frames, not only its wait
+    # the tick during the window vs. the 3 s before it
+    rows = rig.rows(1000)
+    t, per = rows[:, COL["t_tick"]], rows[:, COL["tick_dt"]] * 1e3
+    before, during = per[(t >= t_from) & (t < t_mid)], per[(t >= t_mid + 0.6) & (t < t_end - 0.2)]
+    before, during = before[np.isfinite(before)], during[np.isfinite(during)]
+    with capsys.disabled():
+        print(f"\n  arm control process, profile window at {rep['hz']:g} Hz: sample_ms {rep['sample_ms']}, aggregate "
+              f"{rep['aggregate_ms']} ms; tick period p50/p99/max before {np.percentile(before, 50):.2f}/"
+              f"{np.percentile(before, 99):.2f}/{before.max():.2f} ms, during {np.percentile(during, 50):.2f}/"
+              f"{np.percentile(during, 99):.2f}/{during.max():.2f} ms")
+    assert len(during) > 150 and abs(np.percentile(during, 50) - 10.0) < 0.5
+    assert np.percentile(during, 99) <= max(np.percentile(before, 99), 10.5) + 2.0
+    assert rep["sample_ms"]["p99"] < 2.0
+    st = rig.state()
+    assert st["state"] != "fault" and st["late_ticks"] == 0
+
+
+def test_debug_profile_control_timeout_bounds_and_thread_mode(rig, monkeypatch):
+    from robot_utils.nodes.common import sampler
+    c = rig.http
+    assert c.get("/debug/profile", params={"process": "nope"}).status_code == 400
+    assert c.get("/debug/profile", params={"process": "control", "hz": 200}).status_code == 400
+    monkeypatch.setattr(sampler, "CONTROL_GRACE_S", -0.7)          # the server gives up before the window ends
+    r = c.get("/debug/profile", params={"seconds": 1.0, "process": "control"})
+    assert r.status_code == 503 and "no profile within" in r.json()["detail"], r.text
+    r = c.get("/debug/profile", params={"seconds": 1.0, "process": "control"})
+    assert r.status_code == 409 and "already running in this control process" in r.json()["detail"], r.text
+    monkeypatch.setattr(sampler, "CONTROL_GRACE_S", 10.0)
+    time.sleep(1.0)                                                 # the late report is dropped; the next works
+    r = c.get("/debug/profile", params={"seconds": 0.5, "process": "control"})
+    assert r.status_code == 200 and r.json()["hz"] == sampler.CONTROL_HZ, r.text
+    assert rig.state()["state"] != "fault"
+    th = Rig("thread")                                              # thread mode: one process, no control process
+    try:
+        r = th.http.get("/debug/profile", params={"seconds": 0.5, "process": "control"})
+        assert r.status_code == 404 and "process=server" in r.json()["detail"]
+        r = th.http.get("/debug/profile", params={"seconds": 1.0})
+        assert r.status_code == 200 and "arm-control" in {t["name"] for t in r.json()["threads"]}
+    finally:
+        th.close()

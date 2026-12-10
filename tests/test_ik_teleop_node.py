@@ -377,10 +377,15 @@ def test_the_control_process_controller_is_configured(model, tmp_path):
     from robot_utils.nodes.ik_teleop.server import create_app
     node = IkProcNode(model=model, data_dir=str(data), arm=aurl, swerve=None, estimator=None, udp_host="127.0.0.1",
                       udp_port=0, unix_socket=d + "/t.sock", arm_socket=d + "/arm.joint.sock")
-    url, srv, th = serve(create_app(node))
+    app = create_app(node)
+    url, srv, th = serve(app)
     try:
         wait_for(lambda: node.ready, 60)
         assert node.set_ctl_settings({})["floor"] == 0.07                # the control process's IkController
+        assert app.state.control_profile == node.profile_control        # /debug/profile?process=control
+        rep = node.profile_control(1.0, 50)
+        assert rep["process"] == "control" and rep["pid"] == node.ready["pid"]
+        assert "wbc-control" in {t["name"] for t in rep["threads"]}
         r = httpx.post(url + "/ik/settings", json={"elbow_mode": "anvil"}, timeout=10)
         assert r.status_code == 200, r.text
         pub = node.set_ctl_settings({})

@@ -74,7 +74,9 @@ def test_the_one_new_native_thread_is_raised_below_the_loop_on_every_connect(tmp
     bt = n.state_dict()["realtime"]["bus_threads"]
     assert bt == [{"tid": 101, "name": "?", "policy": "SCHED_FIFO", "priority": 39, "error": None}]
     assert any(e["msg"].startswith("bus reader thread is real time: tid 101") for e in n.events.list())
-    n._reconnect = True                                              # a reconnect: a new worker, raised again
+    from robot_utils.nodes.common import sampler
+    assert sampler._native_names[101] == "arm bus reader (motorbridge, native)"   # named in /debug/profile
+    n._reconnect = True                                             # a reconnect: a new worker, raised again
     clock.t += DT
     n.step()
     assert calls[-1] == (102, FIFO, 39) and n.state_dict()["realtime"]["bus_threads"][0]["tid"] == 102

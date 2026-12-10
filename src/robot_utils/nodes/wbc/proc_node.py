@@ -26,6 +26,7 @@ import threading
 import time
 from typing import Optional
 
+from ..common import sampler
 from ..common.estop import EStop, EStopInfo
 from ..common.hub import RowHub
 from ..common.lease import Lease, RequestError
@@ -138,6 +139,7 @@ class ProcNode:
         self._threads: list = []
         self._stats = {"pump_max_ms": 0.0, "rows": 0}
         self._srv_lock = threading.Lock()
+        self._prof_lock = threading.Lock()           # one control-process profile window at a time
         self._closed = False
         self.freeze_heartbeat = False                # tests: a stalled server process, as the control process sees it
         if self.model is not None:
@@ -494,6 +496,12 @@ class ProcNode:
         if not ok:
             raise RequestError(payload[0], payload[1])
         return payload
+
+    def profile_control(self, seconds: float, hz: float, folded: bool = False) -> dict:
+        """``GET /debug/profile?process=control`` (common/sampler.py): sampled in the control process, by its own
+        sampler thread; blocking for ``seconds`` (call from a worker thread)."""
+        return sampler.control_window(self._prof_lock, lambda s, h, f, t: self._call("profile", s, h, f, timeout=t),
+                                      self.shm.prof if self.shm is not None else None, seconds, hz, folded)
 
     def snap(self) -> dict:
         return (self.shm.snap.read() if self.shm is not None else None) or {}
