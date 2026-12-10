@@ -629,7 +629,26 @@ def elbow_scenario(lead: float = 10.0) -> list:
 
 
 
-SCENARIOS: dict[str, Callable[[], list]] = {"demo": demo_scenario, "record": record_scenario,
+def hold_scenario(lead: float = 10.0, hold: float = 1200.0, regrip: float = 10.0) -> list:
+    """A still operator, armed and engaged (load tests: the teleop's whole pipeline runs, nothing should move): idle
+    for ``lead`` s (time to start the teleop), then every ``regrip`` s for ``hold`` s: both grips released, Y tapped
+    (arms, or re-arms), both grips engaged again, head and hands still (each arm tracks its own pose, the base stays).
+    The cycle is what an operator does after a hold or a disarm (a stream gap over Wi-Fi: release, re-grip, Y), so
+    the teleop recovers within ``regrip`` s; re-gripping re-anchors at the current pose (no motion)."""
+    idle = HeadsetState()
+    y = replace(idle, left=replace(idle.left, secondary=True))
+    both = replace(idle, left=replace(idle.left, grip=1.0), right=replace(idle.right, grip=1.0))
+    out = [(0.0, idle)]
+    t = lead
+    while t < lead + hold:
+        out += [(t, idle), (t + 0.01, y), (t + 0.2, y), (t + 0.21, idle), (t + 1.0, idle), (t + 1.01, both),
+                (t + regrip - 0.31, both)]               # grips 0.8 s after Y: an arm that enables first completes
+        t += regrip
+    out += [(t, idle), (t + 1.0, idle)]
+    return out
+
+
+SCENARIOS: dict[str, Callable[[], list]] = {"demo": demo_scenario, "record": record_scenario, "hold": hold_scenario,
                                             "idle": lambda: [(0.0, HeadsetState())], "episodes": episodes_scenario,
                                             "two_hands": two_hands_scenario, "hands_close": hands_close_scenario,
                                             "mirror": mirror_scenario, "elbow": elbow_scenario}
