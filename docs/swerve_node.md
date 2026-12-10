@@ -95,6 +95,49 @@ setTimeout(async () => { clearInterval(timer); await fetch(N + "lease", {method:
 On the node's own page, `common/ui.js` provides all of this (`RU.leaseWidget`, `RU.api`,
 `RU.rows`); see [nodes.md](nodes.md#browser-toolkit-commonuijs).
 
+## Twist channel (the commands' fast path; robot-local)
+
+`POST /command` costs a request per tick. A controller on the robot that commands every tick (the WBC / ik_teleop
+base link, docs/wbc.md) sends its twists as datagrams instead; lease, limits, enable, e-stop stay HTTP. Same
+semantics: it writes the same command slot through the same checks (`SwerveNode.write_command`), so the tick, the
+0.25 s timeout, the clamp and the telemetry cannot tell the paths apart except by `cmd_source` (2 = fast).
+
+**Transport.** One Unix datagram socket, `<runtime dir>/robot/<name>.twist.sock` (`swerve.twist.sock`), owner-only
+(0600): only processes of the robot user on the same machine (the Pi; the sim stack's runtime dir on a Mac). No UDP,
+no HTTP route. `GET /state` `twist_channel.socket` names it (null: a node without one). Code:
+`nodes/common/fastpath.py` (packets), `common/fastpath_channel.py` (socket, receiver thread),
+`swerve/twist_channel.py` (session), `swerve/twist_client.py` (`TwistClient`). The client binds its own socket.
+
+**Session.** `{"type": "hello", "token": <lease token>, "client"}` → `{"type": "welcome", "session": u32,
+"lease_id", "command_timeout": 0.25, "lease_heartbeat": 1.0, "limits": GET /limits, "stale_ms": 250}` or
+`{"type": "refused", "reason"}` (the header check's 401 / 403 detail). One session; a new hello replaces it (the old
+client gets a bye). The client's `{"type": "bye"}` closes it; the node sends `{"type": "bye", "reason"}` when the
+lease ends (`the lease released` / `lapsed`) and at shutdown. Disable, e-stop, a chock and `/reset` leave it open.
+
+**Commands** (`RUT1`, 48 bytes, `<4sBBHIId3d`): magic, version 1, mode (0 keep-alive, 1 twist, 2 steer-only),
+flags (0), session, seq, t_send (diagnostics), vx, vy, omega (float64: as the JSON numbers). `seq` strictly
+increases per session (older or equal: dropped, counted) and is the row's `cmd_seq`. Every datagram of the session
+(its address, a newer seq) renews the lease first (`Lease.renew_holder`), as an HTTP command renews before its
+checks; a lease that has ended closes the session instead (HTTP: 403).
+
+**Replies.** None for an accepted command. A refused one gets `{"type": "nack", "seq", "status", "reason"}`, the
+status and detail `POST /command` answers: 409 `e-stop is latched` / `not enabled (POST /enable)`, 422 bad steer,
+non-finite twist or unknown mode. The first accepted command after refusals gets `{"type": "ack", "seq"}`. A client
+is "failing" from a nack until the ack (or forever after a bye). Unlike HTTP there is no `applied` / `clamped`
+answer: the clamp is in the row (`cmd_*`).
+
+| check | HTTP `POST /command` | twist channel |
+|---|---|---|
+| lease token | every request (`X-Lease-Token`, 401 / 403) | at hello (`Lease.check`); then session id + sender address + lease id (`renew_holder`) |
+| lease renew | every request, before the checks | every session datagram (keep-alives too), before the checks |
+| e-stop, not enabled | 409 | nack 409 (same detail) |
+| twist / steer values | pydantic (3 numbers) + `write_command` (finite, steer not zero, exactly one) | fixed layout + `write_command` |
+| ordering | none (`seq` is only echoed) | `seq` strictly increasing per session |
+| soft-limit clamp, 0.25 s timeout, chocks, rebase hold, lease lapse | control tick (`_gate`): shared | shared |
+| telemetry | `cmd_source` 1, `/state` `command.source` `slow` | `cmd_source` 2, `fast`; `/state` `twist_channel` (session counts, refused by status, dropped, bad) |
+
+Events: session opened / closed and refused hellos; never one per datagram.
+
 ## Telemetry stream
 
 `GET /stream[?batch_ms=0&max_backlog_s=20]`: one `schema` record (kind `"tick"`, 77 fields, units),
@@ -182,6 +225,11 @@ commit b3c256c; JSON in [swerve_node_profile/](swerve_node_profile/). Clocks syn
   5 ms at p99).
 - CPU on the Pi 5: the node process uses about 15% of one core idle (control loop, telemetry,
   CAN receive thread) and 18% with one client streaming every tick.
+- Per command, HTTP vs the twist channel (`tools/profiling/swerve_command_bench.py`, Mac M-series, simulated SPARKs,
+  the WBC's `SwerveBase` at 100 Hz, two runs): node (its uvicorn thread / the channel's receiver) 235–305 vs 16–22 µs;
+  client (the sender thread / one `sendto`) 435–540 vs 15–27 µs; back to back 250–270 vs 10–13 µs and 450–475 vs
+  12–15 µs. On the Pi (measured before the channel, 2026-12): ik_teleop's sender ~9% of a core, the swerve's
+  uvicorn thread 3% → 15% armed. Not yet re-measured on the Pi with the channel.
 
 ## Notes
 
@@ -191,5 +239,5 @@ commit b3c256c; JSON in [swerve_node_profile/](swerve_node_profile/). Clocks syn
   (disabled) for that tick; its drive gets 0.
 - After a control-loop error the node reports `state: "error"` with the exception; `POST /reset`
   rebuilds the drive.
-- Not yet: the streaming fast path for commands (plug-in point: [nodes.md](nodes.md#command-paths-actuated-nodes)),
-  and the direction + magnitude command (open direction in `src/robot_utils/nodes/swerve/README.md`).
+- Not yet: the direction + magnitude command (open direction in `src/robot_utils/nodes/swerve/README.md`). The
+  streaming fast path for commands is the twist channel (above).

@@ -236,12 +236,16 @@ for header, rows in iter_rows(iter_records(open("run1.bin", "rb"))):
 {"twist": [vx, vy, omega], "seq": 0}`. Easy from `curl`, a browser or a script; resend it faster
 than the command timeout (0.25 s on the swerve) to keep moving.
 
-**Fast path (not implemented yet):** a low-latency command path for controllers that close the
-loop faster than HTTP allows. The current design, for the arm first (the base later, same
-pattern), is datagrams, not a streaming HTTP endpoint: the lease and session stay HTTP requests,
-the per-tick commands and state are fixed-size packets over a Unix datagram socket or UDP. See
-[plans/fast_path_v1.md](plans/fast_path_v1.md). Telemetry rows already name the writer of the
-command in force (swerve `cmd_source`: 0 none, 1 slow, 2 fast).
+**Fast path (robot-local, internal):** for controllers on the robot that command every tick. Lease,
+limits, enable and e-stop stay HTTP; the per-tick commands are fixed-size datagrams on an owner-only
+Unix socket `<runtime dir>/robot/<name>.<channel>.sock`, opened by a JSON `hello` carrying the lease
+token over the same socket (no UDP, no HTTP route). Shared code: `common/fastpath.py` (packets,
+control messages), `common/fastpath_channel.py` (socket, receiver thread). Built: the arm's joint
+channel (`<name>.joint.sock`, [arm.md](arm.md#internal-joint-channel-robot-internal-not-the-public-api))
+and the swerve's twist channel (`<name>.twist.sock`, [swerve_node.md](swerve_node.md#twist-channel-the-commands-fast-path-robot-local):
+`POST /command` as a 48-byte datagram, same checks, same slot). Design:
+[plans/fast_path_v1.md](plans/fast_path_v1.md). Telemetry rows name the writer of the command in
+force (swerve `cmd_source`: 0 none, 1 slow, 2 fast).
 
 ## Browser toolkit (`common/ui.js`)
 

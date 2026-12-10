@@ -14,8 +14,12 @@ UDP, no HTTP. Three kinds of datagram travel on it, told apart by their first by
 - An arm with n joints (e.g. a 7-DOF OpenArm, robots/arm_types.py) uses the same layouts with n in place of 6: a
   command is ``40 + 8 n`` bytes, a state ``40 + 16 n``; the size gives n (``NJ_MAX`` at most), so the reBot's packets
   are unchanged byte for byte. A keep-alive carries the arm's n too (its q / qd NaN / 0).
+- ``RUT1`` twist command, client -> swerve node, 48 bytes, ``<4sBBHIId3d``: magic, version (1), mode (0 keep-alive,
+  1 twist, 2 steer-only), flags (reserved 0), session, seq, t_send, vx, vy, omega (float64, like the HTTP JSON
+  numbers). The swerve's twist channel (docs/swerve_node.md "Twist channel").
 - control: a JSON object (first byte ``{``) with ``type``: ``hello`` / ``bye`` (client -> node), ``welcome`` /
-  ``refused`` / ``bye`` (node -> client).
+  ``refused`` / ``bye`` (node -> client); the twist channel adds ``nack`` / ``ack`` (node -> client: a command
+  refused; the first command accepted after refusals).
 
 ``unpack_*`` raise ``PacketError`` with a short ``reason`` (``size``, ``magic``, ``version``, ``json``) that a
 receiver counts; nothing here logs.
@@ -75,7 +79,14 @@ STATE_PAUSED = 1 << 4        # a planned motion (HTTP) paused the session: goals
 
 MAX_CONTROL = 4096           # bytes a control message may have
 
-assert CMD_SIZE == 88 and STATE_SIZE == 136
+# RUT1: the swerve's twist channel
+TWIST_MAGIC = b"RUT1"
+TWIST = struct.Struct("<4sBBHIId3d")
+TWIST_SIZE = TWIST.size      # 48
+MODE_TWIST = 1               # a twist [vx, vy, omega] (POST /command {"twist"}); 0 = MODE_KEEPALIVE
+MODE_STEER = 2               # steer-only: a unit twist, drives coasting (POST /command {"steer"})
+
+assert CMD_SIZE == 88 and STATE_SIZE == 136 and TWIST_SIZE == 48
 
 
 class PacketError(ValueError):
@@ -95,6 +106,17 @@ class Command(NamedTuple):
     qd: tuple
     gap: float
     reserved: float
+
+
+class Twist(NamedTuple):
+    mode: int
+    flags: int
+    session: int
+    seq: int
+    t_send: float
+    vx: float
+    vy: float
+    omega: float
 
 
 class State(NamedTuple):
@@ -136,6 +158,25 @@ def unpack_command(buf) -> Command:
     if v[1] != VERSION:
         raise PacketError("version", f"unknown version {v[1]}")
     return Command(v[2], v[3], v[4], v[5], v[6], v[7], v[8:8 + n], v[8 + n:8 + 2 * n], v[8 + 2 * n], v[9 + 2 * n])
+
+
+def pack_twist(session: int, seq: int, twist: Sequence[float] = (0.0, 0.0, 0.0), mode: int = MODE_TWIST,
+               t_send: Optional[float] = None, flags: int = 0) -> bytes:
+    """An RUT1 twist command (``mode`` MODE_KEEPALIVE: a keep-alive, the twist ignored)."""
+    vx, vy, w = twist
+    return TWIST.pack(TWIST_MAGIC, VERSION, mode, flags, session, seq,
+                      time.monotonic() if t_send is None else t_send, vx, vy, w)
+
+
+def unpack_twist(buf) -> Twist:
+    if len(buf) != TWIST_SIZE:
+        raise PacketError("size", f"a twist command is {TWIST_SIZE} bytes, got {len(buf)}")
+    v = TWIST.unpack(buf)
+    if v[0] != TWIST_MAGIC:
+        raise PacketError("magic", f"bad magic {v[0]!r}")
+    if v[1] != VERSION:
+        raise PacketError("version", f"unknown version {v[1]}")
+    return Twist(*v[2:])
 
 
 def pack_state(s: State) -> bytes:
@@ -190,6 +231,16 @@ def welcome(session: int, stale_ms: float, limits: dict, **extra) -> dict:
 
 def refused(reason: str) -> dict:
     return {"type": "refused", "reason": reason}
+
+
+def nack(seq: int, status: int, reason: str) -> dict:
+    """A command refused, with the status and detail the HTTP route answers the same request with."""
+    return {"type": "nack", "seq": seq, "status": status, "reason": reason}
+
+
+def ack(seq: int) -> dict:
+    """The first command accepted after one or more ``nack``s (accepted commands are not acknowledged otherwise)."""
+    return {"type": "ack", "seq": seq}
 
 
 def bye(reason: Optional[str] = None) -> dict:

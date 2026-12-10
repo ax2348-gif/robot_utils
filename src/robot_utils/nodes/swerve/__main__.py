@@ -15,7 +15,7 @@ import os
 import socket
 import subprocess
 
-from ..common.serve import add_serve_args, serve
+from ..common.serve import add_serve_args, serve, socket_path
 
 DEBUG_PORT = 8102   # suggested --port (debugging only)
 
@@ -69,7 +69,9 @@ def main() -> None:
         sims, interface, world = start_world_sim(socket_path=path)
     else:
         interface = args.interface or default_interface()
-    node = SwerveNode(interface) if args.status_ms is None else SwerveNode(interface, status_period_ms=args.status_ms)
+    kw = {} if args.status_ms is None else {"status_period_ms": args.status_ms}
+    # the twist channel (the commands' fast path, docs/swerve_node.md "Twist channel"): <runtime dir>/robot/<name>.twist.sock
+    node = SwerveNode(interface, twist_socket=socket_path(args.name + ".twist"), **kw)
     app = create_app(node)
     try:
         serve(app, args, banner=f"swerve node {args.name!r} on {interface}")

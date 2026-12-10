@@ -6,6 +6,10 @@ settled a point this draft left open or differs: `stale_ms` 30; the gripper is i
 signature (the socket is owner-only); a planned motion pauses the session (never preempted by the stream); state
 packets carry no `t_meas` (the frozen 136-byte layout; it is in the row).
 
+The base (2026-12-07): the swerve's twist channel, the same pattern (docs/swerve_node.md "Twist channel"): `RUT1`
+48-byte twist commands, hello with the swerve lease token, no state packets (the WBC reads the swerve's `/stream`),
+`nack` / `ack` replies instead; the WBC base link uses it when offered, else HTTP.
+
 ## Goal
 
 A low-latency, joint-space command path into the arm node, for controllers that close the loop faster than HTTP

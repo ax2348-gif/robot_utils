@@ -45,7 +45,8 @@ stale`. Neither a shorter switch interval nor higher thresholds fixed it: the GI
   loop's thread is `wbc-control`, ik_teleop's too); `gc.freeze()` after the setup.
 - **Server process** (the FastAPI node, `proc_node.py`): HTTP and the page, SSE, `/stream` (the rows from the
   shared ring), the estimator and swerve stream readers (their rows into rings for the control process), the swerve
-  sender (posting the twist slot; muted on e-stop / disable as before), the client lease (renewed for every
+  link (the twist slot to the swerve: a datagram on its twist channel, or the HTTP sender; muted on e-stop / disable
+  as before), the client lease (renewed for every
   datagram the control process counts), the arm and swerve leases, enable / disable, `/config`, `/hints`,
   `/session`, `/disarm`, `/estop` with the parallel fan-out.
 - **IPC** (`ipc.py`): one shared-memory file (mmap, a private 0700 directory on tmpfs: `$XDG_RUNTIME_DIR` on the
@@ -163,8 +164,12 @@ orientation and shows each joint's lead torque against its budget.
 2. `POST /enable`: takes the **arm and swerve leases together** (if one fails, the other is given back), sets the
    swerve's soft limits to `max_speed` / `max_omega`, enables both, opens the arm's **internal joint channel**
    (`<runtime>/robot/arm.joint.sock`, hello with the arm lease token) and seeds the commanded joints from the
-   arm's measured ones. Refuses with the reason (409 / 503) otherwise. The WBC and pose_servo exclude each other
-   through the swerve lease.
+   arm's measured ones, and the swerve's **twist channel** when it offers one (`GET /state` `twist_channel`; hello
+   with the swerve lease token; docs/swerve_node.md "Twist channel"): the per-tick twist is then one datagram from
+   the tick (no sender thread, no HTTP request); an older swerve node or one on another host
+   keep `POST /command` from the sender thread. `/state` `swerve.transport`
+   (`datagram` / `http`), `transport_reason` (why HTTP), `sent`, `errors`, `nacks`. Refuses with the reason (409 /
+   503) otherwise. The WBC and pose_servo exclude each other through the swerve lease.
 3. `POST /session {}` → `{session, udp_port, unix_socket, arm_seq}`. Send UDP **directly to the node's host** (not
    through the proxy) or to the Unix socket on the robot. `arm_seq` is the armed latch's floor (below): number
    arming presses above it.
@@ -593,7 +598,8 @@ charge (that correction would need the base; not re-measured since the start cha
 ## Safety and faults
 
 - **Cross-bus:** an e-stop on either bus e-stops the other (the swerve's latched e-stop seen in its stream; the
-  arm turning `off`); a fault, a lease loss, a disabled peer, failing swerve commands (> 0.25 s), a closed joint
+  arm turning `off`); a fault, a lease loss, a disabled peer, failing swerve commands (> 0.25 s: HTTP errors, or on
+  the twist channel a nack until its ack, its bye, a failed send), a closed joint
   channel or no arm state for `arm_stale` (0.2 s: Pi arm-loop gaps of 105–121 ms were measured under camera load,
   docs/realtime.md) → **fault** (disarms): latched until `POST /disable`; the healthy half
   holds (the arm keeps its commanded joints, the base gets zero) and a lost base is disabled and released.

@@ -33,7 +33,7 @@ from ..common.lease import Lease, RequestError
 from ..common.server import EventLog
 from . import ipc
 from .model import WbcModel, ee_specs, fetch_urdf
-from .node import (POSTURES, STRUCTURAL, _Discard, config_doc, estop_fanout, fit_model, forward_estop, hints_doc,
+from .node import (POSTURES, STRUCTURAL, _Discard, base_doc, config_doc, estop_fanout, fit_model, forward_estop, hints_doc,
                    model_doc, open_peers, robot_name, refuse_while_enabled, release_peers, setup_slots, state_document,
                    stream_fields, validate_config)
 from .slots import BASE, Slots, arm_instances_here
@@ -715,8 +715,7 @@ class ProcNode:
         srv = {"estop": self.estop.info, "lease": self.lease.info, "arm_target": self.arm_target,
                "arm_targets": dict(self.arm_targets), "slots": slots,
                "swerve_target": self.swerve_target, "model": model_doc(self.model, self.model_info, self.model_error),
-               "base": None if base is None else {"lease_id": base.lease_id, "sent": base.sent,
-                                                  "errors": base.errors},
+               "base": base_doc(base),
                "inputs": {k: u.status() for k, u in self.inputs.items()},
                "latest": ({k: (v if math.isfinite(v) else None) for k, v in zip(self.fields, last[0].tolist())}
                           if len(last) else None),
