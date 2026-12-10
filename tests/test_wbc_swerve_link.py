@@ -89,7 +89,7 @@ def test_datagram_and_http_command_the_same_twists_and_time_out_alike(swerve):
     dg = run_link(url, node, None)
     http = run_link(url, node, "http")
     assert dg[3]["transport"] == "datagram" and dg[3]["transport_reason"] is None
-    assert http[3]["transport"] == "http" and "ROBOT_UTILS_SWERVE_TRANSPORT" in http[3]["transport_reason"]
+    assert http[3]["transport"] == "http" and "requested" in http[3]["transport_reason"]
     assert dg[1] == 2 and http[1] == 1                            # cmd_source: fast / slow
     assert np.allclose(dg[0], http[0], rtol=0, atol=1e-12)            # same requested and applied twists, tick by tick
     assert dg[0][-1][3:] == pytest.approx((0.5, 0.0, 1.0))         # the WBC's caps as the soft limits, clamped

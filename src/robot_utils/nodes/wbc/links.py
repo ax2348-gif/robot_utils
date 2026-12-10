@@ -5,7 +5,6 @@ another host), the existing ``POST /command`` from a sender thread, so a slow HT
 loop; newest twist wins either way)."""
 from __future__ import annotations
 
-import os
 import threading
 import time
 from typing import Optional
@@ -14,7 +13,6 @@ from ..common.client import NodeClient
 from ..swerve.client import SwerveClient
 from ..swerve.twist_client import TwistClient, TwistError
 
-TRANSPORT_ENV = "ROBOT_UTILS_SWERVE_TRANSPORT"     # "http": never the twist channel (default "auto")
 
 
 class ArmHttp(NodeClient):
@@ -69,7 +67,7 @@ class SwerveBase:
     def __init__(self, target: str, timeout: float = 0.25, transport: Optional[str] = None):
         self.target = target
         self.timeout = timeout
-        self.transport_pref = (transport or os.environ.get(TRANSPORT_ENV) or "auto").strip().lower()
+        self.transport_pref = (transport or "auto").strip().lower()      # "http": never the twist channel (tests)
         self.transport: Optional[str] = None          # datagram | http, once open
         self.transport_reason: Optional[str] = None   # why HTTP (null on the datagram path)
         self._tc: Optional[TwistClient] = None
@@ -122,7 +120,7 @@ class SwerveBase:
     def _open_channel(self, c: SwerveClient, client: str):
         """(TwistClient, None) on the twist channel, or (None, why not): HTTP then."""
         if self.transport_pref == "http":
-            return None, f"{TRANSPORT_ENV}=http"
+            return None, "transport http requested"
         try:
             ch = (c.get("/state") or {}).get("twist_channel")
         except Exception as e:  # noqa: BLE001

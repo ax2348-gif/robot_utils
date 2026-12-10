@@ -165,8 +165,8 @@ orientation and shows each joint's lead torque against its budget.
    (`<runtime>/robot/arm.joint.sock`, hello with the arm lease token) and seeds the commanded joints from the
    arm's measured ones, and the swerve's **twist channel** when it offers one (`GET /state` `twist_channel`; hello
    with the swerve lease token; docs/swerve_node.md "Twist channel"): the per-tick twist is then one datagram from
-   the tick (no sender thread, no HTTP request); an older swerve node, one on another host or
-   `ROBOT_UTILS_SWERVE_TRANSPORT=http` keep `POST /command` from the sender thread. `/state` `swerve.transport`
+   the tick (no sender thread, no HTTP request); an older swerve node or one on another host
+   keep `POST /command` from the sender thread. `/state` `swerve.transport`
    (`datagram` / `http`), `transport_reason` (why HTTP), `sent`, `errors`, `nacks`. Refuses with the reason (409 /
    503) otherwise. The WBC and pose_servo exclude each other through the swerve lease.
 3. `POST /session {}` → `{session, udp_port, unix_socket, arm_seq}`. Send UDP **directly to the node's host** (not

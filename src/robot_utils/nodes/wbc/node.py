@@ -1827,7 +1827,7 @@ def state_document(sn: dict, now: float, srv: dict) -> dict:
                    "sent": base["sent"] if base else None,
                    "errors": base["errors"] if base else None,
                    # how the twists go: "datagram" (the swerve's twist channel) or "http" (POST /command; the
-                   # reason says why: an older swerve node, another host, ROBOT_UTILS_SWERVE_TRANSPORT=http)
+                   # reason says why: an older swerve node, another host)
                    "transport": base.get("transport") if base else None,
                    "transport_reason": base.get("transport_reason") if base else None,
                    "nacks": base.get("nacks") if base else None,
