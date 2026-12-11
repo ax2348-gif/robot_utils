@@ -3,7 +3,7 @@
 Losing the Pi loses the robot for everyone until someone power-cycles it, so a shutdown is
 deliberate (docs/power.md, "Shutdown"):
 
-1. ``request`` needs the exact confirm string ``"shutdown"`` and a reason; it schedules the
+1. ``request`` needs the exact confirm string ``"shutdown"`` (the reason is optional); it schedules the
    shutdown ``delay_s`` (10-300 s, default 30) ahead. A second request while one is pending is
    refused (409); web clients are rate-limited (429).
 2. ``cancel`` stops it at any time during the countdown.
@@ -44,6 +44,11 @@ WEB_MAX_PER_HOUR = 5            # per web client
 def default_state_dir() -> Path:
     base = os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state"))
     return Path(base) / "robot_utils" / "power"
+
+
+def why(reason: Optional[str]) -> str:
+    """``": reason"``, or nothing without one (the reason is optional)."""
+    return f": {reason}" if reason else ""
 
 
 def refuse_power_off() -> None:
@@ -153,8 +158,6 @@ class ShutdownController:
 
         if confirm != CONFIRM:
             refuse(400, f'confirm must be exactly "{CONFIRM}"')
-        if not reason:
-            refuse(422, "a reason is required")
         try:
             delay_s = float(delay_s)
         except (TypeError, ValueError):
@@ -166,7 +169,7 @@ class ShutdownController:
             if self.pending is not None:
                 p = self.pending
                 busy = (f"a shutdown is already {'under way' if p['phase'] != 'countdown' else 'pending'} "
-                        f"(by {p['by']}: {p['reason']})")
+                        f"(by {p['by']}{why(p['reason'])})")
             else:
                 busy = None
         if busy:
@@ -188,7 +191,7 @@ class ShutdownController:
                                 "estop": None, "error": None}
         if busy:
             refuse(409, busy)
-        self._note("requested", f"SHUTDOWN scheduled in {delay_s:.0f} s by {by} [{client}, {source}]: {reason}",
+        self._note("requested", f"SHUTDOWN scheduled in {delay_s:.0f} s by {by} [{client}, {source}]{why(reason)}",
                    "warn", delay_s=delay_s, **who)
         return self.public()
 
@@ -208,8 +211,8 @@ class ShutdownController:
             self._note("cancel_refused", f"shutdown cancel refused ({err[1]}): by {by} [{client}]", "warn",
                        by=by, client=client, source=source, detail=err[1])
             raise RequestError(*err)
-        self._note("cancelled", f"shutdown cancelled by {by} [{client}, {source}]" + (f": {reason}" if reason else "")
-                   + f" (requested by {p['by']}: {p['reason']})", "info", by=by, client=client, source=source,
+        self._note("cancelled", f"shutdown cancelled by {by} [{client}, {source}]" + why(reason)
+                   + f" (requested by {p['by']}{why(p['reason'])})", "info", by=by, client=client, source=source,
                    reason=reason, requested_by=p["by"], requested_reason=p["reason"])
         return self.public()
 
@@ -222,7 +225,7 @@ class ShutdownController:
                 return
             p["phase"] = "executing"
         self._note("executing", f"shutdown countdown over: e-stopping the robot, then powering off "
-                                f"(by {p['by']}: {p['reason']})", "warn", by=p["by"], client=p["client"],
+                                f"(by {p['by']}{why(p['reason'])})", "warn", by=p["by"], client=p["client"],
                    reason=p["reason"])
         self.spawn(lambda: self._execute(p))
 
@@ -239,7 +242,7 @@ class ShutdownController:
             p["phase"] = "powering_off"
         self.on_change()
         try:
-            self.power_off()
+            done = self.power_off()
         except Exception as e:  # noqa: BLE001
             with self._lock:
                 p.update(phase="failed", error=f"{type(e).__name__}: {e}")
@@ -249,7 +252,8 @@ class ShutdownController:
         with self._lock:
             p["phase"] = "done"
             self.last, self.pending = p, None
-        self._note("powered_off", "power-off issued (HAT armed, systemctl poweroff)", "warn")
+        how = done if isinstance(done, str) and done else "systemctl poweroff"
+        self._note("powered_off", f"power-off issued: {how}", "warn", how=how)
 
     def public(self, now: Optional[float] = None) -> dict:
         now = self.clock() if now is None else now

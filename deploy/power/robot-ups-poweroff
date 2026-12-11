@@ -1,0 +1,17 @@
+#!/bin/sh
+# systemd-shutdown hook (installed as /usr/lib/systemd/system-shutdown/robot-ups-poweroff by install.sh): the last
+# step of a power-off, after every service has stopped and the file systems are read-only. Tells the Waveshare UPS
+# HAT (E) to cut the Pi's power ~30 s from now (0x01 <- 0x55), so every power-off (the power node, `poweroff`, the
+# Pi 5's power button, the low-voltage shutdown) also turns the UPS off, and the cut can no longer land in the
+# middle of the shutdown (it did in all three node shutdowns before this, 2026-11-24..12-01: the node armed it
+# first). Never on reboot, halt or kexec. Only when the HAT answers with its ID (0x00 = 0x0a). docs/power.md.
+[ "$1" = "poweroff" ] || exit 0
+I2C=${ROBOT_UPS_I2C_DIR:-/usr/sbin}      # tests point it at fake i2cget / i2cset
+id=$("$I2C/i2cget" -y 1 0x2d 0x00 2>/dev/null) || exit 0
+[ "$id" = "0x0a" ] || exit 0
+if "$I2C/i2cset" -y 1 0x2d 0x01 0x55 2>/dev/null; then
+    echo "robot-ups-poweroff: UPS HAT armed, power cut in ~30 s" > /dev/kmsg 2>/dev/null
+else
+    echo "robot-ups-poweroff: could not arm the UPS HAT" > /dev/kmsg 2>/dev/null
+fi
+exit 0

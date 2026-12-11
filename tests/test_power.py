@@ -178,16 +178,52 @@ def test_shutdown_refused_without_exact_confirm(tmp_path):
         with pytest.raises(RequestError) as e:
             c.request(confirm=bad, reason="r", by="me", client="ip")
         assert e.value.status == 400
-    with pytest.raises(RequestError) as e:
-        c.request(confirm="shutdown", reason="  ", by="me", client="ip")
-    assert e.value.status == 422
     for d in (9.9, 301, "x"):
         with pytest.raises(RequestError) as e:
             c.request(confirm="shutdown", reason="r", by="me", client="ip", delay_s=d)
         assert e.value.status == 422
     assert not c.pending and rec.calls == []
     log = c.audit.list()
-    assert len(log) == 10 and all(r["event"] == "refused" and r["by"] == "me" and r["client"] == "ip" for r in log)
+    assert len(log) == 9 and all(r["event"] == "refused" and r["by"] == "me" and r["client"] == "ip" for r in log)
+
+
+def test_shutdown_reason_is_optional(tmp_path):
+    """The page's second press is the confirmation; the reason may be empty (no dangling ": " in the log lines)."""
+    events = []
+    c, rec, clock = controller(tmp_path)
+    c.on_event = lambda msg, level: events.append(msg)
+    out = c.request(confirm="shutdown", reason="  ", by="me", client="ip", delay_s=10)
+    assert out["pending"] and out["reason"] == ""
+    clock.t += 10
+    c.tick()
+    assert c.last["phase"] == "done" and rec.calls[-1] == "power_off"
+    assert events and not any(m.rstrip().endswith(":") or ": (" in m or ":)" in m for m in events), events
+
+
+def test_power_off_uses_the_shutdown_hook_when_installed(tmp_path, monkeypatch):
+    """With the hook installed the node only calls systemctl poweroff (the hook arms the UPS at the shutdown's end);
+    without it the node arms the UPS first, as before. Decided at the call, so installing needs no restart."""
+    import subprocess
+    runs = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: runs.append(cmd) or
+                        subprocess.CompletedProcess(cmd, 0, "", ""))
+
+    class Ups:
+        armed = 0
+
+        def arm_power_off(self):
+            self.armed += 1
+    hook = tmp_path / "robot-ups-poweroff"
+    ups = Ups()
+    off = node_mod.system_power_off(ups, hook=hook)
+    assert node_mod.ups_cut(hook)["by"] == "node"
+    how = off()
+    assert ups.armed == 1 and runs == [["systemctl", "poweroff"]] and "armed by the node" in how
+    hook.write_text("#!/bin/sh\n")
+    hook.chmod(0o755)
+    assert node_mod.ups_cut(hook) == {"by": "hook", "hook": str(hook), "hook_installed": True}
+    how = off()
+    assert ups.armed == 1 and runs[-1] == ["systemctl", "poweroff"] and "hook" in how
 
 
 def test_shutdown_countdown_estop_then_power_off(tmp_path):
@@ -653,6 +689,14 @@ def test_sim_bus_has_a_drain_on_input_stretch_with_a_sagging_cell():
     cells = [c / 1000 for c in end["cells_mv"]]
     assert min(cells) < 3.30 and max(cells) - min(cells) > 0.20
     assert not draining_on_input(decode(s.regs_at(100.0)))             # charging
+
+
+def test_page_shutdown_needs_no_typing():
+    """Two presses: "Shut down the Pi…" opens the step, its "Shut down" button confirms; the reason is optional."""
+    from robot_utils.nodes.power.page import PAGE
+    assert 'id="sd-type"' not in PAGE and "sdValid" not in PAGE
+    assert "Reason (optional" in PAGE and 'id="sd-go">Shut down<' in PAGE
+    assert "last.shutdown.confirm" in PAGE                         # the API's confirm string, sent by the page
 
 
 def test_page_has_power_flow_chart_and_anomaly_spans():

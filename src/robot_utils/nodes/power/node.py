@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -24,7 +25,7 @@ from .lowvolt import default_path as default_settings_path
 from .powerlog import CELL_LOW_V, SPREAD_V, DiskLog, Watch
 from .powerloss import KEEP_S as LOSS_KEEP_S
 from .powerloss import PowerLoss, sample_of, sample_of_log
-from .shutdown import CONFIRM, DELAY_MIN_S, AuditLog, ShutdownController, default_state_dir, refuse_power_off
+from .shutdown import CONFIRM, DELAY_MIN_S, AuditLog, ShutdownController, default_state_dir, refuse_power_off, why
 from .sources import DRAIN_A, HISTORY_FIELDS, HISTORY_UNITS, Source, UpsSource, flow
 
 log = logging.getLogger("power")
@@ -89,14 +90,30 @@ def estop_robot(config: Optional[str] = None, exclude: tuple = ()) -> list[dict]
     return asyncio.run(run())
 
 
-def system_power_off(ups) -> Callable[[], None]:
-    """The real power-off (robot only, never --fake): arm the HAT (0x01 <- 0x55: power is cut in
-    ~30 s, irreversible), then ``systemctl poweroff`` (allowed for this user by polkit, no sudo)."""
+# The systemd-shutdown hook (deploy/power/robot-ups-poweroff, installed by deploy/power/install.sh): the last step of
+# every power-off arms the UPS HAT, after every service has stopped. Without it the node arms the HAT itself before
+# `systemctl poweroff`, and the cut ~30 s later can land mid-shutdown (it did in all three node shutdowns,
+# 2026-11-24..12-01: the node still logged 33-44 s after arming).
+UPS_HOOK = Path("/usr/lib/systemd/system-shutdown/robot-ups-poweroff")
+
+
+def ups_cut(hook: Path = UPS_HOOK) -> dict:
+    """Who tells the UPS to cut power at a power-off: ``hook`` (installed and executable) or ``node``."""
+    installed = hook.is_file() and os.access(hook, os.X_OK)
+    return {"by": "hook" if installed else "node", "hook": str(hook), "hook_installed": installed}
+
+
+def system_power_off(ups, hook: Path = UPS_HOOK) -> Callable[[], str]:
+    """The real power-off (robot only, never --fake): ``systemctl poweroff`` (allowed for this user by polkit, no
+    sudo). The UPS cut: with the shutdown hook installed it arms the HAT as the shutdown's last step; without it
+    the node arms it first (0x01 <- 0x55: power is cut in ~30 s, irreversible). Decided at the call (``ups_cut``),
+    so installing the hook needs no restart. Returns what it did (the audit log's line)."""
     import subprocess
 
-    def power_off() -> None:
+    def power_off() -> str:
         armed = None
-        if ups is not None:
+        by = ups_cut(hook)["by"]
+        if by == "node" and ups is not None:
             try:
                 ups.arm_power_off()
                 armed = True
@@ -107,6 +124,10 @@ def system_power_off(ups) -> Callable[[], None]:
         if done.returncode != 0:
             raise RuntimeError(("the HAT will cut power in ~30 s, but " if armed else "") +
                                "systemctl poweroff failed: " + (done.stderr.strip() or f"exit {done.returncode}"))
+        if by == "hook":
+            return "systemctl poweroff; the shutdown hook arms the UPS at its end"
+        return ("UPS armed by the node (no shutdown hook: the cut may land mid-shutdown), systemctl poweroff"
+                if armed else "systemctl poweroff (the UPS could not be armed)")
     return power_off
 
 
@@ -320,7 +341,7 @@ class PowerNode:
             in_s = sd["in_s"] or 0.0
             loss.update(status="shutdown_pending", event="shutdown", clean=True, in_min=round(in_s / 60, 1),
                         range_min=None, at=sd["at"], blocked_reason=None, confidence="high",
-                        note=f"{sd['source']} shutdown by {sd['by']}: {sd['reason']}",
+                        note=f"{sd['source']} shutdown by {sd['by']}{why(sd['reason'])}",
                         text=f"shutdown in {in_s:.0f} s ({sd['phase']})" if sd["phase"] == "countdown"
                         else f"shutting down: {sd['phase']}")
         return loss
@@ -329,6 +350,7 @@ class PowerNode:
         now = self.clock()
         sources = [s.public(now) for s in self.sources]
         sd = self.shutdown.public(now)
+        sd["ups_cut"] = None if self.fake else ups_cut()
         ups = next((s for s in sources if s["type"] == "ups"), None)
         loss = self.power_loss_now(sd)
         if ups is not None and ups["telemetry"] and self.ups is not None and self.ups.ups is not None:

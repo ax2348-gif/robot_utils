@@ -39,7 +39,7 @@ Paths are relative to the node root. The common endpoints (`/time`, `/health`, `
 | `GET /events` | SSE: `/state` on every change and every second |
 | `GET /history?source=ups&seconds=86400` | one row per 30 s, up to 24 h: `{fields, units, limits, interval_s, rows}` (see History below) |
 | `GET /shutdown` | the shutdown (same as in `/state`) plus `log`, the audit log |
-| `POST /shutdown` | `{confirm: "shutdown", reason, by, delay_s}`: schedule a shutdown (202) |
+| `POST /shutdown` | `{confirm: "shutdown", reason, by, delay_s}`: schedule a shutdown (202); `reason` optional |
 | `POST /shutdown/cancel` | `{by, reason}`: cancel during the countdown |
 | `GET /low_voltage`, `POST /low_voltage` | `{enabled, volts, hold_s, confirm, by}` |
 | `GET /cpu`, `POST /cpu` | the CPU governor; `{governor, by}` switches it (CPU governor below) |
@@ -72,8 +72,11 @@ Other pages build on this shape, such as the landing page's robot overview, so i
   - `by`: the name the requester typed.
   - `client`: the identity the node resolved.
   - `source`: `web`, `local` or `low_voltage`.
-  - `reason`, `delay_s`, `estop` (the e-stop results), `error`.
+  - `reason` (may be empty), `delay_s`, `estop` (the e-stop results), `error`.
   - `last`: the last shutdown that ended, or `null`. Its `phase` is `cancelled`, `done` or `failed`.
+  - `ups_cut` (added; `/state` only, `null` under `--fake`): `{by, hook, hook_installed}`; `by` is `hook` (the
+    shutdown hook arms the UPS at the power-off's end) or `node` (not installed: the node arms it first). See
+    Shutdown below.
 
   Every field except `pending`, `phase`, `confirm`, `delay_bounds_s` and `last` is `null` when idle.
 - **`low_voltage`**: the settings and the status (see Low-voltage shutdown below).
@@ -269,10 +272,12 @@ helper is installed (with that line if not) and the last error, with a select an
 Losing the Pi loses the robot for everyone until someone powers it on again, so a shutdown has
 to be deliberate.
 
-1. **Request.** `POST /shutdown` with the exact string `confirm: "shutdown"` and a non-empty
-   `reason`. The countdown `delay_s` is 10 to 300 s (default 30). The node refuses:
+1. **Request.** `POST /shutdown` with the exact string `confirm: "shutdown"`; a `reason` is optional (2026-12-10:
+   was required). The countdown `delay_s` is 10 to 300 s (default 30). On the page that is two presses: **Shut
+   down the Pi…** opens a step that says what will happen, and its **Shut down** button is the confirmation (no
+   typing; the page sends the confirm string). The node refuses:
    - a missing or different confirm string (400);
-   - no reason, or a countdown out of range (422);
+   - a countdown out of range (422);
    - a request while another one is pending (409);
    - a web client's second request within 60 s, or more than 5 in an hour (429). Requests on
      the unix socket (the SSH CLI) aren't rate-limited.
@@ -288,21 +293,33 @@ to be deliberate.
       (`frontend.app.estop_all`, reused). It covers the nodes in `nodes.yaml` (`--config`) plus
       any other node socket on the Pi, and records the result per node. Power-off goes ahead
       even if an e-stop fails, since the power is going anyway.
-   2. The node calls **power-off**:
-      1. It writes the HAT's power-off trigger (0x01 ← 0x55). The HAT then cuts power about
-         30 s later, and **this can't be undone**.
-      2. It runs `systemctl poweroff`. The polkit rule
-         `/etc/polkit-1/rules.d/50-botcore-poweroff.rules` lets `botcore` do this without sudo.
+   2. The node runs `systemctl poweroff`. The polkit rule `/etc/polkit-1/rules.d/50-botcore-poweroff.rules` lets
+      `botcore` do this without sudo.
+   3. **The UPS cut.** The HAT's power-off trigger (0x01 ← 0x55) cuts the Pi's power about 30 s after it is written,
+      and **can't be undone**. Who writes it:
+      - **The shutdown hook** (`deploy/power/robot-ups-poweroff`, installed by `sudo sh deploy/power/install.sh` as
+        `/usr/lib/systemd/system-shutdown/robot-ups-poweroff`): systemd runs it as the very last step of a power-off,
+        after every service has stopped and the file systems are read-only. So every power-off turns the UPS off,
+        whatever started it (this page, the CLI, `poweroff` over SSH, the Pi 5's power button, the low-voltage
+        shutdown), and the cut comes after the shutdown has finished. It acts only on `poweroff`: a **reboot**,
+        `halt` or `kexec` never touches the UPS. It writes only when the HAT answers with its ID (0x00 = 0x0a).
+      - **The node**, only while the hook is not installed: it writes the trigger before `systemctl poweroff`, as
+        it always did. The cut then can land in the middle of the shutdown: in all three node shutdowns of
+        2026-11-24, 11-28 and 12-01, the node was still logging 33-44 s after writing it.
+
+      The node decides at the power-off (it checks for the hook then), so installing the hook needs no restart.
+      `/state` `shutdown.ups_cut` and the page's confirm step say which applies.
 
 **Power-off is injected.** `PowerNode(power_off=...)` defaults to `refuse_power_off`, which
 raises. Only `__main__` passes the real `system_power_off(ups)`, and only without `--fake`. Under
 `--fake` the e-stop still runs against the nodes it can reach, and the power-off only logs "would
 power off". Tests inject fakes and fail on any subprocess call.
 
-**After the cut.** The HAT's auto power-on (0x40 bit 0) is on. With USB-C input present, the HAT
-may power the Pi back up after it cuts power. This hasn't been verified on this robot. Without
-input, the Pi stays off until input returns or someone power-cycles it by hand. The confirm step
-on the page says which case applies right now.
+**After the cut.** Waveshare: after the trigger the HAT "detect[s] the charging port after 60s. If it is charged,
+it will automatically reboot". On this robot (the UPS log, 1 Hz, and the audit log), with the charging input
+present and unchanged throughout: 11-24 (pack 46 %, charging) it was back about 4 min after the cut; 11-28 and 12-01
+(pack full) it stayed off for 2.7 days and 27 h, until someone turned it on. So a restart is not simply "input
+present"; whether it needs the input to appear (an edge), or the pack to be charging, is not yet tested.
 
 **Identity.** Requests through nginx carry `X-Forwarded-For`. The node takes the **last** hop,
 which is the address nginx itself saw. Earlier hops come from the client and can be forged. The

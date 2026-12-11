@@ -7,7 +7,7 @@ the Pi loses power and how (header pill and UPS card; caution under 30 min; its 
 cells, charge, voltage, current; anomaly spans marked; one shared crosshair), the watched
 conditions as spans, low-voltage settings, the CPU governor (current, clock, changes/s, a select with Apply), and the
 shutdown control: a hazard button opens a confirm step that says
-what will happen; a pending shutdown shows as a banner with its countdown and a Cancel button,
+what will happen, and its button is the confirmation (no typing; the reason is optional); a pending shutdown shows as a banner with its countdown and a Cancel button,
 also on load. User-supplied text (reasons, names) is always inserted as text, never as HTML.
 """
 
@@ -106,17 +106,15 @@ button.ru.big{min-height:44px;font-weight:600;width:100%}
         <ol class="steps">
           <li>count down for the time below; anyone can cancel it on this page or over SSH;</li>
           <li><b>e-stop</b> every actuated node (swerve, arm, …);</li>
-          <li>tell the UPS to cut power about 30 s later, and shut the Pi down.</li>
+          <li>shut the Pi down; at its end the UPS is told to cut power about 30 s later.</li>
         </ol>
         <div class="warnbox" id="sd-after">The robot is then unreachable for everyone until it is powered on again.</div>
         <div class="row2"><div><label class="f" for="sd-delay">Countdown (s)</label>
           <input class="f" id="sd-delay" type="number" min="10" max="300" step="1" value="30"></div>
           <div><label class="f" for="sd-by">Your name</label><input class="f" id="sd-by" maxlength="80" placeholder="name"></div></div>
-        <label class="f" for="sd-reason">Reason (required, shown to everyone)</label>
+        <label class="f" for="sd-reason">Reason (optional, shown to everyone)</label>
         <input class="f" id="sd-reason" maxlength="200" placeholder="e.g. end of day, moving the robot">
-        <label class="f" for="sd-type">Type <code>shutdown</code> to confirm</label>
-        <input class="f" id="sd-type" autocomplete="off" spellcheck="false">
-        <div class="ru-row" style="margin-top:10px"><button class="ru hazard" id="sd-go" disabled>Schedule shutdown</button>
+        <div class="ru-row" style="margin-top:10px"><button class="ru hazard" id="sd-go">Shut down</button>
           <button class="ru" id="sd-back">Back</button></div>
       </div>
       <div id="sd-msg" class="ru-err"></div>
@@ -447,22 +445,23 @@ loadHistory(); setInterval(loadHistory, 30000);
 
 // ---------------- shutdown -------------------------------------------------------------------------
 let deadline = null;            // local performance.now()/1000 at which the countdown ends
+const quoted = r => r ? `: “${r}”` : "", paren = r => r ? ` (“${r}”)` : "";   // the reason is optional
 function renderShutdown(sd){
   const p = $("#pending");
   p.hidden = !sd.pending;
   $("#sd-open").disabled = !!sd.pending;
   if (sd.pending){
     if (sd.phase === "countdown") deadline = performance.now() / 1000 + sd.in_s; else deadline = null;
-    $("#p-who").textContent = `requested by ${sd.by} (${sd.client}, ${sd.source}) at ${tod(sd.requested_at)}: “${sd.reason}”`;
-    $("#p-phase").textContent = sd.phase === "countdown" ? "then: e-stop all, UPS power-off, systemctl poweroff" :
+    $("#p-who").textContent = `requested by ${sd.by} (${sd.client}, ${sd.source}) at ${tod(sd.requested_at)}` + quoted(sd.reason);
+    $("#p-phase").textContent = sd.phase === "countdown" ? "then: e-stop all, power off (the UPS cuts power ~30 s later)" :
       sd.phase === "executing" ? "e-stopping the robot…" : sd.phase === "powering_off" ? "powering off…" : sd.phase;
     $("#p-cancel").disabled = sd.phase !== "countdown";
     $("#sd-confirm").hidden = true;
   } else deadline = null;
   const l = sd.last;
   $("#sd-last").textContent = !l ? "" : l.phase === "cancelled" ?
-    `Last: requested by ${l.by} at ${tod(l.requested_at)} (“${l.reason}”), cancelled by ${l.cancelled_by} at ${tod(l.cancelled_at)}.` :
-    `Last: requested by ${l.by} at ${tod(l.requested_at)} (“${l.reason}”): ${l.phase}${l.error ? " · " + l.error : ""}.`;
+    `Last: requested by ${l.by} at ${tod(l.requested_at)}${paren(l.reason)}, cancelled by ${l.cancelled_by} at ${tod(l.cancelled_at)}.` :
+    `Last: requested by ${l.by} at ${tod(l.requested_at)}${paren(l.reason)}: ${l.phase}${l.error ? " · " + l.error : ""}.`;
   tick();
 }
 function tick(){
@@ -471,28 +470,24 @@ function tick(){
 }
 setInterval(tick, 250);
 function afterText(){
-  const u = last && last.sources.find(s => s.type === "ups");
-  const auto = u && u.control && u.control.auto_power_on, input = u && u.input_present;
-  return "The robot is then unreachable for everyone until it is powered on again. " + (u ? (auto && input ?
-    "USB-C input is present and the HAT's auto power-on is on, so the HAT may power the Pi back up after it cuts power." :
-    input ? "The HAT's auto power-on is off: someone must power it on by hand." :
-    "There is no USB-C input: it stays off until input power returns or someone power-cycles it.") : "");
+  const cut = last && last.shutdown && last.shutdown.ups_cut;
+  return "The robot is then unreachable for everyone until it is powered on again." + (cut && cut.by === "node" ?
+    " The UPS shutdown hook is not installed (deploy/power/install.sh): the UPS cut may land before the Pi has" +
+    " finished shutting down." : "");
 }
-const sdValid = () => $("#sd-type").value === "shutdown" && $("#sd-reason").value.trim().length > 0;
-for (const id of ["#sd-type", "#sd-reason"]) $(id).addEventListener("input", () => $("#sd-go").disabled = !sdValid());
+// two presses: "Shut down the Pi…" opens this step, its "Shut down" button is the confirmation (no typing)
 $("#sd-open").onclick = () => { $("#sd-confirm").hidden = false; $("#sd-msg").textContent = ""; $("#sd-after").textContent = afterText();
-  $("#sd-by").value = $("#sd-by").value || store.get("ru-client"); $("#sd-type").value = ""; $("#sd-go").disabled = true; $("#sd-reason").focus(); };
-$("#sd-back").onclick = () => { $("#sd-confirm").hidden = true; $("#sd-type").value = ""; };
+  $("#sd-by").value = $("#sd-by").value || store.get("ru-client"); $("#sd-go").disabled = false; $("#sd-go").focus(); };
+$("#sd-back").onclick = () => { $("#sd-confirm").hidden = true; };
 $("#sd-confirm").addEventListener("keydown", e => { if (e.key === "Escape") $("#sd-back").click(); });
 $("#sd-go").onclick = async () => {
-  if (!sdValid()) return;
   const by = $("#sd-by").value.trim() || "browser"; store.set("ru-client", by);
   $("#sd-go").disabled = true;
   try {
-    const sd = await RU.api("shutdown", {body: {confirm: $("#sd-type").value, reason: $("#sd-reason").value.trim(), by,
-                                                delay_s: +$("#sd-delay").value}});
-    $("#sd-msg").textContent = ""; $("#sd-type").value = ""; $("#sd-reason").value = ""; renderShutdown(sd);
-  } catch(e){ $("#sd-msg").textContent = e.message; $("#sd-go").disabled = !sdValid(); }
+    const sd = await RU.api("shutdown", {body: {confirm: last ? last.shutdown.confirm : "shutdown",
+                                                reason: $("#sd-reason").value.trim(), by, delay_s: +$("#sd-delay").value}});
+    $("#sd-msg").textContent = ""; $("#sd-reason").value = ""; renderShutdown(sd);
+  } catch(e){ $("#sd-msg").textContent = e.message; $("#sd-go").disabled = false; }
 };
 $("#p-cancel").onclick = async () => {
   $("#p-cancel").disabled = true;

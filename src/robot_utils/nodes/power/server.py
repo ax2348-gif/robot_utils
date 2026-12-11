@@ -26,7 +26,7 @@ TAGS = [
 
 class ShutdownIn(BaseModel):
     confirm: Optional[str] = Field(None, description=f'Must be exactly "{CONFIRM}".')
-    reason: str = Field("", description="Why (required; shown to everyone and logged).")
+    reason: str = Field("", description="Why (optional; shown to everyone and logged).")
     by: str = Field("", description="Your name (logged next to the identity the robot resolves).")
     delay_s: float = Field(DELAY_DEFAULT_S, description=f"Countdown, {DELAY_MIN_S:.0f}..{DELAY_MAX_S:.0f} s.")
     model_config = ConfigDict(json_schema_extra={"examples": [
@@ -231,6 +231,13 @@ class LastShutdown(BaseModel):
     error: Optional[str] = Field(description="Why the power-off failed; null otherwise.")
 
 
+class UpsCut(BaseModel):
+    by: str = Field(description="hook: the systemd-shutdown hook arms the UPS as the power-off's last step; node: "
+                                "the node arms it before `systemctl poweroff` (the hook is not installed).")
+    hook: str = Field(description="The hook's path.")
+    hook_installed: bool
+
+
 class ShutdownState(BaseModel):
     """The shutdown: one flat shape whether or not one is pending. Every field except `pending`,
     `phase`, `confirm`, `delay_bounds_s` and `last` is null when idle."""
@@ -252,6 +259,8 @@ class ShutdownState(BaseModel):
     delay_bounds_s: DelayBounds = Field(description="Countdown default and bounds.")
     last: Optional[LastShutdown] = Field(description="The last shutdown that ended; null if none since the node "
                                                      "started.")
+    ups_cut: Optional[UpsCut] = Field(None, description="Who tells the UPS to cut power at a power-off (`/state` "
+                                                        "only; null under --fake).")
 
 
 class AuditRecord(BaseModel):
@@ -372,7 +381,7 @@ def create_app(node: PowerNode, start: bool = True, identify: Optional[Callable[
             "Power for the robot. Today: the Pi's **UPS HAT (E)** (battery, input, charger) and the main "
             "supply, a bench **tether** with no telemetry. Later: main and auxiliary batteries, as more "
             "entries in `sources`.\n\n"
-            "**Remote shutdown** (`POST /shutdown`) needs the exact confirm string `\"shutdown\"` and a reason, "
+            "**Remote shutdown** (`POST /shutdown`) needs the exact confirm string `\"shutdown\"` (a reason is optional), "
             f"counts down ({DELAY_MIN_S:.0f}-{DELAY_MAX_S:.0f} s, default {DELAY_DEFAULT_S:.0f}), can be cancelled "
             "(`POST /shutdown/cancel`), then e-stops every actuated node and powers the Pi off. The robot is "
             "then unreachable until input power returns or someone power-cycles it. Every request is logged "
@@ -427,10 +436,10 @@ def create_app(node: PowerNode, start: bool = True, identify: Optional[Callable[
               status_code=202,
               summary='Schedule a shutdown of the Pi (needs confirm: "shutdown")')
     async def post_shutdown(request: Request, body: ShutdownIn = ShutdownIn()):
-        """Refused (and logged) without the exact confirm string (400), without a reason (422), with a
-        countdown out of range (422), while another shutdown is pending (409), or too often from one
-        client (429). At the deadline: e-stop every actuated node, arm the UPS power-off, `systemctl
-        poweroff`."""
+        """Refused (and logged) without the exact confirm string (400), with a countdown out of range (422),
+        while another shutdown is pending (409), or too often from one client (429). The reason is optional. At the
+        deadline: e-stop every actuated node, then `systemctl poweroff`; the UPS cut is armed by the shutdown hook
+        at the power-off's end (or by the node first, without the hook: `/state` `shutdown.ups_cut`)."""
         client, source, key = await who(request)
         return node.shutdown.request(confirm=body.confirm, reason=body.reason, by=body.by, client=client,
                                      source=source, delay_s=body.delay_s, rate_key=key)

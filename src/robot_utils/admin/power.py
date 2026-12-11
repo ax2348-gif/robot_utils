@@ -70,14 +70,15 @@ def fmt_status(st: dict) -> str:
 def fmt_shutdown(sd: dict) -> str:
     if sd["pending"]:
         when = f"in {sd['in_s']:.0f} s" if sd["phase"] == "countdown" else sd["phase"]
-        return (f"SHUTDOWN {when}: requested by {sd['by']} [{sd['client']}, {sd['source']}]: {sd['reason']}\n"
+        return (f"SHUTDOWN {when}: requested by {sd['by']} [{sd['client']}, {sd['source']}]"
+                + (f": {sd['reason']}" if sd['reason'] else "") + "\n"
                 "  cancel: python -m robot_utils.admin.power cancel")
     last = sd.get("last")
     if not last:
         return "shutdown: none pending"
     t = time.strftime("%H:%M:%S", time.localtime(last["requested_at"]))
     extra = f", cancelled by {last['cancelled_by']}" if last["phase"] == "cancelled" else f" ({last.get('error')})" if last.get("error") else ""
-    return f"shutdown: none pending (last: {t} by {last['by']}: {last['reason']} -> {last['phase']}{extra})"
+    return f"shutdown: none pending (last: {t} by {last['by']}{': ' + last['reason'] if last['reason'] else ''} -> {last['phase']}{extra})"
 
 
 def main(argv=None, client: httpx.Client | None = None, ask=input, isatty=None) -> int:
