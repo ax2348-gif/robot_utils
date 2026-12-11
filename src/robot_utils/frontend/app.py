@@ -32,7 +32,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from ..nodes.common.serve import socket_path
-from .config import NodeEntry
+from .config import ConfigError, NodeEntry
 from .manager import ManagerError, NodeManager, default_runner
 
 META_TIMEOUT_S = 0.75
@@ -197,9 +197,12 @@ def create_app(
     observer=None,
     locks=None,
     themes=None,
+    boot_overlay=None,
+    boot_sync=None,
 ) -> FastAPI:
     """``transport``: one transport for every node (tests); otherwise unix sockets for local
-    nodes and TCP for nodes with a ``host``."""
+    nodes and TCP for nodes with a ``host``. ``boot_overlay`` / ``boot_sync``: the boot.yaml path and the
+    unit writer (default: ``~/.config/robot_utils/boot.yaml``, boot.sync; tests inject both)."""
     page = load_page()
 
     @asynccontextmanager
@@ -322,6 +325,68 @@ def create_app(
             return JSONResponse({"lines": await app.state.manager.logs(name, lines)}, headers=no_cache)
         except ManagerError as e:
             return manager_error(e)
+
+    # -- which nodes start at boot (boot.py: nodes.yaml boot: + the machine's boot.yaml overlay) ----
+    from . import boot as bootmod
+    boot_lock = asyncio.Lock()
+
+    def boot_state() -> dict:
+        overlay = bootmod.load_overlay(boot_overlay)
+        eff = bootmod.apply_overlay(nodes, overlay)
+        return {"overlay": str(boot_overlay or bootmod.overlay_path()),
+                "nodes": [{"name": n.name, "bootable": n.bootable, "boot": n.boot, "default": d.boot,
+                           "required": n.boot_required, "needs": list(n.needs)}
+                          for n, d in zip(eff, nodes) if n.enabled],
+                "missing_needs": bootmod.missing_needs(eff)}
+
+    @app.get("/api/boot")
+    async def get_boot() -> JSONResponse:
+        try:
+            return JSONResponse(await asyncio.to_thread(boot_state), headers=no_cache)
+        except ConfigError as e:
+            return JSONResponse({"detail": str(e)}, status_code=500)
+
+    @app.post("/api/nodes/{name}/boot")
+    async def set_boot(name: str, request: Request) -> JSONResponse:
+        """Body ``{"boot": bool, "force": bool}``: record it in boot.yaml and write / remove the node's unit
+        file at once (systemd only). A ``boot: required`` node is taken off boot only with ``force``."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("boot"), bool):
+            return JSONResponse({"detail": 'JSON body {"boot": true|false} expected'}, status_code=422)
+        node = next((n for n in nodes if n.name == name and n.enabled), None)
+        if node is None:
+            return JSONResponse({"detail": f"no enabled node {name!r} in nodes.yaml"}, status_code=404)
+        if not node.bootable:
+            return JSONResponse({"detail": f"node {name!r} cannot start at boot (it needs a start recipe on this "
+                                           "machine)"}, status_code=400)
+        want = body["boot"]
+        if node.boot_required and not want and body.get("force") is not True:
+            return JSONResponse({"detail": f"{name} must start at boot (boot: required in nodes.yaml); "
+                                           'send "force": true to take it off anyway'}, status_code=409)
+        mgr = app.state.manager
+        async with boot_lock:
+            try:
+                overlay = await asyncio.to_thread(bootmod.load_overlay, boot_overlay)
+                overlay = bootmod.set_boot(nodes, overlay, name, want)
+                await asyncio.to_thread(bootmod.save_overlay, overlay, boot_overlay)
+            except (ConfigError, OSError) as e:
+                return JSONResponse({"detail": f"boot.yaml: {e}"}, status_code=500)
+            eff = bootmod.apply_overlay(nodes, overlay)
+            if mgr.runner.kind != "systemd":
+                did = [f"saved; not applied: no systemd user session here (runner: {mgr.runner.kind})"]
+            else:
+                sync = boot_sync or bootmod.sync
+                did = await asyncio.to_thread(sync, eff, only={name}, keep_running=True,
+                                              python=mgr.python, cwd=mgr.cwd)
+        state = await asyncio.to_thread(boot_state)
+        boots = {n["name"] for n in state["nodes"] if n["boot"]}
+        failed = any("FAILED" in d for d in did)
+        return JSONResponse({**state, "name": name, "boot": want, "did": did,
+                             "needs_off": [x for x in node.needs if x not in boots]},
+                            status_code=500 if failed else 200)
 
     # -- restarting this frontend (reloads nodes.yaml and the code) ----------------------------
 

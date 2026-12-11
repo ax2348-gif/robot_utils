@@ -74,6 +74,10 @@
                       border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
   .tile .ctl button.link { border-color: transparent; background: none; color: var(--link); padding: 4px 6px; }
   .tile .ctl button:disabled { opacity: .45; cursor: default; }
+  .tile .ctl label.boot { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); cursor: pointer; }
+  .tile .ctl label.boot input { margin: 0; accent-color: var(--link); }
+  .tile .ctl label.boot.on { color: var(--text); }
+  .tile .ctl .needs { flex-basis: 100%; color: var(--warn); }
   .tile .ctl .msg { flex-basis: 100%; color: var(--muted); }
   .tile .ctl .msg.err { color: var(--bad); font-weight: 600; }
   .tile pre.logs { margin: 0; max-height: 160px; overflow: auto; font: 11px/1.35 ui-monospace, monospace;
@@ -376,7 +380,84 @@ function renderControls(n) {
   }
   ui.ctl.append(h("button", { type: "button", className: "link", textContent: ui.logs.hidden ? "logs" : "hide logs",
                               onclick: () => toggleLogs(n) }));
+  renderBoot(n);
   if (n.ctlMsg) ui.ctl.append(h("span", { className: "msg" + (n.ctlErr ? " err" : ""), textContent: n.ctlMsg }));
+}
+
+// -- starts at boot (api/boot, api/nodes/<name>/boot; nodes.yaml boot: + ~/.config/robot_utils/boot.yaml) --
+let boot = null;   // {nodes: [{name, bootable, boot, default, required, needs}], missing_needs: {name: [...]}}
+const bootOf = name => boot && (boot.nodes || []).find(b => b.name === name);
+
+function renderBoot(n) {
+  const b = bootOf(n.cfg.name);
+  if (!b || !b.bootable) return;
+  const box = h("input", { type: "checkbox", checked: b.boot, disabled: n.ctlBusy,
+                           onchange: () => setBoot(n, box.checked) });
+  const why = b.required ? "Required at boot (nodes.yaml)" : b.boot === b.default ? "nodes.yaml default"
+                                                                                 : "set on this machine (boot.yaml)";
+  n.ui.ctl.append(h("label", { className: "boot" + (b.boot ? " on" : ""),
+                               title: "Start this node when the robot boots · " + why }, box, "starts at boot"));
+  const miss = (boot.missing_needs || {})[n.cfg.name];
+  if (miss && miss.length) {
+    n.ui.ctl.append(h("span", { className: "needs" }, "needs " + miss.join(", ") + ", which don't start at boot ",
+      h("button", { type: "button", className: "link", textContent: "boot them too", disabled: n.ctlBusy,
+                    onclick: () => bootNeeds(n, miss) })));
+  }
+}
+
+async function postBoot(name, on, force) {
+  const r = await fetchJson("api/nodes/" + encodeURIComponent(name) + "/boot",
+                            { method: "POST", headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ boot: on, force: !!force }) }, 30000);
+  if (r.body && r.body.nodes) boot = r.body;
+  if (!r.ok) throw new Error((r.body && r.body.detail) || (r.body && (r.body.did || []).join("; ")) || "HTTP " + r.status);
+  return r.body;
+}
+
+async function setBoot(n, on) {
+  const b = bootOf(n.cfg.name), st = n.managed && n.managed.managed.state;
+  let force = false;
+  if (!on && b && b.required) {
+    if (!confirm(n.cfg.name + " is required at boot (nodes.yaml). Without it the robot boots without it, "
+                 + "e.g. no low-voltage shutdown for power. Take it off anyway?")) return renderControls(n);
+    force = true;
+  }
+  if (on && (st === "running" || st === "starting")
+      && !confirm(n.cfg.name + " is running: it restarts as its boot service (a few seconds down). Go on?"))
+    return renderControls(n);
+  n.ctlBusy = true; n.ctlErr = false; n.ctlMsg = on ? "adding to boot…" : "removing from boot…";
+  renderControls(n);
+  try {
+    const r = await postBoot(n.cfg.name, on, force);
+    n.ctlMsg = on ? "starts at boot" : "no longer starts at boot" + (st === "running" ? " (still running)" : "");
+    if (r.did && r.did.some(d => d.startsWith("saved; not applied"))) n.ctlMsg += ": saved only (no systemd here)";
+  } catch (e) {
+    n.ctlErr = true; n.ctlMsg = "boot: " + (e instanceof Error ? e.message : netError(e));
+  } finally {
+    n.ctlBusy = false;
+    nodes.forEach(renderControls);
+  }
+}
+
+async function bootNeeds(n, names) {
+  n.ctlBusy = true; n.ctlErr = false; n.ctlMsg = "adding " + names.join(", ") + " to boot…";
+  renderControls(n);
+  try {
+    for (const name of names) await postBoot(name, true, false);
+    n.ctlMsg = names.join(", ") + " start at boot";
+  } catch (e) {
+    n.ctlErr = true; n.ctlMsg = "boot: " + (e instanceof Error ? e.message : netError(e));
+  } finally {
+    n.ctlBusy = false;
+    nodes.forEach(renderControls);
+  }
+}
+
+async function pollBoot() {
+  try {
+    const r = await fetchJson("api/boot", {}, 3000);
+    if (r.ok && r.body) { boot = r.body; nodes.forEach(x => { if (!x.ctlBusy) renderControls(x); }); }
+  } catch (_) { /* frontend unreachable: the tiles say so */ }
 }
 
 async function control(n, action) {
@@ -522,6 +603,7 @@ async function start() {
   loadTools();
   pollManaged();
   setInterval(pollManaged, 2000);
+  pollBoot(); setInterval(pollBoot, 5000);
   const tick = () => nodes.forEach(poll);
   tick();
   setInterval(tick, POLL_MS);
