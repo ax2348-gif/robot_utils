@@ -1,7 +1,8 @@
 """The remote node's page (relative URLs only): the orientation (a gravity view: the matrix face from above, X to the
 left and Y to the back edge as on M5Stack's diagram, a dot where gravity points across the face; a heading dial: the filter's
 raw yaw, no absolute origin), the clutch (a joystick pad for the forward/strafe command, a bar for the yaw rate;
-greyed and marked "no command" while disengaged), the grid writes' echo latency, the link (device, connects, losses), the button (a lamp lit while
+greyed and marked "no command" while disengaged), auto-drive (its durable config, its status, the controller's latch, the
+velocity sent), the grid writes' echo latency, the link (device, connects, losses), the button (a lamp lit while
 pressed, the recent key events with the time between them), and the 5x5 grid as the node has it (click a pixel to
 toggle it; the press echo moves a single dot row-major; the dot's pixel is outlined), plus the event log."""
 
@@ -58,6 +59,18 @@ canvas.view{width:180px;height:180px}
     <div class="kv" id="ckv"></div>
   </div>
 </div>
+<div class="ru-card" id="drivecard"><b>Drive</b> <span id="dstat" class="ru-pill">…</span>
+  <span class="ru-muted" style="font-size:12px">with auto-drive on, a press leases and enables the controller for the
+  base alone; a release or a lost link disables it (the base coasts) and frees it</span>
+  <div class="ru-row" style="margin-top:6px;gap:12px;flex-wrap:wrap">
+    <label><input type="checkbox" id="dauto"> auto-drive</label>
+    <label>controller <input id="dctl" size="12"></label>
+    <label>max speed <input id="dspeed" type="number" step="0.05" min="0.05" max="1" style="width:5em"> m/s</label>
+    <label>max turn <input id="domega" type="number" step="0.05" min="0.05" max="2" style="width:5em"> rad/s</label>
+    <button class="ru" id="dsave">Save</button><span class="ru-muted" id="dmsg"></span>
+  </div>
+  <div class="kv" id="dkv" style="margin-top:8px"></div>
+</div>
 <div class="layout ru-body">
   <div>
     <div class="ru-card"><b>Link</b><div class="kv" id="link" style="margin-top:6px"></div></div>
@@ -103,6 +116,15 @@ async function post(body){
 $("#clear").onclick = () => post({clear: true});
 $("#all").onclick = () => post({mask: (1 << 25) - 1});
 $("#echo").onchange = e => post({echo: e.target.checked});
+let dEdited = false;
+["#dctl", "#dspeed", "#domega"].forEach(s => $(s).oninput = () => { dEdited = true; });
+async function postDrive(body){
+  try { await RU.api("drive", {body}); $("#dmsg").textContent = "saved"; dEdited = false; }
+  catch(e){ $("#dmsg").textContent = e.message; }
+}
+$("#dauto").onchange = e => postDrive({auto_drive: e.target.checked});
+$("#dsave").onclick = () => postDrive({controller: $("#dctl").value.trim(), max_speed: +$("#dspeed").value,
+                                       max_omega: +$("#domega").value});
 function render(st){
   band.update(st);
   const up = st.link.connected, d = st.device;
@@ -129,6 +151,7 @@ function render(st){
     ["in flight", `${st.latency.in_flight} now · ${st.latency.in_flight_max} max`]]);
   drawOrientation(st.orientation);
   drawClutch(st.clutch);
+  drawDrive(st.drive);
   $("#log").replaceChildren(...st.events.slice().reverse().map(e => el("div", {className: e.level,
     textContent: tod(e.wall) + "  " + e.msg})));
 }
@@ -194,6 +217,20 @@ function drawClutch(cl){
     ["yaw rate (wz, ccw)", pct(on && cmd.wz)],
     ["tilt fwd / right", on ? deg(cmd.angles.tilt_fwd) + " / " + deg(cmd.angles.tilt_right) : "–"],
     ["turned", on ? deg(cmd.angles.yaw) : "–"]]);
+}
+function drawDrive(dv){
+  if (!dv){ $("#drivecard").style.display = "none"; return; }
+  const c = dv.config, k = dv.controller, s = dv.sent;
+  $("#dstat").textContent = dv.status + (dv.reason ? ": " + dv.reason : "");
+  $("#dstat").className = "ru-pill " + (dv.status === "driving" ? "ru-ok" : dv.status === "refused" ? "ru-warn" : "");
+  $("#dauto").checked = c.auto_drive;
+  if (!dEdited && document.activeElement.tagName !== "INPUT"){
+    $("#dctl").value = c.controller; $("#dspeed").value = c.max_speed; $("#domega").value = c.max_omega;
+  }
+  kv($("#dkv"), [["config file", dv.config_file + (dv.config_error ? " (" + dv.config_error + ")" : "")],
+    ["controller", k ? `${k.state}${k.parts ? " · " + k.parts.join(", ") : ""} · ${k.armed ? "armed" : "disarmed: " + (k.disarm_reason || "–")}${k.fault ? " · fault: " + k.fault : ""}` : "–"],
+    ["sent", s ? `vx ${s.vx.toFixed(2)} · vy ${s.vy.toFixed(2)} m/s · ω ${s.omega.toFixed(2)} rad/s (arm_seq ${dv.arm_seq}, ${dv.datagrams} datagrams)` : "nothing (not driving)"],
+    ["drives / refusals", dv.drives + " / " + dv.refusals]]);
 }
 RU.sse("events", render);
 </script></body></html>

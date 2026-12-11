@@ -170,6 +170,12 @@ orientation and shows each joint's lead torque against its budget.
    keep `POST /command` from the sender thread. `/state` `swerve.transport`
    (`datagram` / `http`), `transport_reason` (why HTTP), `sent`, `errors`, `nacks`. Refuses with the reason (409 /
    503) otherwise. The WBC and pose_servo exclude each other through the swerve lease.
+   **Base only:** `POST /enable {"parts": ["base"]}` takes the swerve lease alone (no arm lease, joint channel or arm
+   node needed; the estimator still applies): EE targets in datagrams are ignored (counted `latch.base_only_ees`), the
+   model's arms stay where they are, the base follows the datagrams' base hints (a remote drives it with `commanded`
+   velocities, docs/remote_node.md "Driving"). `parts` is every part (the default) or `["base"]` alone; a subset of
+   the arms is 422, as is `["base"]` with an empty base slot. `/state` and the enable's reply carry `parts` (null
+   while disabled).
 3. `POST /session {}` → `{session, udp_port, unix_socket, arm_seq}`. Send UDP **directly to the node's host** (not
    through the proxy) or to the Unix socket on the robot. `arm_seq` is the armed latch's floor (below): number
    arming presses above it.

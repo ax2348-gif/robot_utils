@@ -7,7 +7,7 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
-from fastapi import FastAPI, Query, Request
+from fastapi import Body, FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -166,9 +166,11 @@ def create_app(node: WbcNode, start: bool = True) -> FastAPI:
     # -- control -------------------------------------------------------------------------------------------
 
     @app.post("/enable", tags=["control"], summary="Take the arm and swerve leases together, enable, open the arm's "
-                                                    "joint channel (holder); refuses with the reason if any part fails")
-    async def enable(token: LeaseToken = None):
-        return await asyncio.to_thread(node.enable, token)
+                                                    "joint channel (holder); refuses with the reason if any part fails. "
+                                                    "Body (optional): {\"parts\": [\"base\"]} = the swerve alone")
+    async def enable(token: LeaseToken = None, body: Optional[dict] = Body(None)):
+        parts = (body or {}).get("parts")
+        return await asyncio.to_thread(node.enable, token, parts)
 
     @app.post("/disable", tags=["control"], summary="Disable: the base stops, the arm holds then is released; "
                                                      "clears a fault (holder)")

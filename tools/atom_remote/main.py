@@ -8,7 +8,9 @@
 #                    applied (the host measures the latency and the backlog). Until the host's first write the matrix
 #                    shows the link state
 # Just Works bonding (Linux HOGP needs an encrypted link); bond keys kept in /bonds.json.
-# The hardware watchdog resets the chip if the main loop stalls (the link drops: the host's dead-man event).
+# The hardware watchdog (WDT_MS) resets the chip if the main loop stalls: the link drops, the host's dead-man event.
+# A hang with the radio still up sends nothing, which the host cannot tell from a still remote; the watchdog bounds it
+# to about the link's supervision timeout.
 import bluetooth, json, struct, time
 from machine import Pin, WDT
 from micropython import const
@@ -24,6 +26,8 @@ MAX_LEVEL = 40                          # the matrix gets hot at full brightness
 PIXEL = (0, 30, 12)                     # the host's pixels: one fixed colour
 SEND_MS = 40                            # orientation at most every 40 ms (25 Hz: half the 20 ms link's events)
 DEADBAND = 30                           # quaternion counts (~0.1 deg) before an orientation change is sent
+WDT_MS = 250                            # the loop runs every 10 ms; set once, after a good start (ESP32: final)
+WDOG = None
 IN_FMT = "<BhhhhB"                      # report 1: buttons, w, x, y, z, echo
 
 _IRQ_CENTRAL_CONNECT = const(1)
@@ -112,8 +116,12 @@ class Bonds:
             self.d.pop(k, None)
         else:
             self.d[k] = bytes(value).hex()
+        if WDOG is not None:                    # a flash write (at pairing) can take tens of ms: fed around it
+            WDOG.feed()
         with open(self.PATH, "w") as f:
             json.dump(self.d, f)
+        if WDOG is not None:
+            WDOG.feed()
         return True
 
 
@@ -206,6 +214,7 @@ def q16(f):
 
 
 def main():
+    global WDOG
     if not BTN.value():                 # safe mode: button held at power-up -> stay in the REPL, no app
         NP.fill((MAX_LEVEL, 0, 0)); NP.write()
         return
@@ -216,7 +225,7 @@ def main():
     f = Mahony()
     a = imu.read()
     f.reset(a[0], a[1], a[2])
-    wdt = WDT(timeout=3000)             # after a good start: a stalled loop resets the chip (the link drops)
+    wdt = WDOG = WDT(timeout=WDT_MS)    # after a good start: a stalled loop resets the chip (the link drops)
     last_b, last_q, last_seq, last_send = None, None, None, 0
     t = time.ticks_us()
     while True:

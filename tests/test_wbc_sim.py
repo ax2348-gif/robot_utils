@@ -129,3 +129,151 @@ def test_whole_body_reach_in_the_sim_world(world, arm_control):
         stop((srv, t), (arm_srv, arm_t), (est_srv, est_t), (sw_srv, sw_t))
         sw.close()
         stop_world_sim(sims, iface, coupler)
+
+
+@pytest.mark.parametrize("kind", ["wbc", "ik_teleop"])
+def test_base_only_enable_drives_the_swerve_alone(world, kind, tmp_path):
+    """``POST /enable {"parts": ["base"]}``: the swerve lease alone (the arm node is not even reachable), EE targets
+    ignored, a commanded base velocity drives the world's base; a full enable is refused without the arm; ``parts``
+    other than every part or the base alone: 422."""
+    from robot_utils.nodes.estimator.node import EstimatorNode
+    from robot_utils.nodes.estimator.server import create_app as estimator_app
+    from robot_utils.nodes.ik_teleop.node import IkProcNode
+    from robot_utils.nodes.sim.backends.swerve import start_world_sim, stop_world_sim
+    from robot_utils.nodes.swerve.node import SwerveNode
+    from robot_utils.nodes.swerve.server import create_app as swerve_app
+    from robot_utils.nodes.wbc.model import EESpec, WbcModel, arm_config_limits, fetch_urdf
+    from robot_utils.nodes.wbc.proc_node import ProcNode
+    from robot_utils.nodes.wbc.server import create_app as wbc_app
+    sims, iface, coupler = start_world_sim(SIM)
+    d = tempfile.mkdtemp(prefix="wbcb")
+    sw = SwerveNode(iface, twist_socket=os.path.join(d, "sw.twist.sock"))
+    sw_url, sw_srv, sw_t = serve(swerve_app(sw))
+    est = EstimatorNode(sw_url, None)
+    est_url, est_srv, est_t = serve(estimator_app(est))
+    urdf, _ = fetch_urdf("local")
+    kw = dict(arm="http://127.0.0.1:9", swerve=sw_url, estimator=est_url, udp_host="127.0.0.1", udp_port=0,
+              unix_socket=d + "/t.sock", arm_socket=d + "/arm.joint.sock")
+    model = WbcModel(urdf, (EESpec(arm_limits=arm_config_limits()),))
+    node = (IkProcNode(model=model, data_dir=str(tmp_path / "data"), **kw) if kind == "ik_teleop"
+            else ProcNode(model, **kw))
+    url, srv, t = serve(wbc_app(node))
+    try:
+        wait_for(lambda: sw.status == "running" and httpx.get(url + "/state").json()["estimator"]["health"] == "ok")
+        tok = httpx.post(url + "/lease", json={"client": "remote"}).json()["token"]
+        h = {"X-Lease-Token": tok}
+        assert httpx.post(url + "/enable", headers=h, json={"parts": ["arm"]}, timeout=15).status_code == 422
+        assert httpx.post(url + "/enable", headers=h, timeout=15).status_code != 200      # the arm is not there
+        assert not sw.enabled
+        r = httpx.post(url + "/enable", headers=h, json={"parts": ["base"]}, timeout=15)
+        assert r.status_code == 200, r.text
+        assert r.json()["parts"] == ["base"]
+        st = httpx.get(url + "/state").json()
+        assert st["enabled"] and st["parts"] == ["base"] and sw.enabled
+        s = httpx.post(url + "/session", json={}, headers=h).json()
+        b0 = world.world.base_state()
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        seq, aseq = 0, s.get("arm_seq", 0) + 1
+        t_end = time.monotonic() + 2.0
+        while time.monotonic() < t_end:
+            seq += 1
+            udp.sendto(json.dumps({"type": "target", "session": s["session"], "seq": seq, "t": None,
+                                   "armed": True, "arm_seq": aseq,
+                                   "ees": {"arm": {"pos": [0.3, 0, 0.3], "quat": [0, 0, 0, 1]}} if seq == 5 else {},
+                                   "base": {"mode": "commanded", "velocity": {"vx": 0.2, "vy": 0.0, "omega": 0.0,
+                                                                              "frame": "base", "ttl": 0.3}}}).encode(),
+                       ("127.0.0.1", s["udp_port"]))
+            time.sleep(0.02)
+        st = httpx.get(url + "/state").json()
+        assert st["fault"] is None and st["armed"], (st["disarm_reason"], [e["msg"] for e in st["events"][-6:]])
+        assert st["latch"]["base_only_ees"] >= 1                 # the EE target was ignored
+        b1 = world.world.base_state()
+        c, s_ = math.cos(b0["rpy"][2]), math.sin(b0["rpy"][2])
+        dx, dy = b1["xyz"][0] - b0["xyz"][0], b1["xyz"][1] - b0["xyz"][1]
+        fwd, side = c * dx + s_ * dy, -s_ * dx + c * dy
+        assert fwd > 0.15 and abs(side) < 0.05, (fwd, side)       # forward, in the base frame
+        assert httpx.post(url + "/disable", headers=h).status_code == 200
+        wait_for(lambda: not sw.enabled and sw.lease.info is None)   # disable: the swerve released (it coasts)
+    finally:
+        stop((srv, t), (est_srv, est_t), (sw_srv, sw_t))
+        node.close() if hasattr(node, "close") else None
+        sw.close()
+        stop_world_sim(sims, iface, coupler)
+
+
+def test_the_remote_drives_the_base_through_ik_teleop(world, tmp_path):
+    """End to end: the remote node (a fake device: a pipe of input events) with auto-drive on; a press with the
+    remote still leases and enables ik_teleop for the base alone and arms with a zero command (the base stays); a
+    forward tilt drives the world's base forward; the release disables (the swerve released) and frees the lease."""
+    import struct
+    from robot_utils.nodes.estimator.node import EstimatorNode
+    from robot_utils.nodes.estimator.server import create_app as estimator_app
+    from robot_utils.nodes.ik_teleop.node import IkProcNode
+    from robot_utils.nodes.remote import clutch as cl
+    from robot_utils.nodes.remote import drive as dr
+    from robot_utils.nodes.remote import node as rn
+    from robot_utils.nodes.sim.backends.swerve import start_world_sim, stop_world_sim
+    from robot_utils.nodes.swerve.node import SwerveNode
+    from robot_utils.nodes.swerve.server import create_app as swerve_app
+    from robot_utils.nodes.wbc.model import EESpec, WbcModel, arm_config_limits, fetch_urdf
+    from robot_utils.nodes.wbc.server import create_app as wbc_app
+    EV = struct.Struct("llHHi")
+    syn = EV.pack(1, 0, 0, 0, 0)
+
+    def quat(q):
+        return b"".join(EV.pack(1, 0, rn.EV_ABS, c, round(v * 32767)) for c, v in zip(rn.ABS_QUAT, q))
+
+    sims, iface, coupler = start_world_sim(SIM)
+    d = tempfile.mkdtemp(prefix="wbcr")
+    sw = SwerveNode(iface, twist_socket=os.path.join(d, "sw.twist.sock"))
+    sw_url, sw_srv, sw_t = serve(swerve_app(sw))
+    est = EstimatorNode(sw_url, None)
+    est_url, est_srv, est_t = serve(estimator_app(est))
+    urdf, _ = fetch_urdf("local")
+    ctl = IkProcNode(model=WbcModel(urdf, (EESpec(arm_limits=arm_config_limits()),)), data_dir=str(tmp_path / "data"),
+                     arm="http://127.0.0.1:9", swerve=sw_url, estimator=est_url, udp_host="127.0.0.1", udp_port=0,
+                     unix_socket=d + "/t.sock", arm_socket=d + "/arm.joint.sock")
+    url, srv, t = serve(wbc_app(ctl))
+    r, w = os.pipe()
+    (tmp_path / "hidraw").write_bytes(b"")
+    cfgp = tmp_path / "remote.yaml"
+    dr.save_config(cfgp, dr.DriveConfig(auto_drive=True, controller=url, max_speed=0.3))
+    remote = rn.RemoteNode(find=lambda name: {"event": f"/dev/fd/{r}", "hidraw": str(tmp_path / "hidraw"),
+                                              "address": "x"}, grab=lambda fd: None)
+    remote.drive = dr.Drive(cfgp, events=remote.events)
+    remote.start()
+    try:
+        wait_for(lambda: sw.status == "running" and httpx.get(url + "/state").json()["estimator"]["health"] == "ok")
+        wait_for(lambda: remote.state()["link"]["connected"])
+        q0 = cl.qmul((math.cos(0.3), 0, 0, math.sin(0.3)), (0.0, 1.0, 0.0, 0.0))     # face down, turned: any pose
+        os.write(w, quat(q0) + syn)
+        os.write(w, EV.pack(1, 0, rn.EV_KEY, 304, 1) + syn)                           # press, the remote still
+        wait_for(lambda: (remote.state()["drive"]["controller"] or {}).get("armed"))
+        st = httpx.get(url + "/state").json()
+        assert st["parts"] == ["base"] and st["holder"] == "remote" and st["lease"]["holder"] == "remote"
+        b0 = world.world.base_state()
+        time.sleep(0.5)
+        b1 = world.world.base_state()
+        assert math.hypot(b1["xyz"][0] - b0["xyz"][0], b1["xyz"][1] - b0["xyz"][1]) < 0.005   # engaged still: stays
+        f = cl.rotate(q0, cl.FORWARD)
+        h = math.atan2(f[1], f[0])
+        left = (-math.sin(h), math.cos(h), 0.0)
+        a = math.radians(20) / 2                                                       # tip the forward edge down
+        os.write(w, quat(cl.qmul((math.cos(a), *(math.sin(a) * v for v in left)), q0)) + syn)
+        time.sleep(1.5)                                          # held still at the tilt: no events, still driving
+        b2 = world.world.base_state()
+        c, s_ = math.cos(b1["rpy"][2]), math.sin(b1["rpy"][2])
+        dx, dy = b2["xyz"][0] - b1["xyz"][0], b2["xyz"][1] - b1["xyz"][1]
+        fwd, side = c * dx + s_ * dy, -s_ * dx + c * dy
+        assert fwd > 0.15 and abs(side) < 0.05, (fwd, side, remote.state()["drive"])
+        os.write(w, EV.pack(1, 0, rn.EV_KEY, 304, 0) + syn)                           # release: disable, coast
+        wait_for(lambda: remote.state()["drive"]["status"] == "idle")
+        wait_for(lambda: not sw.enabled and sw.lease.info is None)
+        st = httpx.get(url + "/state").json()
+        assert not st["enabled"] and not st["lease"]["held"]
+    finally:
+        remote.close()
+        os.close(w)
+        stop((srv, t), (est_srv, est_t), (sw_srv, sw_t))
+        sw.close()
+        stop_world_sim(sims, iface, coupler)

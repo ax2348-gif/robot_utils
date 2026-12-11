@@ -33,9 +33,9 @@ from ..common.lease import Lease, RequestError
 from ..common.server import EventLog
 from . import ipc
 from .model import WbcModel, ee_specs, fetch_urdf
-from .node import (POSTURES, STRUCTURAL, _Discard, base_doc, config_doc, estop_fanout, fit_model, forward_estop, hints_doc,
-                   model_doc, open_peers, robot_name, refuse_while_enabled, release_peers, setup_slots, state_document,
-                   stream_fields, validate_config)
+from .node import (POSTURES, STRUCTURAL, _Discard, base_doc, config_doc, enable_parts, estop_fanout, fit_model,
+                   forward_estop, hints_doc, model_doc, open_peers, robot_name, refuse_while_enabled, release_peers,
+                   setup_slots, state_document, stream_fields, validate_config)
 from .slots import BASE, Slots, arm_instances_here
 from .spec import check_lead_torque, check_startup_lead_torque, default_arm_gains, make_config, parse_hints
 
@@ -544,9 +544,11 @@ class ProcNode:
     def _estop_triggered(self, info: EStopInfo) -> None:
         self.events.add(f"E-STOP ({info.source}: {info.reason})", "error")
 
-    def enable(self, token: Optional[str]) -> dict:
+    def enable(self, token: Optional[str], parts=None) -> dict:
         """The arm and swerve leases together (rolled back on any failure), both enabled; then the control
-        process opens the arm's joint channel and seeds the commands. Blocking."""
+        process opens the arm's joint channel and seeds the commands. Blocking. ``parts``: None (every part) or
+        ``["base"]`` (the swerve alone; ``enable_parts``)."""
+        base_only = enable_parts(parts, self.ees, self.swerve_target is None)
         self.lease.check(token)
         if self.estop.active:
             raise RequestError(409, "e-stop is latched; clear it first (POST /estop/clear)")
@@ -561,8 +563,9 @@ class ProcNode:
             self._enabling = True
             holder = self.lease.info.client if self.lease.info else "anonymous"
         try:
-            peers = open_peers(self.arm_targets, self.swerve_target, self.cfg, f"wbc ({holder})",
-                               {e: len(self.model.arm_q[e]) for e in self.arm_targets}, self.events,
+            arm_targets = {} if base_only else self.arm_targets
+            peers = open_peers(arm_targets, self.swerve_target, self.cfg, f"wbc ({holder})",
+                               {e: len(self.model.arm_q[e]) for e in arm_targets}, self.events,
                                self.snap().get("kp_source") or "the arm's default profile")
             try:
                 with self.lock:
@@ -575,7 +578,7 @@ class ProcNode:
                             "kp_source": peers.kp_source.get(e)} for e, h in peers.arm_http.items()}
                 out = self._call("enable", {
                     "arms": arms, "base_lease_id": peers.base.lease_id if peers.base is not None else None,
-                    "gen": gen, "holder": holder}, timeout=3.0)
+                    "gen": gen, "holder": holder, "base_only": base_only}, timeout=3.0)
             except BaseException:
                 with self.lock:
                     self.base, self.arm_https = None, {}
@@ -694,7 +697,7 @@ class ProcNode:
     def status(self) -> dict:
         sn = self.snap()
         return {"state": self.state, "enabled": self.enabled, "fault": self.proc_fault or sn.get("fault"),
-                "armed": self.armed}
+                "armed": self.armed, "parts": sn.get("parts") if self.enabled else None}
 
     def state_dict(self) -> dict:
         now = self.clock()

@@ -1,0 +1,316 @@
+"""The remote's auto-drive (docs/remote_node.md "Driving"): the clutch drives the base through a whole-body controller.
+
+With ``auto_drive`` on, a clutch engagement leases the controller, enables it for the base alone
+(``POST /enable {"parts": ["base"]}``: the swerve lease only, no arm), opens a session and arms it with a new
+``arm_seq``; while engaged every clutch command goes out as a target datagram with no EE targets and a commanded
+base velocity (the unitless command times ``max_speed`` / ``max_omega``, body frame), repeated every REPEAT_S so the
+controller's input never goes stale while the remote is still (its input is event-driven). A release or a link loss
+is the Quest's X: ``armed: false``, ``POST /disable`` (the base coasts), the lease released. A failed start refuses
+that press only (the page says why); the next press tries again.
+
+The config (``auto_drive``, ``controller``, ``max_speed``, ``max_omega``) is durable: CONFIG_FILE, read at start,
+written on every change. The node's device thread only calls ``update`` (non-blocking); every request runs on this
+module's thread.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import socket
+import threading
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Callable, Optional
+from urllib.parse import urlparse
+
+log = logging.getLogger(__name__)
+
+CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))) / "robot_utils" / "remote.yaml"
+REPEAT_S = 0.1              # the latest command again while engaged (the controller disarms after 0.25 s of silence)
+TTL_S = 0.3                 # the commanded velocity's own expiry in the controller (> REPEAT_S, < its hold_timeout)
+POLL_S = 0.5                # the controller's /state while driving (the page; an enable lost on its side)
+MAX_SPEED_CAP, MAX_OMEGA_CAP = 1.0, 2.0
+
+
+@dataclass
+class DriveConfig:
+    auto_drive: bool = False
+    controller: str = "ik_teleop"          # the controller node's instance name (or URL)
+    max_speed: float = 0.3                 # m/s at full tilt (body frame; the translation's norm)
+    max_omega: float = 0.5                 # rad/s at full turn
+
+    def check(self) -> "DriveConfig":
+        if not isinstance(self.auto_drive, bool):
+            raise ValueError("auto_drive: true or false")
+        if not isinstance(self.controller, str) or not self.controller.strip():
+            raise ValueError("controller: an instance name or URL")
+        for k, cap in (("max_speed", MAX_SPEED_CAP), ("max_omega", MAX_OMEGA_CAP)):
+            v = getattr(self, k)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= cap:
+                raise ValueError(f"{k}: in (0, {cap}]")
+            setattr(self, k, float(v))
+        return self
+
+
+def load_config(path: Path) -> DriveConfig:
+    import yaml
+    try:
+        raw = yaml.safe_load(path.read_text()) or {}
+    except FileNotFoundError:
+        return DriveConfig()
+    known = {k: v for k, v in raw.items() if k in DriveConfig.__dataclass_fields__}
+    return DriveConfig(**known).check()
+
+
+def save_config(path: Path, cfg: DriveConfig) -> None:
+    import yaml
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("# the remote node's auto-drive (docs/remote_node.md \"Driving\"); written by the node\n"
+                   + yaml.safe_dump(asdict(cfg), sort_keys=False))
+    os.replace(tmp, path)
+
+
+def velocity(cmd: dict, cfg: DriveConfig) -> dict:
+    """The clutch's unitless command as the controller's commanded base velocity (body frame)."""
+    vx, vy = cmd["vx"] * cfg.max_speed, cmd["vy"] * cfg.max_speed
+    n = math.hypot(vx, vy)
+    if n > cfg.max_speed:                      # full tilt on both axes: the norm, not each axis, is the cap
+        vx, vy = vx * cfg.max_speed / n, vy * cfg.max_speed / n
+    return {"vx": vx, "vy": vy, "omega": cmd["wz"] * cfg.max_omega, "frame": "base", "ttl": TTL_S}
+
+
+class ControllerLink:
+    """One drive session with the controller: lease, base-only enable, session, datagrams, disable, release."""
+
+    def __init__(self, target: str, client: str = "remote", timeout: float = 3.0):
+        from ..common.client import NodeClient
+        self.target = target
+        self.http = NodeClient(target, timeout=timeout)   # an instance name (its unix socket here) or a URL
+        self.client = client
+        self.session: Optional[int] = None
+        self.seq = 0
+        self.arm_floor = 0
+        self.sent = 0
+        self._sock: Optional[socket.socket] = None
+        self._addr = None
+
+    def start(self) -> dict:
+        out = self.http.post("/lease", {"client": self.client})
+        self.http.headers["X-Lease-Token"] = out["token"]
+        try:
+            self.http.post("/enable", {"parts": ["base"]}, request_timeout=10.0)
+            s = self.http.post("/session", {})
+        except Exception:
+            self.stop()
+            raise
+        self.session, self.seq = int(s["session"]), 0
+        self.arm_floor = int(s.get("arm_seq") or 0)
+        path = s.get("unix_socket")
+        if path and os.path.exists(path):              # on the robot: the controller's socket
+            self._sock, self._addr = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM), path
+        else:                                          # elsewhere: its UDP port on its host
+            host = urlparse(self.http.base_url).hostname
+            self._sock, self._addr = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), (host or "127.0.0.1",
+                                                                                          int(s["udp_port"]))
+        return s
+
+    def send(self, base: Optional[dict], armed: bool, arm_seq: int) -> None:
+        self.seq += 1
+        msg = {"type": "target", "session": self.session, "seq": self.seq, "t": None, "ees": {},
+               "armed": bool(armed), "arm_seq": int(arm_seq)}
+        if base is not None:
+            msg["base"] = {"mode": "commanded", "velocity": base}
+        self._sock.sendto(json.dumps(msg, separators=(",", ":")).encode(), self._addr)
+        self.sent += 1
+
+    def state(self) -> dict:
+        return self.http.get("/state") or {}
+
+    def stop(self) -> None:
+        """Disable (the base coasts) and release the lease; best effort, every step tried."""
+        for step in (lambda: self.http.post("/disable"), lambda: self.http.delete("/lease")):
+            try:
+                step()
+            except Exception as e:  # noqa: BLE001 - the controller's own lease lapse is the backstop
+                log.warning("remote drive stop: %s", e)
+        self.http.headers.pop("X-Lease-Token", None)
+        if self._sock is not None:
+            self._sock.close()
+            self._sock = None
+
+    def close(self) -> None:
+        self.http.close()
+
+
+class Drive:
+    """The auto-drive thread. ``update(command, press)``: the clutch's command (None: disengaged) and the press it
+    belongs to (a new press = a new arming); ``link_lost()``: the same as a release."""
+
+    def __init__(self, config_path: Path = CONFIG_FILE, events=None,
+                 link_factory: Callable[[str], ControllerLink] = ControllerLink, clock=time.monotonic):
+        self.path = Path(config_path)
+        self.events = events
+        self._link_factory, self.clock = link_factory, clock
+        try:
+            self.cfg = load_config(self.path)
+            self.config_error = None
+        except Exception as e:  # noqa: BLE001 - a bad file: defaults (auto-drive off), the page says why
+            self.cfg, self.config_error = DriveConfig(), f"{self.path}: {e}"
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._cmd: Optional[dict] = None
+        self._press = 0
+        self._thread: Optional[threading.Thread] = None
+        self.link: Optional[ControllerLink] = None
+        self.status = "off" if not self.cfg.auto_drive else "idle"
+        self.reason: Optional[str] = None
+        self.refused_press: Optional[int] = None
+        self.armed_press: Optional[int] = None
+        self.arm_seq = 0
+        self.sent: Optional[dict] = None
+        self.ctl: Optional[dict] = None
+        self.drives = self.refusals = 0
+        self._last_send = self._last_poll = -math.inf
+
+    # -- any thread ----------------------------------------------------------------------------------
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="remote-drive", daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+    def update(self, cmd: Optional[dict], press: int) -> None:
+        with self._lock:
+            self._cmd, self._press = (None if cmd is None else dict(cmd)), press
+        self._wake.set()
+
+    def set_config(self, changes: dict) -> dict:
+        unknown = set(changes) - set(DriveConfig.__dataclass_fields__)
+        if unknown:
+            raise ValueError(f"unknown keys {sorted(unknown)}")
+        with self._lock:
+            new = DriveConfig(**{**asdict(self.cfg), **changes}).check()
+            if self.link is not None and (new.controller != self.cfg.controller):
+                raise ValueError("the controller changes only while not driving")
+            save_config(self.path, new)
+            self.cfg, self.config_error = new, None
+            if self.link is None:
+                self.status = "idle" if new.auto_drive else "off"
+        self._note(f"drive config: {json.dumps(changes)}")
+        self._wake.set()
+        return self.doc()
+
+    def doc(self) -> dict:
+        with self._lock:
+            c = self.ctl or {}
+            return {"config": asdict(self.cfg), "config_file": str(self.path), "config_error": self.config_error,
+                    "status": self.status, "reason": self.reason, "drives": self.drives, "refusals": self.refusals,
+                    "arm_seq": self.arm_seq, "sent": self.sent,
+                    "datagrams": self.link.sent if self.link is not None else None,
+                    "controller": None if self.ctl is None else {
+                        "state": c.get("state"), "enabled": c.get("enabled"), "parts": c.get("parts"),
+                        "armed": c.get("armed"), "disarm_reason": c.get("disarm_reason"), "fault": c.get("fault")}}
+
+    # -- the drive thread ------------------------------------------------------------------------------
+
+    def _note(self, msg: str, level: str = "info") -> None:
+        if self.events is not None:
+            self.events.add(msg, level)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._wake.wait(REPEAT_S)
+            self._wake.clear()
+            try:
+                self._tick()
+            except Exception as e:  # noqa: BLE001 - never leave a session behind on a bug
+                log.exception("remote drive")
+                self._end(f"error: {type(e).__name__}: {e}", "error")
+        self._end("node stopping")
+
+    def _tick(self) -> None:
+        with self._lock:
+            cmd, press, cfg = self._cmd, self._press, self.cfg
+        now = self.clock()
+        if cmd is None:
+            if self.link is not None:
+                self._end("clutch released")
+            return
+        if self.link is None:
+            if not cfg.auto_drive or press == self.refused_press:
+                return
+            self._begin(cfg, press)
+            if self.link is None:
+                return
+        if press != self.armed_press:                       # a new press: a new arming (never resumes an old one)
+            self.arm_seq = max(self.arm_seq, self.link.arm_floor) + 1
+            self.armed_press = press
+        v = velocity(cmd, cfg)
+        self.link.send(v, armed=True, arm_seq=self.arm_seq)
+        self._last_send = now
+        with self._lock:
+            self.sent = {k: round(v[k], 4) for k in ("vx", "vy", "omega")}
+        if now - self._last_poll >= POLL_S:
+            self._last_poll = now
+            try:
+                st = self.link.state()
+            except Exception as e:  # noqa: BLE001
+                st = {"error": str(e)}
+            with self._lock:
+                self.ctl = st
+            if st.get("enabled") is False:                  # disabled on its side (a fault cleared, an e-stop)
+                self._end(f"the controller is no longer enabled ({st.get('disabled_reason') or st.get('state')})",
+                          "warn")
+                with self._lock:
+                    self.refused_press = press              # this press is over; the next one starts again
+
+    def _begin(self, cfg: DriveConfig, press: int) -> None:
+        self._set("starting", None)
+        link = self._link_factory(cfg.controller)
+        try:
+            link.start()
+        except Exception as e:  # noqa: BLE001 - refused: this press drives nothing
+            detail = getattr(e, "detail", None) or str(e)
+            link.close()
+            with self._lock:
+                self.refused_press = press
+                self.refusals += 1
+            self._set("refused", f"{cfg.controller}: {detail}")
+            self._note(f"drive refused ({cfg.controller}: {detail})", "warn")
+            return
+        self.link, self.armed_press = link, None
+        with self._lock:
+            self.drives += 1
+        self._set("driving", None)
+        self._note(f"driving through {cfg.controller} (base only)")
+
+    def _end(self, why: str, level: str = "info") -> None:
+        link, self.link = self.link, None
+        if link is None:
+            return
+        try:
+            link.send(None, armed=False, arm_seq=self.arm_seq)
+        except Exception:  # noqa: BLE001
+            pass
+        link.stop()                                        # disable: the base coasts; the lease released
+        link.close()
+        self.armed_press = None
+        with self._lock:
+            self.sent = None
+            self.status = "idle" if self.cfg.auto_drive else "off"
+            self.reason = why
+        self._note(f"drive ended: {why} (disabled, released)", level)
+
+    def _set(self, status: str, reason: Optional[str]) -> None:
+        with self._lock:
+            self.status, self.reason = status, reason

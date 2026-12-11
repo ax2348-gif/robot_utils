@@ -331,6 +331,7 @@ class WbcNode:
         self.arm_https: dict = {}              # EE -> the arm's HTTP client (its lease) while enabled
         self.arm_lease_ids: dict = {}
         self.channels: dict = {}               # EE -> ArmChannel while enabled
+        self.base_only = False                 # enabled for the base alone (enable_parts)
         self.base = None
         self.enabled_at = -math.inf
         self.arm_states: dict = {}             # EE -> the arm's latest joint-channel state
@@ -353,7 +354,7 @@ class WbcNode:
         self.disarm_reason: Optional[str] = "not armed yet"
         self.disarms = 0
         self.latch_counts = {"ignored_disarmed": 0, "arm_refused": 0, "arm_far": 0, "limits_ignored": 0,
-                             "clamped": 0, "empty_slot_ees": 0}
+                             "clamped": 0, "empty_slot_ees": 0, "base_only_ees": 0}
         # control tick timing (D): the measured period and compute time, overruns (> 1.5 dt), late ticks (> 3 dt)
         self.tick = {"period_ms": math.nan, "compute_ms": math.nan, "max_period_ms": 0.0, "max_compute_ms": 0.0,
                      "overruns": 0, "late": 0}
@@ -827,6 +828,9 @@ class WbcNode:
         if any(k not in self.buffers for k in ees):      # an empty slot's EE: ignored (counted), the rest applies
             self.latch_counts["empty_slot_ees"] += 1
             ees = {k: v for k, v in ees.items() if k in self.buffers}
+        if ees and self.base_only:                       # enabled for the base alone: EE targets ignored (counted)
+            self.latch_counts["base_only_ees"] += 1
+            ees = {}
         for k, e in ees.items():
             if e.get("frame", "world") != "world":
                 return "frame"                       # world-frame targets only (the owner's decision)
@@ -1042,7 +1046,7 @@ class WbcNode:
                 self._publish(now, out, hold=True, targets=targets, base=base, est_age=est_age)
                 return
             for e in self.ees:
-                if self.armed:
+                if self.armed and not self.base_only:     # base only: the model's arms stay where they are
                     self.q_cmd[e] = self.q_cmd[e] + out.dq[e]
                     self.v_cmd[e] = out.qd[e].copy()
                 else:                                        # disarmed: the arm held at its commanded joints
@@ -1315,15 +1319,17 @@ class WbcNode:
     def _estop_triggered(self, info: EStopInfo) -> None:
         self.events.add(f"E-STOP ({info.source}: {info.reason})", "error")
 
-    def enable(self, token: Optional[str]) -> dict:
+    def enable(self, token: Optional[str], parts=None) -> dict:
         """Take the arm and swerve leases together (rolling back on any failure), enable both, open the arm's
-        joint channel and seed the commanded joints from its state. Blocking."""
+        joint channel and seed the commanded joints from its state. Blocking. ``parts``: None (every part) or
+        ``["base"]`` (the swerve alone; ``enable_parts``)."""
+        base_only = enable_parts(parts, self.ees, (self.swerve_target is None))
         holder = self._enable_begin(token)
         peers = None
         channels: dict = {}
         sts: dict = {}
         try:
-            peers = self._open_peers(holder)
+            peers = self._open_peers(holder, {} if base_only else self.arm_targets)
             for e, http in peers.arm_http.items():         # each arm's joint channel, a first state, its limits
                 lab = self._label(e)
                 channel = ArmChannel(self.arm_sockets.get(e))
@@ -1353,7 +1359,8 @@ class WbcNode:
                 self.state = "disabled"
             raise
         with self.lock:
-            self._enable_finish_locked(peers.arm_http, peers.arm_lease, channels, peers.base, sts, holder)
+            self._enable_finish_locked(peers.arm_http, peers.arm_lease, channels, peers.base, sts, holder,
+                                       base_only=base_only)
         return self.status()
 
     def _enable_begin(self, token: Optional[str]) -> str:
@@ -1371,10 +1378,11 @@ class WbcNode:
             self.state = "enabling"
             return self.lease.info.client if self.lease.info else "anonymous"
 
-    def _open_peers(self, holder: str) -> "Peers":
+    def _open_peers(self, holder: str, arm_targets=None) -> "Peers":
         """The arm's and the swerve's leases, limits, enables, the arm's TCP and gains (applied here)."""
-        peers = open_peers(self.arm_targets, self.swerve_target, self.cfg, f"wbc ({holder})",
-                           {e: len(self.model.arm_q[e]) for e in self.arm_targets}, self.events, self.ctl.kp_source)
+        arm_targets = self.arm_targets if arm_targets is None else arm_targets
+        peers = open_peers(arm_targets, self.swerve_target, self.cfg, f"wbc ({holder})",
+                           {e: len(self.model.arm_q[e]) for e in arm_targets}, self.events, self.ctl.kp_source)
         for e, tcp in peers.tcp.items():
             self.model.set_tcp(e, tcp)
         for e, kp in peers.kp.items():
@@ -1382,10 +1390,11 @@ class WbcNode:
         return peers
 
     def _enable_finish_locked(self, arm_https: dict, arm_leases: dict, channels: dict, base, states: dict,
-                              holder: str) -> None:
+                              holder: str, base_only: bool = False) -> None:
         """Under ``self.lock``: the peers are up (per EE: the arm's HTTP, lease id, joint channel, first state); seed
         the commands (each arm at its measured joints, an EE without an arm at its posture), disarmed, state idle."""
         self.arm_https, self.channels, self.base = dict(arm_https or {}), dict(channels or {}), base
+        self.base_only = bool(base_only)
         self.arm_lease_ids = {e: l for e, l in (arm_leases or {}).items() if e in self.channels}
         self.arm_states = {e: s for e, s in (states or {}).items() if e in self.channels}
         self.q_cmd = {e: (self.arm_states[e].q.copy() if self.arm_states.get(e) is not None
@@ -1405,7 +1414,8 @@ class WbcNode:
         self.enabled_at = self.clock()
         self.holder = holder
         self.state = "idle"
-        leases = (f"arm lease {self.arm_lease_id}" if len(self.arm_targets) <= 1 else
+        leases = ("base only, no arm" if self.base_only else
+                  f"arm lease {self.arm_lease_id}" if len(self.arm_targets) <= 1 else
                   "arm leases " + ", ".join(f"{e} {self.arm_lease_ids.get(e)}" for e in self.arm_targets))
         self.events.add(f"enabled by {holder} ({leases}, swerve lease {base.lease_id if base else None})")
 
@@ -1531,7 +1541,8 @@ class WbcNode:
 
     def status(self) -> dict:
         with self.lock:
-            return {"state": self.state, "enabled": self.enabled, "fault": self.fault, "armed": self.armed}
+            return {"state": self.state, "enabled": self.enabled, "fault": self.fault, "armed": self.armed,
+                    "parts": (["base"] if self.base_only else None) if self.enabled else None}
 
     def state_dict(self) -> dict:
         """The /state document. Only a snapshot of references and scalars is taken under ``self.lock`` (the lock the
@@ -1572,6 +1583,8 @@ class WbcNode:
         a = arms.get(self.primary) or self._arm_snapshot(self.primary, out)
         return dict(
             t=now, state=self.state, enabled=self.enabled, armed=self.armed, disarm_reason=self.disarm_reason,
+            parts=None if not self.enabled else ["base"] if self.base_only else (
+                list(self.ees) + ([] if self.swerve_target is None else ["base"])),
             latch={"arm_seq": self.arm_seq, "arm_seq_seen": self.arm_seq_seen, "arm_floor": self.arm_floor,
                    "disarms": self.disarms, **self.latch_counts},
             tick=dict(self.tick), holder=self.holder, fault=self.fault,
@@ -1708,6 +1721,25 @@ def make_controller(spec, model, cfg, wheels):
     return spec(model, cfg, wheels)
 
 
+def enable_parts(parts, ees, base_empty: bool) -> bool:
+    """An enable's ``parts``: None or every part (each active arm and the base) -> False; ``["base"]`` -> True (the
+    swerve alone: no arm lease or joint channel, EE targets ignored, the model's arms still). Anything else (a subset
+    of the arms) is refused: 422 (RequestError)."""
+    if parts is None:
+        return False
+    if not isinstance(parts, (list, tuple)) or not all(isinstance(p, str) for p in parts):
+        raise RequestError(422, "parts must be a list of part names")
+    want = set(parts)
+    full = set(ees) | ({"base"} if not base_empty else set())
+    if want == full:
+        return False
+    if want == {"base"}:
+        if base_empty:
+            raise RequestError(422, "parts ['base']: the base slot is empty")
+        return True
+    raise RequestError(422, f"parts must be every part {sorted(full)} or ['base'] alone (got {sorted(want)})")
+
+
 def refuse_while_enabled(enabled: bool, state: str, reconfiguring: bool) -> None:
     """Slots change only while disabled (RequestError 409 with the reason otherwise)."""
     if enabled or state in ("enabling", "fault"):
@@ -1799,6 +1831,7 @@ def state_document(sn: dict, now: float, srv: dict) -> dict:
     doc = {
         "state": sn["state"],
         "enabled": sn["enabled"],
+        "parts": sn.get("parts"),
         "armed": sn["armed"],
         "disarm_reason": None if sn["armed"] else sn["disarm_reason"],
         "latch": sn["latch"],

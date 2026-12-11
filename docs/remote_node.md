@@ -4,7 +4,7 @@
 Atom Matrix, `tools/atom_remote/`). Not actuated.
 
 ```bash
-python -m robot_utils.nodes.remote [--name remote] [--device AtomRemote]
+python -m robot_utils.nodes.remote [--name remote] [--device AtomRemote] [--drive-config FILE]
 ```
 
 - **Finding it:** by its HID name in sysfs: the input event node, the hidraw node and the Bluetooth address. While
@@ -36,16 +36,43 @@ for all three axes. Nothing drives from it yet: the state shows the command it w
   limits.
 - **Disengaged** there is no command (`null`), never a zero command standing in for one.
 
+## Driving
+
+`nodes/remote/drive.py`. With **auto-drive** on, the clutch drives the base through a whole-body controller
+(default `ik_teleop`: its base follows only its reference), on its own (no Quest, no page):
+
+- **Press:** lease the controller (client `remote`), `POST /enable {"parts": ["base"]}` (the swerve lease only,
+  docs/wbc.md "Using it"), open a session, arm with a new `arm_seq` (above the session's floor, rising). A refusal
+  (the swerve leased by Quest teleop, an e-stop, the controller down) refuses that press only: nothing moves, the
+  page and the event log say why; the next press tries again. A press is never resumed: each is a new session and
+  arming.
+- **Engaged:** each clutch command goes out as a target datagram with no EE targets and
+  `base: {mode: commanded, velocity: {vx, vy, omega, frame: base, ttl: 0.3}}`: the command times `max_speed` (the
+  translation's norm capped at it) and `max_omega`. The input is event-driven (a still remote sends nothing), so the
+  latest command is repeated every 0.1 s (the controller disarms after 0.25 s without a datagram). The firmware's
+  250 ms watchdog bounds the one case events cannot show: a hung remote with its radio up.
+- **Release or link loss:** as the Quest's X: `armed: false`, `POST /disable` (the base coasts), the lease released.
+  If the controller is disabled on its side meanwhile, the drive ends (until the next press). If the remote node
+  itself dies, the controller's lease lapse disarms it (its hold: the base brakes) until a disable.
+- **Config (durable):** `~/.config/robot_utils/remote.yaml` (`--drive-config`): `auto_drive` (default off),
+  `controller` (an instance name or URL; changes only while not driving), `max_speed` (0.3 m/s, ≤ 1), `max_omega`
+  (0.5 rad/s, ≤ 2). Read at start, written on every change (`POST /drive`, the page). A bad file: defaults with
+  auto-drive off, and `config_error` says why.
+
 | endpoint | what |
 |---|---|
-| `GET /state` | `state`, `error`, `device` (event, hidraw, address, writable, since_s), `link` (connected, connects, losses, last_loss_ago_s), `button` (pressed, presses, releases), `grid` (mask, pixels, cursor, echo, writes, write_errors, last_write_ago_s), `orientation` (quaternion, roll, pitch, yaw, gravity, updates), `clutch` (engaged, command: null or {vx, vy, wz, angles: yaw, tilt_fwd, tilt_right}), `latency` (the grid writes' echo), `keys` (the last 40 key events: t, wall, code, value, dt_ms), `events` |
+| `GET /state` | `state`, `error`, `device` (event, hidraw, address, writable, since_s), `link` (connected, connects, losses, last_loss_ago_s), `button` (pressed, presses, releases), `grid` (mask, pixels, cursor, echo, writes, write_errors, last_write_ago_s), `orientation` (quaternion, roll, pitch, yaw, gravity, updates), `drive` (as `GET /drive`), `clutch` (engaged, command: null or {vx, vy, wz, angles: yaw, tilt_fwd, tilt_right}), `latency` (the grid writes' echo), `keys` (the last 40 key events: t, wall, code, value, dt_ms), `events` |
 | `GET /events` | SSE: `/state` on every change and every second |
+| `GET /drive` | `config`, `config_file`, `config_error`, `status` (off / idle / starting / driving / refused), `reason`, `sent` (the velocity in the last datagram), `arm_seq`, `datagrams`, `drives`, `refusals`, `controller` (its state, parts, armed, disarm_reason, fault; polled at 2 Hz while driving) |
+| `POST /drive` | `{auto_drive?, controller?, max_speed?, max_omega?}`; written to the config file; 422 when invalid |
 | `POST /grid` | `{mask?, toggle?, clear?, echo?}`; 422 for a pixel outside 0..24 or a mask over 25 bits |
 
 The page: the orientation (gravity across the face, the raw heading dial), the clutch (a joystick pad for drive and
-strafe, a bar for the yaw rate; greyed, with a cross and "not engaged — no command", while disengaged), the link, a lamp lit while the button is held with the recent key events and the time between them, the
+strafe, a bar for the yaw rate; greyed, with a cross and "not engaged — no command", while disengaged), the drive
+(the auto-drive switch and config, its status, the controller's latch, the velocity sent), the link, a lamp lit while the button is held with the recent key events and the time between them, the
 grid (click a pixel to toggle it; the echo dot outlined), the event log.
 
 Permissions: the input node gets seat access (`uaccess`) as a joystick; the hidraw node needs
 `tools/atom_remote/70-atom-remote.rules` (sudo, once). Tests: `tests/test_remote_node.py` (a fake device: a pipe and a
-file).
+file), `tests/test_remote_drive.py` (the drive against a fake controller), `tests/test_wbc_sim.py` (the base-only enable
+on both controllers, and the remote driving the sim world's base through ik_teleop).
