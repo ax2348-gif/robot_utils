@@ -80,7 +80,7 @@ def test_a_starts_and_a_b_tap_stops_and_keeps(env):
     assert env.ep.state == "recording"
     start = env.events("episode_start")[-1]
     eid = start["episode"]
-    assert start["detail"] == {"task": "pick the red cube"} and len(eid) == 13 and eid[8] == "-"
+    assert start["detail"] == {"task": "pick the red cube", "controller": "qp_wbc"} and len(eid) == 13 and eid[8] == "-"
     st = env.node.state()
     assert st["episode"] == {"id": eid, "task": "pick the red cube", "t_start": start["t"], "start_seq": start["seq"]}
     assert st["task"] == "pick the red cube"
