@@ -446,3 +446,18 @@ def test_load_the_control_tick_stays_on_time_while_the_server_is_hammered(model,
                   f"({v['n']} ticks, {v['state_requests']} /state requests)")
     assert res["process"]["p99"] <= 15.0, res
     assert res["process"]["late"] == 0, res
+
+
+def test_a_control_stall_while_disabled_is_not_a_fault(rig):
+    """Disabled, nothing held (every node starting at once at boot): a stall past ctl_heartbeat is an event, not the
+    latched fault; enabling afterwards works. A dead control process still faults."""
+    node = rig.node
+    pid = node.ready["pid"]
+    os.kill(pid, signal.SIGSTOP)
+    time.sleep(0.6)
+    os.kill(pid, signal.SIGCONT)
+    wait_for(lambda: any("late" in e["msg"] and "not a fault" in e["msg"] for e in node.events.list()), 2)
+    time.sleep(0.2)
+    assert node.proc_fault is None
+    rig.enable_session()
+    assert rig.state()["enabled"]

@@ -10,7 +10,8 @@ the control process as commands on a datagram socket (answered: an HTTP reply wa
 Python's GIL is per process: whatever runs here (uvicorn, SSE, the 100 Hz stream readers, the sender) never delays
 the control tick, which runs alone in the control process (control_proc.py) at SCHED_FIFO on the robot.
 
-Failure handling: the control process's heartbeat missing for ``ctl_heartbeat`` or the process gone -> a fault here
+Failure handling: the control process's heartbeat missing for ``ctl_heartbeat`` (while enabled or enabling; disabled,
+holding nothing: IDLE_HEARTBEAT_S) or the process gone -> a fault here
 (the base muted, the swerve and the arm disabled and released, an event, /state ``fault``); nothing is restarted: the
 operator restarts the node. The control process holds (disarms) when the server's heartbeat is missing.
 """
@@ -43,6 +44,9 @@ log = logging.getLogger("wbc")
 
 SERVICE_S = 0.01                # the server's service runs on every control tick's "tick" message, at least this often
 
+
+
+IDLE_HEARTBEAT_S = 2.0      # disabled (no lease held downstream): a control heartbeat this late faults; less is noted
 
 class _RingFeed:
     """An ``Upstream``'s output queue: the estimator's / the swerve's rows straight into the control process's
@@ -142,6 +146,7 @@ class ProcNode:
         self._prof_lock = threading.Lock()           # one control-process profile window at a time
         self._closed = False
         self.freeze_heartbeat = False                # tests: a stalled server process, as the control process sees it
+        self._idle_stall = False                     # a late control heartbeat while disabled, noted once
         if self.model is not None:
             self._setup_model()
 
@@ -455,8 +460,21 @@ class ProcNode:
         if self._reconfiguring:                      # a slot change rebuilds the control process's model: no ticks
             return
         age = now - self.shm.beats[ipc.CTL_HB]
-        if age > self.cfg.ctl_heartbeat:
-            self._proc_failed(f"no control process heartbeat for {age:.2f} s")
+        held = self._enabling or self.base is not None or bool(self.arm_https)
+        if held:                                     # the robot's leases held: the strict limit
+            if age > self.cfg.ctl_heartbeat:
+                self._proc_failed(f"no control process heartbeat for {age:.2f} s")
+            return
+        # disabled, nothing held: a stall (every node starting at once at boot) is not a fault; a dead one is
+        if age > max(self.cfg.ctl_heartbeat, IDLE_HEARTBEAT_S):
+            self._proc_failed(f"no control process heartbeat for {age:.2f} s (while disabled)")
+        elif age > self.cfg.ctl_heartbeat:
+            if not self._idle_stall:
+                self._idle_stall = True
+                self.events.add(f"control process heartbeat late ({age:.2f} s) while disabled: not a fault "
+                                f"(nothing held; {IDLE_HEARTBEAT_S:.0f} s would be)", "warn")
+        else:
+            self._idle_stall = False
 
     def _proc_failed(self, reason: str) -> None:
         """The control process is lost: a fault (the base muted, the swerve and the arm disabled and released),

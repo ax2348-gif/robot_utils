@@ -61,7 +61,8 @@ stale`. Neither a shorter switch interval nor higher thresholds fixed it: the GI
 - **Failures.** The control process watches the server's heartbeat: missing for `srv_heartbeat` (0.5 s) → disarm and
   hold (arm at its commanded joints, base braking to zero), the arm channel kept alive (the arm's own watchdog
   semantics), no arming until it is back (then still disarmed: a new press). The server watches the control
-  process's: missing for `ctl_heartbeat` (0.2 s), or the process gone → **fault** (an event; the base muted; the
+  process's: missing for `ctl_heartbeat` (0.2 s) while enabled or enabling (2 s while disabled, holding nothing: a
+  startup stall with every node starting at once at boot is an event, not a fault), or the process gone → **fault** (an event; the base muted; the
   swerve and the arm disabled and released; `/state` `state: fault`, `fault: <reason>`; every request needing the
   control process answers 503). **Nothing restarts automatically: the operator restarts the node.** The server's
   process gone → the control process ends (the joint channel's bye). Node shutdown stops it cleanly.
