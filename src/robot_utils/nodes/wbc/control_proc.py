@@ -479,7 +479,8 @@ class ControlCore(WbcNode):
         self.receiver.poll()               # datagrams sent before the enable count as seen, never arm (as in-process)
         with self.lock:
             self._enable_finish_locked({}, {e: a.get("lease") for e, a in (d.get("arms") or {}).items()},
-                                       p["channels"], p["base"], p["st"], d["holder"])
+                                       p["channels"], p["base"], p["st"], d["holder"],
+                                       base_only=bool(d.get("base_only")))
         self._tick_prev = None             # the enable's ticks were not late
         self.write_snapshot()
         limits = {e: dict(ch.limits) for e, ch in p["channels"].items()}

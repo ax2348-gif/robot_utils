@@ -16,6 +16,13 @@ from .node import PIXELS, RemoteNode
 __version__ = "0.1.0"
 
 
+class DriveIn(BaseModel):
+    auto_drive: Optional[bool] = Field(None, description="the clutch leases and enables the controller (base only)")
+    controller: Optional[str] = Field(None, description="the controller node: an instance name or URL")
+    max_speed: Optional[float] = Field(None, description="m/s at full tilt (body frame)")
+    max_omega: Optional[float] = Field(None, description="rad/s at a full turn")
+
+
 class GridIn(BaseModel):
     mask: Optional[int] = Field(None, description=f"the whole grid: a {PIXELS}-bit mask (bit i = pixel i, row-major "
                                                   "from the top-left)")
@@ -60,6 +67,21 @@ def create_app(node: RemoteNode, start: bool = True) -> FastAPI:
     async def post_grid(body: GridIn):
         try:
             return node.set_grid(mask=body.mask, toggle=body.toggle, clear=body.clear, echo=body.echo)
+        except ValueError as e:
+            raise RequestError(422, str(e)) from None
+
+    @app.get("/drive", tags=["drive"], summary="Auto-drive: the config (durable), status, the controller's state")
+    async def get_drive():
+        if node.drive is None:
+            raise RequestError(404, "this node runs without auto-drive")
+        return node.drive.doc()
+
+    @app.post("/drive", tags=["drive"], summary="Change the auto-drive config (written to its file)")
+    async def post_drive(body: DriveIn):
+        if node.drive is None:
+            raise RequestError(404, "this node runs without auto-drive")
+        try:
+            return node.drive.set_config(body.model_dump(exclude_none=True))
         except ValueError as e:
             raise RequestError(422, str(e)) from None
 

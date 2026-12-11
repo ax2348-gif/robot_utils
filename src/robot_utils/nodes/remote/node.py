@@ -107,9 +107,10 @@ class RemoteNode:
     def __init__(self, name: str = "remote", device: str = DEVICE_NAME,
                  find: Callable[[str], Optional[dict]] = find_device, grab: Callable[[int], None] = grab,
                  setup: Callable[[int], None] = no_fuzz,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, drive=None):
         self.name, self.device_name = name, device
         self._find, self._grab, self._setup, self.clock = find, grab, setup, clock
+        self.drive = drive                      # drive.Drive (auto-drive) or None: told every clutch change
         self.hub = RowHub(1)                                    # state changes only
         self.events = EventLog(50, on_add=self.hub.state_changed)
         self.keys: deque = deque(maxlen=KEYS_KEPT)
@@ -144,6 +145,8 @@ class RemoteNode:
     # -- lifecycle ---------------------------------------------------------------------------------
 
     def start(self) -> None:
+        if self.drive is not None:
+            self.drive.start()
         self._thread = threading.Thread(target=self._run, name="remote-device", daemon=True)
         self._thread.start()
 
@@ -152,6 +155,8 @@ class RemoteNode:
         self._wake()
         if self._thread is not None:
             self._thread.join(timeout=3)
+        if self.drive is not None:
+            self.drive.close()                  # ends a drive in progress (disable, release)
 
     def _wake(self) -> None:
         try:
@@ -200,6 +205,7 @@ class RemoteNode:
                          "write_errors": self.write_errors,
                          "last_write_ago_s": round(now - self.last_write, 2) if self.last_write else None},
                 "orientation": self._orientation(),
+                "drive": None if self.drive is None else self.drive.doc(),
                 "clutch": {"engaged": self.clutch.engaged,
                            "command": self.clutch.command([v / 32767.0 for v in self.quat])},
                 "latency": {"last_ms": self.latencies[-1] if self.latencies else None,
@@ -208,6 +214,14 @@ class RemoteNode:
                             "in_flight": len(self.sent), "in_flight_max": self.backlog_max,
                             "echo_seq": self.echo_seq, "seq": self.seq},
                 "keys": list(self.keys), "events": self.events.list(), "t": now}
+
+    def _tell_drive(self) -> None:
+        if self.drive is None:
+            return
+        with self._lock:
+            cmd = self.clutch.command([v / 32767.0 for v in self.quat])
+            press = self.presses
+        self.drive.update(cmd, press)
 
     def _orientation(self) -> dict:
         o = orientation([v / 32767.0 for v in self.quat])
@@ -280,6 +294,7 @@ class RemoteNode:
                 self.dev, self.writable = None, False
                 self.clutch.release()
                 self._engage = False
+            self._tell_drive()                          # a lost link is a release
             self.hub.state_changed()
 
     def _keys(self, data: bytes, hr: Optional[int]) -> None:
@@ -327,6 +342,7 @@ class RemoteNode:
         if moved:
             with self._lock:
                 self.quat_updates += 1
+        self._tell_drive()
         if engaged:
             self.events.add("clutch engaged")
         if released:
