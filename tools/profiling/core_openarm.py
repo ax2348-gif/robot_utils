@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""The core test on the OpenArm stack (run on the Mac): run_core.sh's method for arm_left / arm_right / ik_teleop, with
+"""The core test on the OpenArm stack (run on the Mac): run_core.sh's method for arm_left / arm_right / ik_wbc, with
 the operator's live teleop as the load (no pi_arm_factor.py: this sends no command). Nothing is recorded or written
 on the Pi:
 
   python3 tools/profiling/core_openarm.py OUT [LABEL] [SECONDS]
 
 1. Every node's state from the Mac (over the robot LAN): health, the teleop's armed state, and the loops' own tick
-   counters (arm_left, arm_right, swerve: latest.tick / latest.t_tick; ik_teleop: its tick period and compute
+   counters (arm_left, arm_right, swerve: latest.tick / latest.t_tick; ik_wbc: its tick period and compute
    time; overruns).
 2. full_rate_consumer.py here: one full-rate consumer of every stream (the head camera's colour + depth + IMU, the
    wrist camera if it runs, arm_left, arm_right, swerve, estimator) for SECONDS + 15 s: rates, MB/s, frames and rows
@@ -27,9 +27,9 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROBOT = os.environ.get("ROBOT", "http://192.168.8.209")
-LOOPS = ("arm_left", "arm_right", "swerve", "ik_teleop")
+LOOPS = ("arm_left", "arm_right", "swerve", "ik_wbc")
 ROWS = ("arm_left", "arm_right", "swerve", "estimator")
-NODES = ("camera", "wrist_camera", "arm_left", "arm_right", "swerve", "estimator", "description", "ik_teleop",
+NODES = ("camera", "wrist_camera", "arm_left", "arm_right", "swerve", "estimator", "description", "ik_wbc",
          "quest_teleop", "power")
 
 
@@ -49,12 +49,12 @@ def ticks():
         ov = (s.get("tick") or {}).get("overruns", s.get("overruns", lat.get("overruns")))
         tk = s.get("tick") or {}
         out[n] = {"tick": lat.get("tick"), "t_tick": lat.get("t_tick"), "overruns": ov, "loop_hz": s.get("loop_hz"),
-                  "period_ms": tk.get("period_ms"), "compute_ms": tk.get("compute_ms")}   # ik_teleop: no tick counter
+                  "period_ms": tk.get("period_ms"), "compute_ms": tk.get("compute_ms")}   # ik_wbc: no tick counter
     return out
 
 
 def teleop():
-    s = get("nodes/ik_teleop/state")
+    s = get("nodes/ik_wbc/state")
     return {"state": s.get("state"), "armed": s.get("armed")}
 
 
@@ -92,7 +92,7 @@ def main():
             hz = None
         new_ov = None if a["overruns"] is None or b["overruns"] is None else b["overruns"] - a["overruns"]
         loops[n] = {"rate_hz": None if hz is None else round(hz, 2), "new_overruns": new_ov}
-        if b.get("period_ms"):                       # the node's own recent tick period / compute (ik_teleop)
+        if b.get("period_ms"):                       # the node's own recent tick period / compute (ik_wbc)
             loops[n].update(period_ms=b["period_ms"], compute_ms=b["compute_ms"])
     try:
         consumer = json.load(open(cons_json))

@@ -1,30 +1,30 @@
-# IK teleop node (`ik_teleop`)
+# IK whole-body control node (`ik_wbc`)
 
-`python -m robot_utils.nodes.ik_teleop` runs the split IK teleop (docs/plans/split_ik_teleop_v1.md) beside the WBC:
+`python -m robot_utils.nodes.ik_wbc` runs the split IK teleop (docs/plans/split_ik_teleop_v1.md) beside the WBC:
 **the base follows only the client's base reference** (head walking, sticks), **each arm tracks its world target by
-IK on top of the base pose**, which the arm cannot move. The controller is `ik_teleop/control.py` (`IkController`,
+IK on top of the base pose**, which the arm cannot move. The controller is `ik_wbc/control.py` (`IkController`,
 Anvil's documented DLS IK, the walk at the hand's speed + a floor, the two elbow modes; tests
-`tests/test_ik_teleop_control.py`). quest_teleop drives either node (its page: **controller**,
+`tests/test_ik_wbc_control.py`). quest_teleop drives either node (its page: **controller**,
 docs/quest_teleop_node.md "The controller").
 
 ```bash
-python -m robot_utils.nodes.ik_teleop                       # instance ik_teleop, UDP 127.0.0.1:9411
-python -m robot_utils.nodes.ik_teleop --udp-host 192.168.8.209 --robot openarm_bimanual
+python -m robot_utils.nodes.ik_wbc                       # instance ik_wbc, UDP 127.0.0.1:9411
+python -m robot_utils.nodes.ik_wbc --udp-host 192.168.8.209 --robot openarm_bimanual
 ```
 
 Options: the WBC's instance and socket ones only: `--model`, `--robot`, `--arm`, `--swerve`, `--estimator`,
 `--empty`, `--udp-host`, `--udp-port` (default **9411**; the WBC's is 9410), `--control process|thread`, `--name`,
 `--port`. **No tuning flags**: the IK settings are the API / page (below); the WBC's `Config` keys (caps, timeouts,
 gains the plumbing uses) are `/config`, as on the WBC. On macOS the sim's lenient stall limits apply (the WBC's
-`--timing auto`). Registered in `frontend/nodes.yaml` and `nodes/sim/stack_nodes.yaml` as `ik_teleop`; the sim
-stack starts it after the WBC (`DEFAULT_NODES`; with `--wbc-udp-port N` its port is N + 1).
+`--timing auto`). Registered in `frontend/nodes.yaml` and `nodes/sim/stack_nodes.yaml` as `ik_wbc` (`ik_teleop` before 2026-12); the
+sim stack starts it after `qp_wbc` (`DEFAULT_NODES`; with `--qp-wbc-udp-port N` its port is N + 1).
 
 ## The WBC's node, another controller
 
 The node is the WBC's framework unchanged (`WbcNode`, `ProcNode`, the control process `ControlCore`, the server
 `create_app`, docs/wbc.md), with `IkController` plugged in through the WBC's hooks:
 
-- **the controller factory**: `controller` (a dotted path, `robot_utils.nodes.ik_teleop.control:IkController`;
+- **the controller factory**: `controller` (a dotted path, `robot_utils.nodes.ik_wbc.control:IkController`;
   default None = the QP) passes `ProcNode` → the control process's params → `ControlCore` → `WbcNode._setup_control`
   (`wbc.node.make_controller`);
 - **controller settings**: `ctl_settings` (applied whenever the controller is built, a slot change too) and
@@ -37,8 +37,8 @@ So the **client contract is the WBC's** (docs/wbc.md "Using it"): `/lease`, `/en
 together), `/disable`, `/session`, `/hints`, `/disarm`, `/estop` (+ `/estop/clear`), `/slots`, `/state`, `/stream`,
 `/fields`, `/config`; the datagrams (target, chunk, alive; `armed` / `arm_seq`, `est_reset`, the `swivel` block), the
 armed latch with its arming far-check, staleness, the holds and stop paths; the same stream columns (the QP-only ones
-carry what the IK fills: `solves` = IK iterations, `manip` / `reach` NaN). The WBC and ik_teleop exclude each other
-through the arm and swerve leases: one is enabled at a time. `tests/test_ik_teleop_node.py` runs the contract tests
+carry what the IK fills: `solves` = IK iterations, `manip` / `reach` NaN). The WBC and ik_wbc exclude each other
+through the arm and swerve leases: one is enabled at a time. `tests/test_ik_wbc_node.py` runs the contract tests
 against both.
 
 The elbow: `elbow_mode` **humanlike** (default) uses the WBC's human-like swivel model **plus the operator's elbow
@@ -90,20 +90,20 @@ Ours runs at 100 Hz (theirs 500): `rest_gain_match` keeps their posture time con
   gains and gravity scales (the arm node's profile). `GET` lists them under `presets`.
 - `POST /ik/settings` (any subset, no lease): **only while disabled** (409 while enabled or enabling); 422 with the
   reason when invalid (nothing changes); applied by the control process's controller, then saved.
-- **Persisted** in `~/.local/share/robot_utils/ik_teleop/settings.json` (loaded at start over the defaults; a bad
-  file: the defaults, `load_error`).
-- `/state` adds `controller: "ik_teleop"` and `ik` (`elbow_mode`, `elbow_hint`, `settings`, `load_error`, `core`:
+- **Persisted** in `~/.local/share/robot_utils/ik_wbc/settings.json` (loaded at start over the defaults; a bad
+  file: the defaults, `load_error`). The old `ik_teleop/` dir moves there once, when `ik_wbc/` does not exist.
+- `/state` adds `controller: "ik_wbc"` and `ik` (`elbow_mode`, `elbow_hint`, `settings`, `load_error`, `core`:
   `controller_info`, which numeric path runs: "The compiled core").
 
 ## The page
 
 The WBC's page (state, plots, control, slots, config) with an **IK settings** card: the elbow mode selector, rest_q
 per arm in degrees (their limits in the tooltip), the other settings, Apply / Revert (disabled while enabled), and the
-"our reading" notes. `/meta` kind `ik_teleop`.
+"our reading" notes. `/meta` kind `ik_wbc`.
 
 ## Code
 
-`src/robot_utils/nodes/ik_teleop/`: `control.py` (the controller), `nbcore.py` (its numba kernels: "The compiled
+`src/robot_utils/nodes/ik_wbc/`: `control.py` (the controller), `nbcore.py` (its numba kernels: "The compiled
 core"), `node.py` (`IkProcNode` / `IkThreadNode`: the WBC's node classes with the IK settings), `server.py` (the
 WBC's app + `/ik/settings`, its page, `/meta`, `/health`), `page.py` (the WBC's page + the settings card),
 `__main__.py`.
@@ -140,7 +140,7 @@ differ), `fallbacks` (kernel calls that raised and ran the pure path instead), `
   `nbcore.py` recompiles once, at the next controller construction (the control process's start or a slot change:
   before any tick; the start timeout is 60 s). Mac (M-series): cold 6.9 s, cached 0.15-0.3 s (import numba 0.1 s),
   a second controller in the process 0.02-0.06 s (the check).
-- **Measured** (Mac, `tests/test_ik_teleop_control.py`'s replay, the controller's step alone, both arms, per arm and
+- **Measured** (Mac, `tests/test_ik_wbc_control.py`'s replay, the controller's step alone, both arms, per arm and
   tick, best of 7 x 600 ticks): in reach 293 -> 147 us (-50 %), out of reach (0.5 m) 598 -> 212 us (-65 %),
   bit-identical. The Pi is not measured yet.
 - **fastmath** (same replay): off -25 % / -64 % (that run's pure path 295 / 901 us), `{'contract', 'arcp', 'nsz'}`

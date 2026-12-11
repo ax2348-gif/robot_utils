@@ -42,7 +42,7 @@ Do it with the robot disabled and the arm supported. Afterwards each of the four
 - It only orders threads: a loop still waits for Python's interpreter lock when an HTTP handler
   of the same node holds it in one long C call. If late ticks remain, that is the cause.
 - `ROBOT_UTILS_RT=0` in a node's environment switches it off.
-- Where a real-time loop's CPU goes: `GET /debug/profile?process=control` on the arm, wbc and ik_teleop
+- Where a real-time loop's CPU goes: `GET /debug/profile?process=control` on the arm, qp_wbc and ik_wbc
   (docs/nodes.md "Debug: stack sampling"). For its window the control process gets a second thread at SCHED_FIFO 1
   and a 0.1 ms GIL switch interval; each sample briefly holds the GIL the loop needs.
 - The kernel keeps 5 % of each second for normal threads (`sched_rt_runtime_us`), so a loop that

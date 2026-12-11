@@ -63,8 +63,8 @@ canvas.ru-plot{width:100%;height:70px}
     <div class="ru-card" data-panel="teleop" data-role="control"><b>Teleop</b>
       <div class="ctl"><button class="ru live" id="start">Start</button><button class="ru" id="stop">Stop</button>
         <span class="ru-muted" id="sending"></span></div>
-      <div class="ctl" title="Which controller teleop drives: auto = the one running (both: the last choice, else the WBC). Running, a switch happens only while disarmed and outside an episode; it stays disarmed (Y arms).">controller
-        <button class="ru" data-ctl="auto">Auto</button><button class="ru" data-ctl="wbc">WBC</button><button class="ru" data-ctl="ik_teleop">IK teleop</button>
+      <div class="ctl" title="Which controller teleop drives: auto = the one running (both: the last choice, else the QP WBC). Running, a switch happens only while disarmed and outside an episode; it stays disarmed (Y arms).">controller
+        <button class="ru" data-ctl="auto">Auto</button><button class="ru" data-ctl="qp_wbc">QP WBC</button><button class="ru" data-ctl="ik_wbc">IK WBC</button>
         <span class="ru-muted" id="ctlnote"></span></div>
       <div class="ctl"><button class="ru" id="mode3">Third person</button><button class="ru" id="mode1">First person</button>
         <span class="ru-muted" id="modenote">applies from the next grip</span></div>

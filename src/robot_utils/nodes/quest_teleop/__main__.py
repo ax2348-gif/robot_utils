@@ -21,7 +21,7 @@ from ..common.serve import add_serve_args, serve
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--wbc", default="wbc", help="WBC node: instance name (its unix sockets) or URL")
+    p.add_argument("--wbc", default="qp_wbc", help="the QP WBC node: instance name (its unix sockets) or URL")
     # deprecated, ignored: the robot is the WBC's (its slots map the hands, name the e-stop's targets and the recording's
     # robot); accepted so older registries still start the node
     p.add_argument("--robot", default=None, help=argparse.SUPPRESS)

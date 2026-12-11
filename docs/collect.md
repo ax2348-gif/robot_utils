@@ -32,9 +32,9 @@ python -m robot_utils.collect cut ~/data/20261121-143000 --pre-roll 0.5 --post-r
 | `--robot` | (required) | the frontend, e.g. `http://botcore` (every path is `<robot>/nodes/...`); `local`: the nodes of this machine over their unix sockets, no frontend (session.json says `http://localhost`) |
 | `--out` | (required) | parent directory; the session is `<out>/<YYYYMMDD-HHMMSS>` (`--name` overrides) |
 | `--task` | (required) | `POST /nodes/quest_teleop/task {"text"}` before anything else: the task of the next episodes |
-| `--streams` | `camera/color,wrist_camera/color,camera/imu/stream,arm/stream,swerve/stream,estimator/stream,wbc/stream,quest_teleop/oplog/stream` | what to record (`camera/imu/stream`: the chassis camera's ~100 Hz IMU records, attitude and mean acceleration; cheap); by default `arm/stream` is each arm of `--robot-profile` (a bimanual robot: `arm_left/stream,arm_right/stream`, files `arm_left.bin`, `arm_right.bin`) |
+| `--streams` | `camera/color,wrist_camera/color,camera/imu/stream,arm/stream,swerve/stream,estimator/stream,qp_wbc/stream,quest_teleop/oplog/stream` | what to record (`camera/imu/stream`: the chassis camera's ~100 Hz IMU records, attitude and mean acceleration; cheap); by default `arm/stream` is each arm of `--robot-profile` (a bimanual robot: `arm_left/stream,arm_right/stream`, files `arm_left.bin`, `arm_right.bin`) |
 | `--robot-profile` | `$ROBOT_UTILS_ROBOT`, else `rebot` | the robot profile (`src/robot_utils/robots/`) whose arms the default streams record |
-| `--batch-ms` | `50` | the row streams (`<node>/stream`: arm, swerve, estimator, wbc) in batches this long: the same rows and timestamps, far fewer records, packets and wakeups on the robot (measured 2026-11-22: the Pi near its CPU limit with the full stack plus a recorder). `0` = every row on its own, for a consumer that acts on them live (a policy run) |
+| `--batch-ms` | `50` | the row streams (`<node>/stream`: arm, swerve, estimator, qp_wbc) in batches this long: the same rows and timestamps, far fewer records, packets and wakeups on the robot (measured 2026-11-22: the Pi near its CPU limit with the full stack plus a recorder). `0` = every row on its own, for a consumer that acts on them live (a policy run) |
 | `--start-teleop` | off | `POST /nodes/quest_teleop/start` once recording runs (a 409 ends the session with the WBC's reason) |
 | `--stop-teleop` | off | `POST /nodes/quest_teleop/stop` on Ctrl-C (the node aborts an open episode itself) |
 | `--rotate` | `512M` | start the stream's next file past this size |
@@ -62,7 +62,7 @@ from `/state`'s fields). Then every stream is opened, and teleop is started if a
 **Status** (stderr, every `--status-every` s, and at the end):
 
 ```
-[collect 00:12:31] | in episode 20261121-0007 8.3 s | 6 kept 1 aborted | camera.color 10/s, wrist_camera.color 10/s, arm 100/s, swerve 100/s, estimator 100/s, wbc 100/s, quest_teleop.oplog 144/s gaps 1 | 2301 MB
+[collect 00:12:31] | in episode 20261121-0007 8.3 s | 6 kept 1 aborted | camera.color 10/s, wrist_camera.color 10/s, arm 100/s, swerve 100/s, estimator 100/s, qp_wbc 100/s, quest_teleop.oplog 144/s gaps 1 | 2301 MB
 ```
 
 `recording` instead of `in episode` between episodes; rates are rows/s for rows streams, records/s otherwise;
@@ -90,7 +90,7 @@ seen on the operator stream), and `session.json` gets the stop time, reason and 
 ```
 
 `<name>` is the spec with a trailing `/stream` dropped and `/` -> `.`: `camera.color`, `wrist_camera.color`,
-`camera.imu`, `arm`, `swerve`, `estimator`, `wbc`, `quest_teleop.oplog`, `sim.scene3d`.
+`camera.imu`, `arm`, `swerve`, `estimator`, `qp_wbc` (`wbc` before 2026-12; the browser reads either), `quest_teleop.oplog`, `sim.scene3d`.
 
 **Stream files** are what the node sent, byte for byte (record framing of docs/nodes.md "Streams"), so
 `common.protocol.iter_records` / `iter_rows` read them, concatenated or one by one. Two additions, both whole
@@ -145,7 +145,7 @@ appearance): the rigid scenes its `scene3d` records name, copied (hard-linked) t
 
 | stream | record | field |
 |---|---|---|
-| `arm`, `swerve`, `wbc` | `rows` | `t_tick` (the control tick's start; per row) |
+| `arm`, `swerve`, `qp_wbc` | `rows` | `t_tick` (the control tick's start; per row) |
 | `estimator` | `rows` | `t` (the sample time, docs/estimator_node.md) |
 | other rows streams | `rows` / `imu` | the first of `t_tick`, `t`, `t_sensor`, `t_end`, `t_capture` the schema has (NaN falls back to the next) |
 | `camera.color`, `wrist_camera.color` | `frame` | `t_sensor` (camera timestamp mapped by the SDK ≈ capture instant, docs/orbbec_node.md); `t_capture` (SDK receipt) when `t_sensor` is null |

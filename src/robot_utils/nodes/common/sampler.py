@@ -19,7 +19,7 @@ intervals are jittered, 0.5-1.5 periods, so a periodic control loop is not alway
 - ``sample_ms``: how long each sample took (about how long it held the GIL: its cost to the other threads), and
   ``aggregate_ms``: building the report at the end (once); ``process`` and ``hz``.
 
-``process=control`` samples a proc node's control process instead (the arm's and the WBC's / ik_teleop's process
+``process=control`` samples a proc node's control process instead (the arm's and the WBC's / ik_wbc's process
 mode; their ``create_app`` sets ``app.state.control_profile``; any other node: 404): the server sends a
 ``profile`` command on the port; there ``ControlSampler`` runs the window in its own thread (``profile-sampler``:
 the control loop never waits for it), writes the report to a shared slot and replies; the HTTP request waits up

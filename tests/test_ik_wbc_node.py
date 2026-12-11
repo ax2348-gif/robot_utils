@@ -1,4 +1,4 @@
-"""The ik_teleop node (docs/ik_teleop.md): the WBC's client contract run against both nodes (the armed latch, the
+"""The ik_wbc node (docs/ik_wbc.md): the WBC's client contract run against both nodes (the armed latch, the
 arming far-check, staleness, the stop paths, the e-stop; lockstep against the fake arm, tests/wbc_fakes.py), the WBC's
 generic controller hook, the IK settings API (persisted, 409 while enabled, 422 when invalid, the control process's
 controller configured), and the quest_teleop controller selector (auto, the persisted choice, switching only while
@@ -16,8 +16,8 @@ import pytest
 from helpers import Clock, serve, stop, wait_for
 from wbc_fakes import FakeArm
 from robot_utils.nodes.common.lease import RequestError
-from robot_utils.nodes.ik_teleop.control import IkController, IkSettings
-from robot_utils.nodes.ik_teleop.node import SETTINGS_FILE, IkProcNode, IkThreadNode
+from robot_utils.nodes.ik_wbc.control import IkController, IkSettings
+from robot_utils.nodes.ik_wbc.node import SETTINGS_FILE, IkProcNode, IkThreadNode
 from robot_utils.nodes.wbc.controller import QPController
 from robot_utils.nodes.wbc.model import EESpec, WbcModel, arm_config_limits, fetch_urdf
 from robot_utils.nodes.wbc.node import WbcNode, make_controller
@@ -91,14 +91,14 @@ class Rig:
 def _make(kind, model, d, clock, url):
     kw = dict(arm=url, swerve=None, estimator=None, clock=clock, udp_host="127.0.0.1", udp_port=0,
               unix_socket=d + "/t.sock", arm_socket=d + "/arm.joint.sock")
-    if kind == "ik_teleop":
+    if kind == "ik_wbc":
         return IkThreadNode(model, data_dir=d + "/data", **kw)
     return WbcNode(model, **kw)
 
 
-@pytest.fixture(params=["wbc", "ik_teleop"])
+@pytest.fixture(params=["qp_wbc", "ik_wbc"])
 def rig(request, model):
-    """The same client contract against the WBC and ik_teleop (a drift between them fails here)."""
+    """The same client contract against the WBC and ik_wbc (a drift between them fails here)."""
     d = tempfile.mkdtemp(prefix="ikn")
     arm = FakeArm(d + "/arm.joint.sock")
     arm.report_qd = True                    # the step limiter's speed-ups follow the arm's measured velocity
@@ -120,8 +120,8 @@ def rig(request, model):
 # -- the client contract, against both ---------------------------------------------------------------------------
 
 def test_the_controller_in_the_loop(rig):
-    assert isinstance(rig.node.ctl, IkController if rig.kind == "ik_teleop" else QPController)
-    assert (type(rig.node.ctl) is QPController) == (rig.kind == "wbc")
+    assert isinstance(rig.node.ctl, IkController if rig.kind == "ik_wbc" else QPController)
+    assert (type(rig.node.ctl) is QPController) == (rig.kind == "qp_wbc")
 
 
 def test_enabled_is_disarmed_and_targets_are_ignored(rig):
@@ -269,8 +269,8 @@ def test_make_controller_default_class_and_dotted_path(model):
     w, cfg = [(m.x, m.y) for m in MODULES], make_config({})
     assert type(make_controller(None, model, cfg, w)) is QPController
     assert isinstance(make_controller(IkController, model, cfg, w), IkController)
-    assert isinstance(make_controller("robot_utils.nodes.ik_teleop.control:IkController", model, cfg, w), IkController)
-    assert isinstance(make_controller("robot_utils.nodes.ik_teleop.control.IkController", model, cfg, w), IkController)
+    assert isinstance(make_controller("robot_utils.nodes.ik_wbc.control:IkController", model, cfg, w), IkController)
+    assert isinstance(make_controller("robot_utils.nodes.ik_wbc.control.IkController", model, cfg, w), IkController)
 
 
 def test_the_qp_has_no_settings_of_its_own(model):
@@ -308,7 +308,7 @@ def test_settings_doc_defaults_and_notes(iknode):
     assert d["editable"] and d["notes"]["ours"] and d["notes"]["source"] and "ignored" in d["elbow_hint"]
     assert d["arms"]["arm"]["dof"] == 6 and len(d["arms"]["arm"]["lo"]) == 6
     st = iknode.node.state_dict()
-    assert st["controller"] == "ik_teleop" and st["ik"]["elbow_mode"] == "anvil"
+    assert st["controller"] == "ik_wbc" and st["ik"]["elbow_mode"] == "anvil"
     core = st["controller_info"]                     # which numeric path runs (control.Core.info): numba if it imports
     assert st["ik"]["core"] == core and core["core"] == ("numba" if _has_numba() else "numpy"), core
     assert core["core"] == "numba" and core["fallbacks"] == 0 or core["why"]
@@ -352,7 +352,7 @@ def test_settings_change_only_while_disabled(iknode):
                                  {"rest_q": {"arm": [9.0, 0, 0, 0, 0, 0]}}, {"damping_lambda_sq": 0.0}])
 def test_invalid_settings_are_refused_with_the_reason(iknode, bad):
     from fastapi.testclient import TestClient
-    from robot_utils.nodes.ik_teleop.server import create_app
+    from robot_utils.nodes.ik_wbc.server import create_app
     with TestClient(create_app(iknode.node, start=False)) as c:
         r = c.post("/ik/settings", json=bad)
         assert r.status_code == 422, r.text
@@ -361,11 +361,11 @@ def test_invalid_settings_are_refused_with_the_reason(iknode, bad):
 
 def test_http_routes_page_meta_and_409(iknode):
     from fastapi.testclient import TestClient
-    from robot_utils.nodes.ik_teleop.server import create_app
+    from robot_utils.nodes.ik_wbc.server import create_app
     with TestClient(create_app(iknode.node, start=False)) as c:
-        assert "IK teleop" in c.get("/").text and "ikapply" in c.get("/").text
-        assert c.get("/meta").json()["kind"] == "ik_teleop"
-        assert c.get("/health").json()["node"] == "ik_teleop"
+        assert "IK whole-body control" in c.get("/").text and "ikapply" in c.get("/").text
+        assert c.get("/meta").json()["kind"] == "ik_wbc"
+        assert c.get("/health").json()["node"] == "ik_wbc"
         assert c.post("/ik/settings", json={"vel_ff": 0.5}).json()["settings"]["vel_ff"] == 0.5
         tok = c.post("/lease", json={"client": "t"}).json()["token"]
         assert c.post("/enable", headers={"X-Lease-Token": tok}).status_code == 200
@@ -385,7 +385,7 @@ def test_the_control_process_controller_is_configured(model, tmp_path):
     arm = FakeArm(d + "/arm.joint.sock")
     arm.report_qd = True                    # the step limiter's speed-ups follow the arm's measured velocity
     aurl, asrv, ath = serve(arm.app)
-    from robot_utils.nodes.ik_teleop.server import create_app
+    from robot_utils.nodes.ik_wbc.server import create_app
     node = IkProcNode(model=model, data_dir=str(data), arm=aurl, swerve=None, estimator=None, udp_host="127.0.0.1",
                       udp_port=0, unix_socket=d + "/t.sock", arm_socket=d + "/arm.joint.sock")
     app = create_app(node)
@@ -421,8 +421,8 @@ from quest_teleop.fake_headset import FakeHeadsetServer  # noqa: E402 (tools/, v
 
 @pytest.fixture
 def two(tmp_path, tmp_sock_dir):
-    """Two fake controllers (a WBC and an ik_teleop: the same contract), the fake headset, the node (thread mode)."""
-    fakes = {k: FakeWbc(unix_path=os.path.join(tmp_sock_dir, f"{k}.t.sock")) for k in ("wbc", "ik_teleop")}
+    """Two fake controllers (a WBC and an ik_wbc: the same contract), the fake headset, the node (thread mode)."""
+    fakes = {k: FakeWbc(unix_path=os.path.join(tmp_sock_dir, f"{k}.t.sock")) for k in ("qp_wbc", "ik_wbc")}
     srvs = {k: serve(f.app) for k, f in fakes.items()}
     for f in fakes.values():
         f.row["state"] = 2.0
@@ -430,7 +430,7 @@ def two(tmp_path, tmp_sock_dir):
     data = tmp_path / "qdata"
 
     def make(**kw):
-        n = QuestTeleopNode(srvs["wbc"][0], ik_teleop=srvs["ik_teleop"][0], quest_host="127.0.0.1",
+        n = QuestTeleopNode(srvs["qp_wbc"][0], ik_wbc=srvs["ik_wbc"][0], quest_host="127.0.0.1",
                             quest_port=headset.port, ssh_host="quest", ar="off", wait=1.0, data_dir=str(data),
                             route_select=None, **kw)
         return n
@@ -447,73 +447,83 @@ def two(tmp_path, tmp_sock_dir):
 
 def test_auto_picks_the_one_running_then_the_last_choice(two):
     node = two["node"]
-    stop((two["srvs"]["ik_teleop"][1], two["srvs"]["ik_teleop"][2]))      # only the WBC answers
-    assert node.resolve_controller(node.probe_controllers()) == ("wbc", "auto: the only one running")
-    two["srvs"]["ik_teleop"] = serve(two["fakes"]["ik_teleop"].app)
-    node.controllers["ik_teleop"] = two["srvs"]["ik_teleop"][0]
-    assert node.resolve_controller(node.probe_controllers())[0] == "wbc"       # both, no choice yet
-    two["http"].post("/controller", json={"use": "ik_teleop"}).raise_for_status()
+    stop((two["srvs"]["ik_wbc"][1], two["srvs"]["ik_wbc"][2]))      # only the WBC answers
+    assert node.resolve_controller(node.probe_controllers()) == ("qp_wbc", "auto: the only one running")
+    two["srvs"]["ik_wbc"] = serve(two["fakes"]["ik_wbc"].app)
+    node.controllers["ik_wbc"] = two["srvs"]["ik_wbc"][0]
+    assert node.resolve_controller(node.probe_controllers())[0] == "qp_wbc"       # both, no choice yet
+    two["http"].post("/controller", json={"use": "ik_wbc"}).raise_for_status()
     two["http"].post("/controller", json={"use": "auto"}).raise_for_status()
     s = two["http"].get("/state").json()["controller"]
-    assert s["use"] == "auto" and s["last_choice"] == "ik_teleop" and s["next"] == "ik_teleop"
-    assert json.loads((two["data"] / CONTROLLER_FILE).read_text()) == {"last": "ik_teleop"}
-    assert two["make"]().controller_last == "ik_teleop"                          # persisted
+    assert s["use"] == "auto" and s["last_choice"] == "ik_wbc" and s["next"] == "ik_wbc"
+    assert json.loads((two["data"] / CONTROLLER_FILE).read_text()) == {"last": "ik_wbc"}
+    assert two["make"]().controller_last == "ik_wbc"                          # persisted
     assert two["http"].post("/controller", json={"use": "qp"}).status_code == 400
+
+
+def test_the_old_controller_names_map_to_the_new(two):
+    """Before the rename the controllers were ``wbc`` and ``ik_teleop``: a client or a saved choice using them."""
+    node, http = two["node"], two["http"]
+    assert http.post("/controller", json={"use": "ik_teleop"}).json()["use"] == "ik_wbc"
+    assert http.post("/controller", json={"use": "wbc"}).json()["use"] == "qp_wbc"
+    (two["data"] / CONTROLLER_FILE).write_text(json.dumps({"last": "ik_teleop"}))
+    assert two["make"]().controller_last == "ik_wbc"
+    assert node.controllers.keys() == {"qp_wbc", "ik_wbc"}
 
 
 def test_start_uses_the_choice_and_switches_only_while_disarmed(two):
     node, http, fakes = two["node"], two["http"], two["fakes"]
-    http.post("/controller", json={"use": "ik_teleop"}).raise_for_status()
+    http.post("/controller", json={"use": "ik_wbc"}).raise_for_status()
     r = http.post("/start")
     assert r.status_code == 200, r.text
-    assert fakes["ik_teleop"].enabled and not fakes["wbc"].enabled and fakes["wbc"].lease_client is None
+    assert fakes["ik_wbc"].enabled and not fakes["qp_wbc"].enabled and fakes["qp_wbc"].lease_client is None
     s = http.get("/state").json()
-    assert s["controller"]["in_force"] == "ik_teleop" and s["config"]["wbc"] == two["srvs"]["ik_teleop"][0]
+    assert s["controller"]["in_force"] == "ik_wbc" and s["config"]["wbc"] == two["srvs"]["ik_wbc"][0]
     wait_for(lambda: node.stream.latest()[0] is not None)
     # armed (or holding): refused with the reason, nothing changes
     for tier in ("armed", "hold"):
         node.client.latch.tier = tier
-        r = http.post("/controller", json={"use": "wbc"})
-        assert r.status_code == 409 and "disarm" in r.json()["detail"] and fakes["ik_teleop"].enabled
+        r = http.post("/controller", json={"use": "qp_wbc"})
+        assert r.status_code == 409 and "disarm" in r.json()["detail"] and fakes["ik_wbc"].enabled
     node.client.latch.tier = "disarmed"
     # an episode open: refused
-    node.episodes.current = {"id": "e1", "task": "", "t_start": 0, "start_seq": 1, "controller": "ik_teleop"}
-    r = http.post("/controller", json={"use": "wbc"})
+    node.episodes.current = {"id": "e1", "task": "", "t_start": 0, "start_seq": 1, "controller": "ik_wbc"}
+    r = http.post("/controller", json={"use": "qp_wbc"})
     assert r.status_code == 409 and "episode" in r.json()["detail"]
     node.episodes.current = None
     # disarmed, no episode: the switch (the old one disabled and released, the new one opened), still disarmed
-    r = http.post("/controller", json={"use": "wbc"})
+    r = http.post("/controller", json={"use": "qp_wbc"})
     assert r.status_code == 200, r.text
-    assert r.json()["in_force"] == "wbc"
-    assert fakes["wbc"].enabled and fakes["wbc"].lease_client is not None
-    assert not fakes["ik_teleop"].enabled and fakes["ik_teleop"].lease_client is None
+    assert r.json()["in_force"] == "qp_wbc"
+    assert fakes["qp_wbc"].enabled and fakes["qp_wbc"].lease_client is not None
+    assert not fakes["ik_wbc"].enabled and fakes["ik_wbc"].lease_client is None
     assert node.phase == "running" and not node.client.latch.armed
     wait_for(lambda: node.stream.latest()[0] is not None)
-    assert node.stream.base_url == two["srvs"]["wbc"][0]
-    assert node.eventlog.last["kind"] == "controller" and node.eventlog.last["detail"]["to"] == "wbc"
-    assert http.get("/state").json()["controller"]["use"] == "wbc"
+    assert node.stream.base_url == two["srvs"]["qp_wbc"][0]
+    assert node.eventlog.last["kind"] == "controller" and node.eventlog.last["detail"]["to"] == "qp_wbc"
+    assert http.get("/state").json()["controller"]["use"] == "qp_wbc"
     http.post("/stop").raise_for_status()
-    assert not fakes["wbc"].enabled and fakes["wbc"].lease_client is None
+    assert not fakes["qp_wbc"].enabled and fakes["qp_wbc"].lease_client is None
 
 
 def test_a_failed_switch_reopens_the_one_in_force(two):
     node, http, fakes = two["node"], two["http"], two["fakes"]
-    http.post("/controller", json={"use": "wbc"}).raise_for_status()
+    http.post("/controller", json={"use": "qp_wbc"}).raise_for_status()
     http.post("/start").raise_for_status()
-    fakes["ik_teleop"].estops.append({"reason": "test"})                    # its enable refuses: the open fails
-    r = http.post("/controller", json={"use": "ik_teleop"})
-    assert r.status_code == 409 and "still on wbc" in r.json()["detail"]
-    assert node.phase == "running" and node.controller == "wbc" and fakes["wbc"].enabled
-    assert node.controller_use == "wbc"                                     # the choice is not taken
+    fakes["ik_wbc"].estops.append({"reason": "test"})                    # its enable refuses: the open fails
+    r = http.post("/controller", json={"use": "ik_wbc"})
+    assert r.status_code == 409 and "still on qp_wbc" in r.json()["detail"]
+    assert node.phase == "running" and node.controller == "qp_wbc" and fakes["qp_wbc"].enabled
+    assert node.controller_use == "qp_wbc"                                     # the choice is not taken
     http.post("/stop").raise_for_status()
 
 
 def test_episode_metadata_names_the_controller(two):
     node = two["node"]
-    node.controller = "ik_teleop"
+    node.controller = "ik_wbc"
     node.episodes._start("ep-1")
-    assert node.episodes.open_episode()["controller"] == "ik_teleop"
-    assert node.eventlog.last["kind"] == "episode_start" and node.eventlog.last["detail"]["controller"] == "ik_teleop"
+    assert node.episodes.open_episode()["controller"] == "ik_wbc"
+    assert node.eventlog.last["kind"] == "episode_start" and node.eventlog.last["detail"]["controller"] == "ik_wbc"
 
 
 
@@ -521,9 +531,36 @@ def test_the_collect_index_keeps_the_controller(tmp_path):
     from robot_utils.collect.episodes import EpisodeIndex
     idx = EpisodeIndex(tmp_path / "episodes.jsonl", tmp_path / "events.jsonl")
     idx.add({"seq": 1, "t": 1.0, "wall": 1.0, "kind": "episode_start", "episode": "e1",
+             "detail": {"task": "t", "controller": "ik_wbc"}}, "stream")
+    idx.add({"seq": 2, "t": 2.0, "wall": 2.0, "kind": "episode_stop", "episode": "e1", "detail": {}}, "stream")
+    assert idx.finished[0]["controller"] == "ik_wbc" and idx.finished[0]["outcome"] == "kept"
+
+
+def test_recordings_before_the_rename_read_the_new_names(tmp_path):
+    """Episodes recorded as ``wbc`` / ``ik_teleop`` (the event's detail, episodes.jsonl) read as qp_wbc / ik_wbc."""
+    from robot_utils.collect.episodes import EpisodeIndex, read_episodes
+    idx = EpisodeIndex(tmp_path / "episodes.jsonl", tmp_path / "events.jsonl")
+    idx.add({"seq": 1, "t": 1.0, "wall": 1.0, "kind": "episode_start", "episode": "e1",
              "detail": {"task": "t", "controller": "ik_teleop"}}, "stream")
     idx.add({"seq": 2, "t": 2.0, "wall": 2.0, "kind": "episode_stop", "episode": "e1", "detail": {}}, "stream")
-    assert idx.finished[0]["controller"] == "ik_teleop" and idx.finished[0]["outcome"] == "kept"
+    assert idx.finished[0]["controller"] == "ik_wbc"
+    old = tmp_path / "old.jsonl"
+    old.write_text("".join(json.dumps({"id": i, "controller": c}) + "\n"
+                           for i, c in (("a", "wbc"), ("b", "ik_teleop"), ("c", None))) + json.dumps({"id": "d"}) + "\n")
+    assert [e.get("controller") for e in read_episodes(old)] == ["qp_wbc", "ik_wbc", None, None]
+
+
+def test_the_old_settings_dir_moves_once(tmp_path):
+    """The node was ``ik_teleop``: its data dir (the persisted IK settings) becomes ik_wbc's, once."""
+    from robot_utils.nodes.ik_wbc.node import adopt_old_dir
+    old, new = tmp_path / "ik_teleop", tmp_path / "ik_wbc"
+    old.mkdir()
+    (old / SETTINGS_FILE).write_text(json.dumps({"floor": 0.07}))
+    adopt_old_dir(str(new), str(old))
+    assert json.loads((new / SETTINGS_FILE).read_text()) == {"floor": 0.07} and not old.exists()
+    old.mkdir()
+    adopt_old_dir(str(new), str(old))                                 # the new one exists: nothing moves
+    assert old.exists()
 
 
 def test_switch_in_process_mode_and_y_arms_the_new_controller(tmp_path, tmp_sock_dir):
@@ -533,12 +570,12 @@ def test_switch_in_process_mode_and_y_arms_the_new_controller(tmp_path, tmp_sock
     from dataclasses import replace
     from quest_teleop.fake_headset import Headset, HeadsetState
     from robot_utils.nodes.quest_teleop.proc_node import ProcQuestTeleopNode
-    fakes = {k: FakeWbc(unix_path=os.path.join(tmp_sock_dir, f"{k}.p.sock")) for k in ("wbc", "ik_teleop")}
+    fakes = {k: FakeWbc(unix_path=os.path.join(tmp_sock_dir, f"{k}.p.sock")) for k in ("qp_wbc", "ik_wbc")}
     srvs = {k: serve(f.app) for k, f in fakes.items()}
     for f in fakes.values():
         f.row["state"] = 2.0
     headset = FakeHeadsetServer()
-    node = ProcQuestTeleopNode(srvs["wbc"][0], ik_teleop=srvs["ik_teleop"][0], arm=None, swerve=None,
+    node = ProcQuestTeleopNode(srvs["qp_wbc"][0], ik_wbc=srvs["ik_wbc"][0], arm=None, swerve=None,
                                quest_host="127.0.0.1", quest_port=headset.port, ar="off", data_dir=str(tmp_path / "q"))
     url, srv, th = serve(quest_app(node))
     idle = HeadsetState()
@@ -554,24 +591,24 @@ def test_switch_in_process_mode_and_y_arms_the_new_controller(tmp_path, tmp_sock
     http = httpx.Client(base_url=url, timeout=30)
     try:
         wait_for(lambda: (http.get("/state").json()["headset"] or {}).get("frames", 0) > 5, 10)
-        assert http.post("/controller", json={"use": "auto"}).json()["next"] == "wbc"
+        assert http.post("/controller", json={"use": "auto"}).json()["next"] == "qp_wbc"
         http.post("/start").raise_for_status()
-        assert fakes["wbc"].enabled
-        r = http.post("/controller", json={"use": "ik_teleop"})
+        assert fakes["qp_wbc"].enabled
+        r = http.post("/controller", json={"use": "ik_wbc"})
         assert r.status_code == 200, r.text
-        assert fakes["ik_teleop"].enabled and not fakes["wbc"].enabled and fakes["wbc"].lease_client is None
-        assert node.wbc_target == srvs["ik_teleop"][0] and node._ctl_kw["wbc"] == srvs["ik_teleop"][0]
+        assert fakes["ik_wbc"].enabled and not fakes["qp_wbc"].enabled and fakes["qp_wbc"].lease_client is None
+        assert node.wbc_target == srvs["ik_wbc"][0] and node._ctl_kw["wbc"] == srvs["ik_wbc"][0]
         wait_for(lambda: (http.get("/state").json()["wbc"] or {}).get("stream_age") is not None, 5)
-        n_before = len(fakes["ik_teleop"].datagrams)
+        n_before = len(fakes["ik_wbc"].datagrams)
         time.sleep(0.8)
         state["s"] = y
         wait_for(lambda: http.get("/state").json()["teleop"]["armed"], 5)
         state["s"] = idle
-        wait_for(lambda: any(d.get("armed") for _, d in fakes["ik_teleop"].datagrams[n_before:]), 3)
-        r = http.post("/controller", json={"use": "wbc"})
-        assert r.status_code == 409 and "disarm" in r.json()["detail"] and fakes["ik_teleop"].enabled
+        wait_for(lambda: any(d.get("armed") for _, d in fakes["ik_wbc"].datagrams[n_before:]), 3)
+        r = http.post("/controller", json={"use": "qp_wbc"})
+        assert r.status_code == 409 and "disarm" in r.json()["detail"] and fakes["ik_wbc"].enabled
         http.post("/stop").raise_for_status()
-        assert not fakes["ik_teleop"].enabled and fakes["ik_teleop"].lease_client is None
+        assert not fakes["ik_wbc"].enabled and fakes["ik_wbc"].lease_client is None
     finally:
         halt.set()
         pt.join(1)

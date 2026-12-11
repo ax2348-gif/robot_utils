@@ -1,4 +1,4 @@
-"""The ik_teleop node (docs/ik_teleop.md): the WBC's node framework (``WbcNode`` / ``ProcNode``, the control process,
+"""The ik_wbc node (docs/ik_wbc.md): the WBC's node framework (``WbcNode`` / ``ProcNode``, the control process,
 the HTTP API: the client contract quest_teleop uses) with the split IK controller (control.py) plugged in through the
 WBC's controller hook. Its own name, sockets, UDP port (9411), page, and IK settings: ``GET`` / ``POST /ik/settings``
 (only while disabled), persisted in its data dir. Nothing IK-specific lives in ``nodes/wbc``."""
@@ -17,12 +17,13 @@ from ..wbc.node import WbcNode
 from ..wbc.proc_node import ProcNode
 from .control import PRESETS, IkSettings
 
-log = logging.getLogger("ik_teleop")
+log = logging.getLogger("ik_wbc")
 
-CONTROLLER = "robot_utils.nodes.ik_teleop.control:IkController"
-NAME = "ik_teleop"
+CONTROLLER = "robot_utils.nodes.ik_wbc.control:IkController"
+NAME = "ik_wbc"
 UDP_PORT = 9411                     # the WBC's is 9410
-DATA_DIR = os.path.expanduser("~/.local/share/robot_utils/ik_teleop")
+DATA_DIR = os.path.expanduser("~/.local/share/robot_utils/ik_wbc")
+OLD_DATA_DIR = os.path.expanduser("~/.local/share/robot_utils/ik_teleop")     # before the rename (2026-12)
 SETTINGS_FILE = "settings.json"
 ELBOW_HINT = {"humanlike": "used: the operator's swivel hint turns the human-like elbow target (datagram swivel)",
               "anvil": "ignored: Anvil's rule leans to rest_q and has no operator elbow input"}
@@ -31,6 +32,17 @@ ELBOW_HINT = {"humanlike": "used: the operator's swivel hint turns the human-lik
 def settings_dict(s: IkSettings) -> dict:
     """The settings as the controller and the file take them (no notes)."""
     return asdict(s)
+
+
+def adopt_old_dir(data_dir: Optional[str], old: str = OLD_DATA_DIR) -> None:
+    """The node was ``ik_teleop``: its data dir moves to ``data_dir`` once (only when ``data_dir`` is missing)."""
+    if data_dir and not os.path.exists(data_dir) and os.path.isdir(old):
+        try:
+            os.makedirs(os.path.dirname(data_dir) or ".", exist_ok=True)
+            os.rename(old, data_dir)
+            log.info("moved %s to %s", old, data_dir)
+        except OSError as e:
+            log.warning("%s: not moved to %s: %s", old, data_dir, e)
 
 
 def load_settings(data_dir: Optional[str]) -> tuple[IkSettings, Optional[str]]:
@@ -64,6 +76,8 @@ class IkNodeMixin:
     """The IK teleop's part of either node class (``IkProcNode``, ``IkThreadNode``)."""
 
     def _ik_init(self, data_dir: Optional[str]) -> dict:
+        if data_dir == DATA_DIR:
+            adopt_old_dir(data_dir)
         self.data_dir = data_dir
         self.ik, self.ik_load_error = load_settings(data_dir)
         return settings_dict(self.ik)
@@ -120,7 +134,7 @@ class IkNodeMixin:
         with self.lock:                                  # the enable takes this lock to begin: no race with it
             busy = self._ik_busy()
             if busy is not None:
-                raise RequestError(409, f"the IK settings change only while disabled (ik_teleop is {busy})")
+                raise RequestError(409, f"the IK settings change only while disabled (ik_wbc is {busy})")
             new = self.ik.updated(changes)
             self._check_rest_q(new)
             self.set_ctl_settings(settings_dict(new))
@@ -131,7 +145,7 @@ class IkNodeMixin:
 
     def state_dict(self) -> dict:
         doc = super().state_dict()
-        doc["controller"] = "ik_teleop"
+        doc["controller"] = "ik_wbc"
         doc["ik"] = {"elbow_mode": self.ik.elbow_mode, "elbow_hint": ELBOW_HINT[self.ik.elbow_mode],
                      "settings": settings_dict(self.ik), "load_error": self.ik_load_error,
                      # the control process's numeric core: numba or numpy, and why (control.Core.info)

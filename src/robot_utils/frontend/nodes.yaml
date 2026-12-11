@@ -43,19 +43,20 @@ nodes:
   - {name: estimator, kind: estimator, start: {module: robot_utils.nodes.estimator}}
   - {name: description, kind: description, start: {module: robot_utils.nodes.description}}
   - {name: pose_servo, kind: pose_servo, start: {module: robot_utils.nodes.pose_servo}}
-  # wbc: whole-body control (docs/wbc.md): arm + base to EE targets; holds the arm and swerve leases while enabled
+  # qp_wbc: whole-body control by a QP (docs/wbc.md): arm + base to EE targets; holds the arm and swerve leases while enabled
   # (so it and pose_servo never run together). Target datagrams: UDP on --udp-host (loopback until the robot's LAN
-  # address is set here) and <runtime>/robot/wbc.target.sock.
+  # address is set here) and <runtime>/robot/qp_wbc.target.sock.
   # --udp-host: the Pi's robot-LAN address (eth0, the onboard router; 2026-11-21) for off-robot clients (the Mac's
   # teleop.py); never 0.0.0.0 or Tailscale. Keep it DHCP-reserved on the router, or update it here.
-  - {name: wbc, kind: wbc, start: {module: robot_utils.nodes.wbc, args: [--udp-host, 192.168.8.209]}}
-  # ik_teleop: the split IK teleop (docs/ik_teleop.md), the WBC's client contract with the base driven by its reference
+  - {name: qp_wbc, kind: qp_wbc, start: {module: robot_utils.nodes.wbc, args: [--udp-host, 192.168.8.209]}}
+  # ik_wbc: the split IK teleop (docs/ik_wbc.md), the WBC's client contract with the base driven by its reference
   # alone and each arm by IK; the same arm and swerve leases (one of the two enabled at a time). Datagrams on UDP 9411
-  # and <runtime>/robot/ik_teleop.target.sock. quest_teleop picks one (its page: controller).
-  - {name: ik_teleop, kind: ik_teleop, start: {module: robot_utils.nodes.ik_teleop, args: [--udp-host, 192.168.8.209]}}
-  # quest_teleop: whole-body teleop from the Quest headset through the wbc above (docs/quest_teleop_node.md): its
-  # datagrams go to wbc.target.sock. The headset by `ssh quest` (this machine's ~/.ssh/config); --ar :80 = the robot
-  # AR view at this frontend, at the robot's address toward the headset. Starting it moves nothing (Start on its page).
+  # and <runtime>/robot/ik_wbc.target.sock. quest_teleop picks one (its page: controller).
+  - {name: ik_wbc, kind: ik_wbc, start: {module: robot_utils.nodes.ik_wbc, args: [--udp-host, 192.168.8.209]}}
+  # quest_teleop: whole-body teleop from the Quest headset through qp_wbc or ik_wbc above (docs/quest_teleop_node.md):
+  # its datagrams go to qp_wbc.target.sock (or ik_wbc's). The headset by `ssh quest` (this machine's ~/.ssh/config);
+  # --ar :80 = the robot AR view at this frontend, at the robot's address toward the headset. Starting it moves
+  # nothing (Start on its page).
   - {name: quest_teleop, kind: quest_teleop, start: {module: robot_utils.nodes.quest_teleop, args: [--ar, ":80"]}}
   - {name: 3d_perception, kind: 3d_perception, start: {module: robot_utils.nodes.perception3d}}
   # agent_interface: Agent MoMa, the node agents use for mobile manipulation (docs/agent_interface.md).

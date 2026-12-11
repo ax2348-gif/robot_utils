@@ -34,6 +34,7 @@ from typing import Callable
 
 import yaml
 
+from ..collect.episodes import controller_name
 from .config import ConfigError, NodeEntry, load_config
 from .manager import FORWARDED_ENV, STOP_TIMEOUT_S, UNIT_PREFIX, unit_name
 
@@ -60,7 +61,8 @@ def overlay_path() -> Path:
 # -- the overlay -------------------------------------------------------------------------------
 
 def load_overlay(path: Path | None = None) -> dict[str, bool]:
-    """``{node: bool}`` from boot.yaml (``boot: {remote: true, ...}``); missing file = empty."""
+    """``{node: bool}`` from boot.yaml (``boot: {remote: true, ...}``); missing file = empty. A node named before the
+    controllers' rename (``wbc``, ``ik_teleop``) reads as its new name; the new name's own entry wins."""
     p = path or overlay_path()
     try:
         data = yaml.safe_load(p.read_text(encoding="utf-8"))
@@ -75,7 +77,9 @@ def load_overlay(path: Path | None = None) -> dict[str, bool]:
         return {}
     if not isinstance(raw, dict) or not all(isinstance(k, str) and isinstance(v, bool) for k, v in raw.items()):
         raise ConfigError(f"{p}: expected 'boot:' mapping node names to true / false")
-    return dict(raw)
+    out = {controller_name(k): v for k, v in raw.items() if controller_name(k) != k}
+    out.update({k: v for k, v in raw.items() if controller_name(k) == k})
+    return out
 
 
 def save_overlay(overlay: dict[str, bool], path: Path | None = None) -> None:

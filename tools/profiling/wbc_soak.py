@@ -55,7 +55,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from robot_utils.nodes.common.protocol import RecordReader, RowsDecoder   # noqa: E402
 from robot_utils.nodes.common.serve import socket_path                     # noqa: E402
 
-WATCHED = ("arm", "swerve", "estimator", "wbc")
+WATCHED = ("arm", "swerve", "estimator", "qp_wbc")
 
 
 # -- Unix-socket HTTP ------------------------------------------------------------------------------
@@ -211,7 +211,7 @@ class Watchdog:
                 th = g("theta_odom")
                 self._chk("est.theta_odom", wrap(th - self._ref("est.theta_odom", th)), a.steer)
                 self._chk("est.speed", g("speed"), a.drive_vel)
-            elif node == "wbc":
+            elif node == "qp_wbc":
                 d = {k: float(r[k]) for k in names}
                 self.wbc = d
                 if d.get("armed", 0) >= 0.5:
@@ -275,12 +275,12 @@ def estop_all(reason):
             res[n] = "sent"
         except Exception as e:  # noqa: BLE001
             res[n] = f"FAILED {e}"
-    ths = [threading.Thread(target=one, args=(n,)) for n in ("swerve", "arm", "wbc")]
+    ths = [threading.Thread(target=one, args=(n,)) for n in ("swerve", "arm", "qp_wbc")]
     for t in ths:
         t.start()
     for t in ths:
         t.join(2.0)
-    for n in ("swerve", "arm", "wbc"):
+    for n in ("swerve", "arm", "qp_wbc"):
         try:
             st = call(n, "GET", "/state", timeout=2.0)
             e = st.get("estop")
@@ -368,11 +368,11 @@ def main():
 
     # 1. preflight
     try:
-        w = call("wbc", "GET", "/state")
+        w = call("qp_wbc", "GET", "/state")
         if w.get("enabled") or (w.get("lease") or {}).get("held"):
             raise RuntimeError(f"the WBC is enabled or leased ({w.get('state')}, holder "
                                f"{(w.get('lease') or {}).get('holder')}): stop teleop first")
-        for n in ("wbc", "arm", "swerve"):
+        for n in ("qp_wbc", "arm", "swerve"):
             e = call(n, "GET", "/state").get("estop")
             if (e.get("latched") if isinstance(e, dict) else e):
                 raise RuntimeError(f"{n} e-stop latched: clear it first")
@@ -472,7 +472,7 @@ def main():
         # 4. the soak
         phase = "soak"
         t0 = time.monotonic()
-        w0 = call("wbc", "GET", "/state")
+        w0 = call("qp_wbc", "GET", "/state")
         tick0 = w0.get("tick") or {}
         pids = wbc_pids() or pids
         c0, tc0 = cpu_ticks(pids), time.monotonic()
@@ -492,7 +492,7 @@ def main():
         while time.monotonic() - t0 < a.duration:
             if sleep_watch(a.status):
                 raise SystemExit
-            st = call("wbc", "GET", "/state")
+            st = call("qp_wbc", "GET", "/state")
             tk = st.get("tick") or {}
             c1, tc1 = cpu_ticks(pids), time.monotonic()
             pc = 100.0 * (c1 - c0) / hz / max(tc1 - tc0, 1e-3)
@@ -517,7 +517,7 @@ def main():
                 verdict["fail"] = f"the WBC {st.get('state')}: {st.get('fault') or st.get('disabled_reason')}"
                 log(f"FAIL: {verdict['fail']}")
                 break
-        w1 = call("wbc", "GET", "/state")
+        w1 = call("qp_wbc", "GET", "/state")
         tick1 = w1.get("tick") or {}
         verdict["wbc"] = {"tick_start": tick0, "tick_end": tick1, "latch": w1.get("latch"),
                           "disarm_reason": w1.get("disarm_reason"), "loop_hz": w1.get("loop_hz"),

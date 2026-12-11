@@ -145,7 +145,7 @@ class _WbcProxy:
 class ProcQuestTeleopNode(QuestTeleopNode):
     """``QuestTeleopNode`` with its teleop in the control process (module docstring)."""
 
-    def __init__(self, wbc: str = "wbc", *, log_level: int = logging.INFO, **kw):
+    def __init__(self, wbc: str = "qp_wbc", *, log_level: int = logging.INFO, **kw):
         self.shm: Optional[ipc.Shared] = None
         self._cfg0 = None
         super().__init__(wbc, **kw)

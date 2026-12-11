@@ -1,17 +1,17 @@
 # Quest whole-body teleop client
 
-Drives the WBC node (`nodes/wbc`, design and frozen contract in `docs/plans/wbc_v1.md`, "Interfaces for the first
+Drives the WBC node (`nodes/wbc`, instance `qp_wbc`; design and frozen contract in `docs/plans/wbc_v1.md`, "Interfaces for the first
 build", items 2–5) from the Quest headset's `teleop.quest_state.v1` stream. The CLI runs on the Mac or erid; on the machine that runs the WBC (the robot, or the sim stack) the same client runs as the `quest_teleop` node, with a page (docs/quest_teleop_node.md).
 
 ```bash
 tools/quest_teleop/quest_up            # headset side: wake check, update if behind, telemetry headless, stream up
 # the robot, on its LAN (the default URL); the headset at its usual address
-python tools/quest_teleop/teleop.py --quest 100.72.77.83 --wbc http://botcore-desktop.local/nodes/wbc
+python tools/quest_teleop/teleop.py --quest 100.72.77.83 --wbc http://botcore-desktop.local/nodes/qp_wbc
 # through a proxy that does not carry UDP: name the robot's address for the datagrams
-python tools/quest_teleop/teleop.py --wbc <erid proxy URL>/nodes/wbc --udp-host botcore-desktop.local
+python tools/quest_teleop/teleop.py --wbc <erid proxy URL>/nodes/qp_wbc --udp-host botcore-desktop.local
 # a dry run without the headset: the fake headset, against the local sim stack's WBC
 python tools/quest_teleop/fake_headset.py --port 9391 --loop &
-python tools/quest_teleop/teleop.py --quest 127.0.0.1 --wbc http://localhost/nodes/wbc
+python tools/quest_teleop/teleop.py --quest 127.0.0.1 --wbc http://localhost/nodes/qp_wbc
 tools/quest_teleop/quest_down          # stop the headset's telemetry
 ```
 

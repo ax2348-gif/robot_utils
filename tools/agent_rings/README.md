@@ -22,7 +22,7 @@ Its code comments do carry what it learned, so the new run isn't context-free in
 |---|---|
 | `stack` | the agent's own sim stack ([stack_nodes.yaml](stack_nodes.yaml): the WBC with UDP off, no headset teleop), `sim_rings_dynamic.yaml`, **socket-only** (`--port 0`) under runtime dir `/tmp/ar`. It doesn't touch any other stack. |
 | `proxy` | [proxy.py](proxy.py) on the unix socket `/tmp/ara/robot.sock`: the agent's only door. It forwards the robot nodes and refuses `/nodes/sim` and the landing page's sim / observe / restart APIs (403). It logs every request to `~/agent_harness/<run>/requests.jsonl`. |
-| `relay` | [dgram_relay.py](dgram_relay.py) on `/tmp/ara/wbc.target.sock`: the agent's WBC target datagrams, forwarded to the WBC's own socket. Each second is summarised in `~/agent_harness/<run>/wbc_datagrams.jsonl`. The proxy rewrites the WBC's `POST /session` reply so it names this socket. |
+| `relay` | [dgram_relay.py](dgram_relay.py) on `/tmp/ara/qp_wbc.target.sock`: the agent's WBC target datagrams, forwarded to the WBC's own socket. Each second is summarised in `~/agent_harness/<run>/wbc_datagrams.jsonl`. The proxy rewrites the WBC's `POST /session` reply so it names this socket. |
 | `score` | [score.py](score.py) reads the sim's ground truth over its socket every 10 s and writes `~/agent_harness/<run>/scores.jsonl`. The baseline is 16/32. |
 | `record` | `collect run`: the arm, swerve, estimator and WBC streams plus the rigid scene, into `~/agent_harness/<run>/recording/`, about 15 MB/min. `collect browse` and the replay tool show it. |
 | `agent` | Claude Code, interactive, with **Remote Control** (`--remote-control rings-<ts>`), so the run can be followed from claude.ai or the phone. |

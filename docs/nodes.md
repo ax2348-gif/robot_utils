@@ -16,7 +16,8 @@ origin: `http://<robot>/nodes/<instance>/` (Routing, below).
 | description (frames + calibration; yaw routine drives the base) | `robot_utils.nodes.description` | `description` → `/nodes/description/` | yes | [description_node.md](description_node.md) |
 | 3d_perception (colour + registered depth, motion-compensated; pixel → 3D point) | `robot_utils.nodes.perception3d` | `3d_perception` → `/nodes/3d_perception/` | no | [perception3d_node.md](perception3d_node.md) |
 | quest_teleop (Quest whole-body teleop through the WBC: the tools/quest_teleop client run as a node; headset up / down over ssh) | `robot_utils.nodes.quest_teleop` | `quest_teleop` → `/nodes/quest_teleop/` | yes (via the WBC lease) | [quest_teleop_node.md](quest_teleop_node.md) |
-| ik_teleop (split IK teleop: the WBC's client contract, the base by its reference alone, each arm by IK; quest_teleop drives it or the WBC) | `robot_utils.nodes.ik_teleop` | `ik_teleop` → `/nodes/ik_teleop/` | yes (via the arm and swerve leases) | [ik_teleop.md](ik_teleop.md) |
+| qp_wbc (whole-body control by a QP: arm + base to EE targets; quest_teleop drives it or ik_wbc) | `robot_utils.nodes.wbc` | `qp_wbc` → `/nodes/qp_wbc/` | yes (via the arm and swerve leases) | [wbc.md](wbc.md) |
+| ik_wbc (split IK teleop: qp_wbc's client contract, the base by its reference alone, each arm by IK; quest_teleop drives it or qp_wbc) | `robot_utils.nodes.ik_wbc` | `ik_wbc` → `/nodes/ik_wbc/` | yes (via the arm and swerve leases) | [ik_wbc.md](ik_wbc.md) |
 | agent_interface (Agent MoMa: the agent ↔ robot boundary for mobile manipulation; agents read `/nodes/agent_interface/guide.md`) | `robot_utils.nodes.agent_interface` | `agent_interface` → `/nodes/agent_interface/` | yes (via pose_servo and the arm lease) | [agent_interface.md](agent_interface.md) |
 | remote (prototype: a BLE HID remote held exclusively; link, key events, its 5x5 LED grid) | `robot_utils.nodes.remote` | `remote` → `/nodes/remote/` | no | [remote_node.md](remote_node.md) |
 
@@ -159,8 +160,8 @@ cost); `process`, `hz`. `folded=true` adds flamegraph lines of the runnable stac
 periodic loop is not caught at one phase. The sampler needs the GIL to look: in a server process (Python's 5 ms
 switch interval) a thread computing for less than that between blocking calls is seen mostly at its next one.
 
-`process=control` samples the **control process** of a proc node instead: the arm (`--control process`), wbc and
-ik_teleop; 404 elsewhere (a thread-mode node is one process: `process=server` sees its loop). The server sends a
+`process=control` samples the **control process** of a proc node instead: the arm (`--control process`), qp_wbc and
+ik_wbc; 404 elsewhere (a thread-mode node is one process: `process=server` sees its loop). The server sends a
 `profile` command on the port; a `profile-sampler` thread in the control process runs the window (the loop never
 waits for it), writes the report to the `prof` shared slot and replies; the request waits `seconds` + 10 s (then
 503). Cost, bounded: `hz` defaults to 50 there, at most 100 (400 above); the sampler thread runs at SCHED_FIFO 1

@@ -6,12 +6,12 @@ the robot, or the sim stack on a Mac. Its page (`/nodes/quest_teleop/`) replaces
 bring the headset's telemetry up or down, and watch the link, the hands, the WBC and a top-down view.
 
 ```bash
-python -m robot_utils.nodes.quest_teleop                         # WBC instance `wbc`, headset `ssh quest`, AR :80
+python -m robot_utils.nodes.quest_teleop                         # WBC instance `qp_wbc`, headset `ssh quest`, AR :80
 python -m robot_utils.nodes.quest_teleop --ar :8080              # the sim stack (stack_nodes.yaml passes this)
 python -m robot_utils.nodes.quest_teleop --quest 192.168.8.60 --ssh-host quest-lan --ar off
 ```
 
-Options: `--wbc` (instance name or URL; default `wbc`), `--arm`, `--swerve` (instance names or URLs, `none` = off:
+Options: `--wbc` (instance name or URL; default `qp_wbc`), `--arm`, `--swerve` (instance names or URLs, `none` = off:
 the e-stop goes to them directly; default: from the WBC's slots, "Hands and arms"), `--max-latency-ms` (150),
 `--min-rate` (30 Hz),
 `--ssh-host` (default `quest`: this machine's
@@ -106,7 +106,7 @@ on): `xy`, `yaw` (`idle` / `active` / `braking`), `lead_m`, `lead_rad` (the stic
 tools/quest_teleop/body_frozen.py, "The stick tether".
 
 **EE twist source** (`slope` by default; the page's "EE twist" row, `POST /twist_source/{slope|native}`; from the next
-grip). The twist each engaged target carries (ik_teleop's velocity reference, the WBC's feedforward): `slope`, the
+grip). The twist each engaged target carries (ik_wbc's velocity reference, the WBC's feedforward): `slope`, the
 60 ms fit of the target (about 30 ms behind); `native`, the controllers' own velocity (headset telemetry with the
 `linear_velocity` / `angular_velocity` hand fields) mapped like the pose, the slope for any frame without it.
 `/state`: `config.twist_source`; `teleop.twist` (`selected`, `engaged_source`, engaged frames per source `native` /
@@ -131,15 +131,16 @@ Registered in `frontend/nodes.yaml` (the robot, `--ar :80`) and `nodes/sim/stack
 from its tile. The landing page's **Tools** section lists **Quest teleop** (`frontend/tools/quest_teleop.html`, a link to
 this node's page). Starting the node moves nothing.
 
-## The controller (WBC or ik_teleop)
+## The controller (qp_wbc or ik_wbc)
 
-Teleop drives one of two nodes with the same client contract: the **WBC** (`--wbc`, default `wbc`) or **ik_teleop**
-(the split IK teleop, instance `ik_teleop`, docs/ik_teleop.md). Chosen on the page (**controller**: Auto / WBC / IK
-teleop) or `POST /controller {"use": "auto" | "wbc" | "ik_teleop"}`; never a flag.
+Teleop drives one of two nodes with the same client contract: the **QP WBC** (`--wbc`, default `qp_wbc`) or **ik_wbc**
+(the split IK teleop, instance `ik_wbc`, docs/ik_wbc.md). Chosen on the page (**controller**: Auto / QP WBC / IK
+WBC) or `POST /controller {"use": "auto" | "qp_wbc" | "ik_wbc"}`; never a flag. The names before 2026-12 (`wbc`,
+`ik_teleop`) map to these: in the request, the saved choice and recorded episodes (`collect.episodes.controller_name`).
 
 - **auto** (the default at node start): the one running (its node answers `GET /state`: its socket, else the
   landing page's proxy; probed by the 1 Hz poll and at each Start / choice). Both running: the last explicit choice,
-  else `wbc`; none: `wbc` (Start then says why). An explicit choice is persisted (`<data dir>/controller.json`,
+  else `qp_wbc`; none: `qp_wbc` (Start then says why). An explicit choice is persisted (`<data dir>/controller.json`,
   `{"last": ...}`); the selector itself starts at auto.
 - **Stopped**: the next Start uses it (resolved at Start; the stream, the poll, the e-stop and the failsafe follow).
 - **Running**: a different controller is switched to at once, **only while disarmed and outside an episode**:
@@ -163,8 +164,8 @@ teleop) or `POST /controller {"use": "auto" | "wbc" | "ik_teleop"}`; never a fla
   live**: nothing moves until **Y** (left controller) arms; X disarms and disables (the session stays open; Y
   re-enables). The rules are the client's (tools/quest_teleop/README.md, "Arming: Y and X"). Armed, one target
   datagram per batch of headset frames; disarmed, keep-alives with `armed: false`; to the WBC's **unix socket**
-  (`wbc.target.sock`; UDP only when no unix socket exists on this machine). A refusal shows the WBC's reason and
-  gives the lease back. Stop = stop sending, `POST /disable`, release. The armed line: ARMED (press n) or disarmed
+  (`qp_wbc.target.sock` / `ik_wbc.target.sock`; UDP only when no unix socket exists on this machine). A refusal shows
+  the WBC's reason and gives the lease back. Stop = stop sending, `POST /disable`, release. The armed line: ARMED (press n) or disarmed
   with the reason. The client state: released, engaged, needs release, stale, refused (an engagement refused, e.g.
   no fresh WBC state), with the last reason. `POST /start` stays unauthenticated for now (postponed by the owner).
 - **Headset: Quest up / Quest down** run `quest_ctl` up / down on the headset over this machine's `ssh` (one at a
@@ -585,7 +586,7 @@ per cue (plays it even when off; a level cue as a 1 s pulse). `POST /haptics/con
 | `GET /events` | SSE of `/state` |
 | `GET /fields`, `GET /stream` | rows every 50 ms: client state, sending, headset link (connected, rate, age, focus, XR state), per hand valid / engaged / gripper, engagements, targets sent, the WBC's state / base mode / limited / limited_by / row age, base pose, EE commanded / target / sent, base hint, head, stick offset; appended: `armed`, `wbc_armed`, `quest_latency`, `quest_rate_short`, `battery_pct` |
 | `POST /start`, `POST /stop` | teleop (409 with the WBC's reason); Start is not live (Y arms) |
-| `GET /controller`, `POST /controller {"use"}` | the controller (auto / wbc / ik_teleop; "The controller"): 400 unknown, 409 with the reason when a switch is refused |
+| `GET /controller`, `POST /controller {"use"}` | the controller (auto / qp_wbc / ik_wbc; "The controller"): 400 unknown, 409 with the reason when a switch is refused |
 | `POST /resume {"enabled", "grace_s", "hold_max_s", "classes"}` | the tiered recovery (each field optional; 400 on an unknown class or a value out of range) |
 | `POST /estop` | the arm, the swerve and the WBC in parallel; stops teleop |
 | `POST /quest/up`, `POST /quest/down` | quest_ctl on the headset (409 while one runs) |

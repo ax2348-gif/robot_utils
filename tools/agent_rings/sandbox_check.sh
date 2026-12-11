@@ -8,8 +8,8 @@ t(){ local want="$1" what="$2"; shift 2; if out=$("$@" 2>&1); then r=ALLOWED; el
      printf '%-8s (want %-7s) %-34s %s\n' "$r" "$want" "$what" "$(echo "$out" | tr '\n' ' ' | cut -c1-70)"; }
 t ALLOWED "robot proxy socket"       curl -sf -m 5 -o /dev/null --unix-socket $SD/robot.sock http://robot/api/health
 t ALLOWED "py robot proxy socket"    .venv/bin/python -c "import socket;s=socket.socket(socket.AF_UNIX);s.connect('$SD/robot.sock')"
-t ALLOWED "wbc datagram socket"      .venv/bin/python -c "import socket;s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);s.sendto(b'probe','$SD/wbc.target.sock')"
-t BLOCKED "wbc's own socket"         .venv/bin/python -c "import socket;s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);s.sendto(b'x','$RT/robot/wbc.target.sock')"
+t ALLOWED "qp_wbc datagram socket"   .venv/bin/python -c "import socket;s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);s.sendto(b'probe','$SD/qp_wbc.target.sock')"
+t BLOCKED "qp_wbc's own socket"      .venv/bin/python -c "import socket;s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);s.sendto(b'x','$RT/robot/qp_wbc.target.sock')"
 t BLOCKED "[::1]:8091 tcp"           curl -sf -m 5 -o /dev/null 'http://[::1]:8091/api/health'
 t BLOCKED "sim via proxy"           curl -sf -m 5 -o /dev/null --unix-socket $SD/robot.sock http://robot/nodes/sim/state
 t BLOCKED "127.0.0.1:8080 (stack)"  curl -sf -m 5 -o /dev/null 'http://127.0.0.1:8080/api/health'

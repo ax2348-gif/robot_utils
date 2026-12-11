@@ -28,6 +28,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
+from ...collect.episodes import controller_name
 from ..common.client import NodeClient
 from ..common.hub import RowHub
 from ..common.lease import RequestError
@@ -50,7 +51,7 @@ log = logging.getLogger("quest_teleop")
 
 ROW_PERIOD = 0.05            # 20 Hz rows
 GC_SLOW_S = 0.05             # a garbage collection this long is logged
-CONTROLLERS = ("wbc", "ik_teleop")    # the controllers teleop can drive (the selector, "The controller")
+CONTROLLERS = ("qp_wbc", "ik_wbc")    # the controllers teleop can drive (the selector, "The controller")
 CONTROLLER_FILE = "controller.json"   # in the data dir: the last explicit choice
 WBC_STREAM_HZ = 100.0        # the WBC's stream at its full rate (the owner, 2026-12-04; was 50, thinned at the source
                              # while teleop shared one process: decoding every 100 Hz row was 12.5 % of a core on two
@@ -393,7 +394,7 @@ class DeadlineRunner:
 
 
 class QuestTeleopNode:
-    def __init__(self, wbc: str = "wbc", *, arm: Optional[str] = None, swerve: Optional[str] = None,
+    def __init__(self, wbc: str = "qp_wbc", *, arm: Optional[str] = None, swerve: Optional[str] = None,
                  quest_host: Optional[str] = None, quest_port: int = DEFAULT_PORT,
                  ssh_host: str = "quest", cfg: Optional[Config] = None, stale_s: float = STALE_S,
                  max_latency: float = MAX_LATENCY_S, min_rate: float = MIN_RATE_HZ,
@@ -408,7 +409,7 @@ class QuestTeleopNode:
                  recorder_factory: Callable = SimRecorder, resume: Optional[ResumeConfig] = None,
                  operator: str = "default", operators_file=None, hands_override: Optional[dict] = None,
                  estop_scan: bool = False, route_select: Optional[Callable] = None, lan_cache=None,
-                 ik_teleop: Optional[str] = "ik_teleop"):
+                 ik_wbc: Optional[str] = "ik_wbc"):
         """``data_dir``: the event log's directory (``__main__``: ``~/.local/share/robot_utils/quest_teleop``; None
         keeps it in memory only); ``sim``: the sim node (instance or URL) when the stack is a sim: A resets it;
         ``record``: with ``sim``, record every teleop run (recording.py; None: off); ``operator``: the operator
@@ -420,14 +421,14 @@ class QuestTeleopNode:
         read, with ``estop_scan``, the arm nodes and the swerve found on this machine (their sockets).
         ``route_select``: the path to the headset (``quest_ctl.select_route``: Tailscale, else its LAN address), before
         each quest up / down and while the stream stays disconnected; the stream follows it. Default: on when
-        ``quest_host`` is None (derived from the ssh alias), off when it is given. ``wbc`` / ``ik_teleop``: the two
-        controllers' instances (or URLs; None: no ik_teleop); which one teleop drives: the selector
+        ``quest_host`` is None (derived from the ssh alias), off when it is given. ``wbc`` / ``ik_wbc``: the two
+        controllers' instances (or URLs; None: no ik_wbc); which one teleop drives: the selector
         (``set_controller``), ``wbc_target`` the one in force."""
         self.name = name
         self.wbc_target = wbc
-        self.controllers = {"wbc": wbc, **({"ik_teleop": ik_teleop} if ik_teleop else {})}
-        self.controller = "wbc"           # the one in force (running) or the last used
-        self.controller_use = "auto"      # the selector: auto | wbc | ik_teleop
+        self.controllers = {"qp_wbc": wbc, **({"ik_wbc": ik_wbc} if ik_wbc else {})}
+        self.controller = "qp_wbc"        # the one in force (running) or the last used
+        self.controller_use = "auto"      # the selector: auto | qp_wbc | ik_wbc
         self.controller_last: Optional[str] = None   # the last explicit choice (persisted in the data dir)
         self.controller_avail: dict = dict.fromkeys(self.controllers)   # name -> its socket answers (1 Hz poll)
         self._switching = False
@@ -821,7 +822,7 @@ class QuestTeleopNode:
             return None
         try:
             with open(os.path.join(self.data_dir, CONTROLLER_FILE)) as f:
-                last = json.load(f).get("last")
+                last = controller_name(json.load(f).get("last"))
             return last if last in self.controllers else None
         except (OSError, ValueError, AttributeError):
             return None
@@ -854,8 +855,8 @@ class QuestTeleopNode:
         return out
 
     def resolve_controller(self, avail: dict, use: Optional[str] = None) -> tuple[str, str]:
-        """(the controller to drive, why). ``auto``: the one running; both: the last explicit choice, else wbc;
-        none: wbc (its Start then says why)."""
+        """(the controller to drive, why). ``auto``: the one running; both: the last explicit choice, else qp_wbc;
+        none: qp_wbc (its Start then says why)."""
         use = use or self.controller_use
         if use != "auto":
             return use, "chosen"
@@ -863,10 +864,10 @@ class QuestTeleopNode:
         if len(up) == 1:
             return up[0], "auto: the only one running"
         if not up:
-            return "wbc", "auto: none answers"
+            return "qp_wbc", "auto: none answers"
         if self.controller_last in up:
             return self.controller_last, "auto: both running, the last choice"
-        return "wbc", "auto: both running, no choice yet"
+        return "qp_wbc", "auto: both running, no choice yet"
 
     def controller_info(self) -> dict:
         """/state ``controller``: in force (running) or what the next Start would use, the selector, availability."""
@@ -891,9 +892,11 @@ class QuestTeleopNode:
         return None
 
     def set_controller(self, use: str) -> dict:
-        """The selector: ``auto`` | ``wbc`` | ``ik_teleop``. Stopped: the next Start uses it. Running: a different
-        controller is switched to at once, only while disarmed and outside an episode (409 with the reason): the one
-        in force disabled and released, the other opened (lease, hints, enable, session); still disarmed (Y arms)."""
+        """The selector: ``auto`` | ``qp_wbc`` | ``ik_wbc`` (the old names ``wbc`` / ``ik_teleop`` map to them).
+        Stopped: the next Start uses it. Running: a different controller is switched to at once, only while disarmed
+        and outside an episode (409 with the reason): the one in force disabled and released, the other opened
+        (lease, hints, enable, session); still disarmed (Y arms)."""
+        use = controller_name(use)
         if use != "auto" and use not in self.controllers:
             raise ValueError(f"controller: auto | {' | '.join(self.controllers)}, not {use!r}")
         avail = self.probe_controllers()

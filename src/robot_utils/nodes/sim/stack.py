@@ -1,19 +1,19 @@
 """python -m robot_utils.nodes.sim.stack [--port 8080] [--host 127.0.0.1] [--robot NAME] [--nodes a,b,...]
                                         [--runtime-dir DIR] [--robot-host botcore | --no-pull]
-                                        [--wbc-udp-port N] [--quest-stream HOST[:PORT]]
+                                        [--qp-wbc-udp-port N] [--quest-stream HOST[:PORT]]
 
 The whole robot stack on the MuJoCo sim world, on this machine (docs/sim.md, "The sim stack"): the landing page
 (``robot_utils.frontend``) with the sim registry (``stack_nodes.yaml``: every node in its sim mode), which then
 starts the nodes itself, in order: the description node, the sim node, then arm, swerve, cameras, power,
-estimator, pose_servo, wbc, ik_teleop (``--nodes`` changes the list). So the landing page works as on the robot: tiles, pages,
+estimator, pose_servo, qp_wbc, ik_wbc (``--nodes`` changes the list). So the landing page works as on the robot: tiles, pages,
 Start / Stop. Open http://localhost:8080/ (the frontend's own /nodes/ proxy; no nginx needed).
 
 Robot: ``--robot NAME`` (robots/; default $ROBOT_UTILS_ROBOT, else rebot) runs that robot: the registry is the
-packaged one with the nodes that read the robot profile (description, sim, wbc, ik_teleop, agent_interface)
+packaged one with the nodes that read the robot profile (description, sim, qp_wbc, ik_wbc, agent_interface)
 given ``--robot NAME``, the ``arm`` instance replaced by one arm node instance per arm of the robot (``arm_left``,
 ``arm_right``, ...), and the instances the robot cannot run (its profile's ``stack.without``) left out
 (``robot_registry``; written to <runtime dir>/robot/). The default robot keeps the packaged registry as is.
-``--wbc-udp-port`` moves the WBC's target datagrams off 9410 (and ik_teleop's to the next port; a second stack next to
+``--qp-wbc-udp-port`` moves qp_wbc's target datagrams off 9410 (and ik_wbc's to the next port; a second stack next to
 another); ``--quest-stream`` points
 quest_teleop at another headset stream (e.g. ``tools/quest_teleop/fake_headset.py``) instead of the ssh host's; the
 quest_teleop AR view follows ``--port``.
@@ -42,7 +42,7 @@ import urllib.request
 from importlib import resources
 from typing import Optional
 
-DEFAULT_NODES = "description,sim,arm,swerve,camera,wrist_camera,power,estimator,pose_servo,wbc,ik_teleop"
+DEFAULT_NODES = "description,sim,arm,swerve,camera,wrist_camera,power,estimator,pose_servo,qp_wbc,ik_wbc"
 START_TIMEOUT = {"sim": 90.0, "description": 30.0}   # s until a node's socket answers (the sim loads meshes)
 
 
@@ -51,7 +51,7 @@ def registry_path() -> str:
 
 
 # their nodes take --robot (quest_teleop does not: it takes the robot from the WBC, docs/quest_teleop_node.md)
-ROBOT_KINDS = ("description", "sim", "wbc", "ik_teleop", "agent_interface")
+ROBOT_KINDS = ("description", "sim", "qp_wbc", "ik_wbc", "agent_interface")
 
 
 def _set_arg(args: list, flag: str, value: str) -> list:
@@ -81,9 +81,9 @@ def robot_registry(cfg: str, robot, out_dir, *, port: Optional[int] = None, wbc_
         start = n.get("start")
         if n.get("kind") in ROBOT_KINDS + ("quest_teleop",) and start:
             args = list(start.get("args") or []) + (["--robot", robot.name] if n.get("kind") in ROBOT_KINDS else [])
-            if n.get("kind") == "wbc" and wbc_udp_port:
+            if n.get("kind") == "qp_wbc" and wbc_udp_port:
                 args = _set_arg(args, "--udp-port", str(wbc_udp_port))
-            if n.get("kind") == "ik_teleop" and wbc_udp_port:            # the WBC's + 1 (9410 / 9411)
+            if n.get("kind") == "ik_wbc" and wbc_udp_port:            # qp_wbc's + 1 (9410 / 9411)
                 args = _set_arg(args, "--udp-port", str(wbc_udp_port + 1))
             if n.get("kind") == "quest_teleop":
                 if port and "--ar" in args:
@@ -316,8 +316,8 @@ def main(argv=None) -> int:
                    help="address for --port (default 127.0.0.1: this machine only; 0.0.0.0 for the LAN / a headset)")
     p.add_argument("--robot", default=None,
                    help="robot profile (robots/; default $ROBOT_UTILS_ROBOT, else rebot): which robot the stack runs")
-    p.add_argument("--wbc-udp-port", type=int, default=None,
-                   help="the WBC's target datagram port (default: the registry's, 9410)")
+    p.add_argument("--qp-wbc-udp-port", "--wbc-udp-port", dest="wbc_udp_port", type=int, default=None, metavar="N",
+                   help="qp_wbc's target datagram port (default: the registry's, 9410); ik_wbc's is the next one")
     p.add_argument("--quest-stream", default=None, metavar="HOST[:PORT]",
                    help="quest_teleop's headset stream (default: the ssh host's), e.g. a fake headset on this machine")
     p.add_argument("--nodes", default=DEFAULT_NODES, help=f"instances to start, in order (default {DEFAULT_NODES}); "

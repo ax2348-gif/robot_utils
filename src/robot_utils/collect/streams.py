@@ -35,7 +35,7 @@ from .records import RawSplitter, Rsf1Splitter, header_time, rows_times
 log = logging.getLogger("collect")
 
 DEFAULT_STREAMS = ("camera/color", "wrist_camera/color", "camera/imu/stream", "arm/stream", "swerve/stream",
-                   "estimator/stream", "wbc/stream", "quest_teleop/oplog/stream")
+                   "estimator/stream", "qp_wbc/stream", "quest_teleop/oplog/stream")
 OPLOG_SPEC = "quest_teleop/oplog/stream"
 SCENE3D_SPEC = "sim/scene3d/stream"
 SIM_STREAMS = DEFAULT_STREAMS + (SCENE3D_SPEC,)     # a sim stack: the defaults plus the rigid scene
@@ -81,7 +81,7 @@ class StreamSpec:
         return cls(spec, f"{node}.{cam}", f"{node}/stream", {"streams": cam, "mode": "jpeg", "every": "true"})
 
     def is_rows_stream(self) -> bool:
-        """A node's own ``<node>/stream`` of tick rows (arm, swerve, estimator, wbc): it takes ``batch_ms``."""
+        """A node's own ``<node>/stream`` of tick rows (arm, swerve, estimator, qp_wbc): it takes ``batch_ms``."""
         return not self.params and self.path.count("/") == 1 and self.path.endswith("/stream")
 
     def url(self, robot: str) -> str:

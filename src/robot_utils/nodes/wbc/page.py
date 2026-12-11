@@ -27,7 +27,7 @@ table.ee th:first-child,table.ee td:first-child{text-align:left;color:var(--mute
 .slots select{font:inherit;min-width:0}
 .slots select.dirty{outline:1px solid var(--accent, currentColor)}
 </style><script src="../../themes/theme.js"></script>
-</head><body data-page="wbc"><div id="band"></div><div class="ru-wrap">
+</head><body data-page="qp_wbc"><div id="band"></div><div class="ru-wrap">
 <div class="ru-row ru-head">
   <h2 style="margin:6px 0">Whole-body control <span id="status" class="ru-pill">…</span></h2>
   <div class="ru-row"><span id="estop"></span><a class="ru-muted" href="docs">API docs</a></div>

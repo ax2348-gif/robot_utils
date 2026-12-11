@@ -175,7 +175,9 @@ Start. A boot node gets a persistent unit instead. Which nodes boot:
   `needs:` (optional) names the nodes it needs running. A boot node whose needs don't boot gets a warning.
 - **On top, per machine: `~/.config/robot_utils/boot.yaml`**, written by the **starts at boot** checkbox on
   each startable tile (`boot: {remote: true, camera: false}`; only nodes that differ from `nodes.yaml`; not in
-  git). Ticking a node with needs that don't boot shows them with **boot them too**. A `required` node is
+  git; a node named before the controllers' rename, `wbc` / `ik_teleop`, reads as `qp_wbc` / `ik_wbc`: the
+  next sync removes the old name's unit and writes the new one's). Ticking a
+  node with needs that don't boot shows them with **boot them too**. A `required` node is
   taken off only after a confirm (the API: `"force": true`).
 
 A boot node's unit is `~/.config/systemd/user/robot-node-<name>.service`, enabled for the user's

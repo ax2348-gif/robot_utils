@@ -51,9 +51,9 @@ def brute_rows(files, fields):
 
 def test_rotation_and_index_match_the_protocol_decoder(session, cache):
     _, s, _ = session
-    files = rotated_files(s, "wbc")
+    files = rotated_files(s, "qp_wbc")
     assert len(files) > 1                                   # rotated: later files repeat the schema
-    idx = StreamIndex.open("wbc", files)
+    idx = StreamIndex.open("qp_wbc", files)
     assert idx.kind == "rows" and len(idx.schemas) == 1
     fields = ["base_x", "arm_tgt_x", "armed"]
     t_all, v_all = brute_rows(files, fields)
@@ -166,7 +166,7 @@ def test_library_and_cut_episodes(session, cache):
     assert ep.kind == "episode"
     lo, hi = ep.t_range
     assert lo >= eps[0]["window"][0] - 1e-9 and hi <= eps[0]["window"][1] + 1e-9
-    t, v = ep.streams["wbc"].rows(lo, hi, ["base_x"])
+    t, v = ep.streams["qp_wbc"].rows(lo, hi, ["base_x"])
     assert len(t) and t.min() >= lo
     summ = ep.summary()
     assert summ["episodes"][0]["id"] == eps[0]["id"] and "camera.color" in summ["streams"]
@@ -255,7 +255,7 @@ def test_http_api(session, cache):
     rec = c.get("/api/recording", params={"key": "s1"}).json()
     assert rec["streams"]["camera.color"]["frames"] == int(SECONDS * 10)
     json.dumps(rec, allow_nan=False)                                      # strict JSON: no NaN
-    r = c.get("/api/rows", params={"key": "s1", "stream": "wbc", "fields": "base_x,armed", "t0": T0 + 1, "t1": T0 + 2})
+    r = c.get("/api/rows", params={"key": "s1", "stream": "qp_wbc", "fields": "base_x,armed", "t0": T0 + 1, "t1": T0 + 2})
     buf = r.content
     hl = struct.unpack(">I", buf[:4])[0]
     assert (4 + hl) % 8 == 0
@@ -269,7 +269,7 @@ def test_http_api(session, cache):
     j = c.get("/api/frame", params={"key": "s1", "stream": "camera.color", "i": fr["i"][3]})
     assert j.headers["content-type"] == "image/jpeg" and j.content[:2] == b"\xff\xd8"
     assert "immutable" in j.headers["cache-control"]
-    env = c.get("/api/envelope", params={"key": "s1", "stream": "wbc", "field": "base_x", "t0": T0, "t1": T0 + 10,
+    env = c.get("/api/envelope", params={"key": "s1", "stream": "qp_wbc", "field": "base_x", "t0": T0, "t1": T0 + 10,
                                          "buckets": 20}).json()
     assert len(env["min"]) == 20 and all(lo <= hi for lo, hi in zip(env["min"], env["max"]))
     assert c.get("/api/rows", params={"key": "s1", "stream": "nope", "t0": 0, "t1": 1}).status_code == 404

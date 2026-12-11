@@ -1,6 +1,6 @@
-# Whole-body control (WBC) node
+# Whole-body control (WBC) node (`qp_wbc`)
 
-`python -m robot_utils.nodes.wbc` moves the arm and the base together so the end effector (EE) follows targets
+`python -m robot_utils.nodes.wbc` (instance `qp_wbc`: the QP WBC) moves the arm and the base together so the end effector (EE) follows targets
 in the world (estimator) frame. Design: [plans/wbc_v1.md](plans/wbc_v1.md). One end effector for now, `arm`
 (names come from the model; a second arm adds a key).
 
@@ -17,10 +17,10 @@ the robot set the LAN address, never `0.0.0.0`), `--config` (YAML of `spec.Confi
 comparison and debugging), `--switch-interval` (Python's GIL switch interval of the server process, default 0.005 s =
 Python's own, env `WBC_SWITCH_INTERVAL`; with `--control thread` it is the control thread's too: 0.0005 s made the
 robot's tick overruns much worse), `--name`, `--port`.
-Registered in `frontend/nodes.yaml` as `wbc`; page at the node root (state, base mode, EE commanded / measured /
+Registered in `frontend/nodes.yaml` as `qp_wbc` (`wbc` before 2026-12); page at the node root (state, base mode, EE commanded / measured /
 target, tracking error, base twist, solve time, events).
 
-**Another controller** (the only generic hooks; docs/ik_teleop.md uses them): `WbcNode` / `ProcNode` take
+**Another controller** (the only generic hooks; docs/ik_wbc.md uses them): `WbcNode` / `ProcNode` take
 `controller` (a class or its dotted path `package.module:Name`, built as `(model, cfg, wheels)`; default None = the
 QP) and `ctl_settings` (passed to `ctl.configure` whenever the controller is built); `set_ctl_settings(dict)` (the
 control process's `ctl_settings` command) changes them (404 without `configure`, 422 when refused). The WBC itself
@@ -42,7 +42,7 @@ stale`. Neither a shorter switch interval nor higher thresholds fixed it: the GI
   integration, the outputs: the same `WbcNode` code), sends the arm command, and writes the base twist, the stream
   row and (every 2nd tick and after every command) a `/state` snapshot to shared memory. No HTTP, no JSON documents,
   no other threads (but `profile-sampler` during a `/debug/profile?process=control` window: docs/nodes.md; the
-  loop's thread is `wbc-control`, ik_teleop's too); `gc.freeze()` after the setup.
+  loop's thread is `wbc-control`, ik_wbc's too); `gc.freeze()` after the setup.
 - **Server process** (the FastAPI node, `proc_node.py`): HTTP and the page, SSE, `/stream` (the rows from the
   shared ring), the estimator and swerve stream readers (their rows into rings for the control process), the swerve
   link (the twist slot to the swerve: a datagram on its twist channel, or the HTTP sender; muted on e-stop / disable
@@ -86,7 +86,7 @@ both leases given back); the wheel speed has no swerve endpoint and is bounded b
 2026-12-05) fires per joint past halfway between its lead bound (`lead_torque` / kp) and the arm's `max_lead` gate
 (20°: the arm drops goals further from its measured pose): strictly outside the bound, inside the gate; `resync`
 (0.25 rad) only without them. Was min(0.25, 0.7 × 20°) = 0.244 rad, inside the wrist's 0.25 rad bound: the bound
-could not keep it from firing (ik_teleop, a 15 Hz resync sawtooth). A last-resort net behind the **lead bound** (below): `lead_torque`
+could not keep it from firing (ik_wbc, a 15 Hz resync sawtooth). A last-resort net behind the **lead bound** (below): `lead_torque`
 6, 6, 6, 1.5, 1.5, 1.5 Nm, `lead_delay` 0.08 s.
 
 ### Lead bound (contact force)

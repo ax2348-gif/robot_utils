@@ -1,4 +1,4 @@
-"""The ik_teleop page: the WBC's page (the same state, plots, control, slots and config cards) with its own title and
+"""The ik_wbc page: the WBC's page (the same state, plots, control, slots and config cards) with its own title and
 an **IK settings** card (``GET`` / ``POST /ik/settings``): the elbow mode, rest_q per arm in degrees, the IK
 parameters, the walk floor, the velocity feedforward and the base gain, with the notes where Anvil's reference is
 silent. Relative URLs only."""
@@ -83,11 +83,12 @@ poll(); setInterval(poll, 2000);
 
 _MARKS = ("<title>Whole-body control</title>", '<h2 style="margin:6px 0">Whole-body control ',
           '<div class="ru-card" data-panel="config" data-role="config">', "</script></body></html>")
+assert 'data-page="qp_wbc"' in WBC_PAGE, "ik_wbc page: the WBC page's data-page changed"
 for _m in _MARKS:                                  # the WBC page changed under us: fail at import, not in the browser
-    assert _m in WBC_PAGE, f"ik_teleop page: the WBC page has no {_m!r}"
+    assert _m in WBC_PAGE, f"ik_wbc page: the WBC page has no {_m!r}"
 
-PAGE = (WBC_PAGE.replace(_MARKS[0], "<title>IK teleop</title>")
-        .replace(_MARKS[1], '<h2 style="margin:6px 0">IK teleop ')
-        .replace('data-page="wbc"', 'data-page="ik_teleop"')
+PAGE = (WBC_PAGE.replace(_MARKS[0], "<title>IK whole-body control</title>")
+        .replace(_MARKS[1], '<h2 style="margin:6px 0">IK whole-body control ')
+        .replace('data-page="qp_wbc"', 'data-page="ik_wbc"')
         .replace(_MARKS[2], CARD + _MARKS[2], 1)
         .replace(_MARKS[3], "</script>" + SCRIPT))

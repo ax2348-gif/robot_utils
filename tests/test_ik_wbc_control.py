@@ -1,4 +1,4 @@
-"""The split IK teleop controller (nodes/ik_teleop/control.py; docs/plans/split_ik_teleop_v1.md): Anvil's documented
+"""The split IK teleop controller (nodes/ik_wbc/control.py; docs/plans/split_ik_teleop_v1.md): Anvil's documented
 IK, the walk at the hand's speed + a floor, the base driven by its reference alone, world targets held through base
 motion, the two elbow modes."""
 import math
@@ -7,7 +7,7 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-from robot_utils.nodes.ik_teleop.control import MAX_STEP, IkController, IkSettings, ff_scale, rot_weight, solve_ik
+from robot_utils.nodes.ik_wbc.control import MAX_STEP, IkController, IkSettings, ff_scale, rot_weight, solve_ik
 
 POSTURE = [0.0, 0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
 
@@ -465,7 +465,7 @@ def test_rot_weight_metric():
 
 def _anvil_reference_solve(m, base, arms, ee, p, R, rest, d=4e-4, g=0.0, n_it=50, res_m=0.001, res_rad=0.01):
     """Anvil's solve as reproduced before rot_weight (control.py at 4ae9ebc), frozen: m and rad 1:1."""
-    from robot_utils.nodes.ik_teleop.control import FAR, LEAN_TOL, MAX_STEP, _damped_pinv, _fk, _pose_error
+    from robot_utils.nodes.ik_wbc.control import FAR, LEAN_TOL, MAX_STEP, _damped_pinv, _fk, _pose_error
     lo, hi = m.arm_limits(ee)
     others = {k: v for k, v in arms.items() if k != ee}
 
@@ -775,7 +775,7 @@ def test_stepped_solve_stays_in_its_tube(wmodel):
     (the weighted metric: rotation through rot_weight, roll included), in large swings with rotation and partly out
     of reach, where the unconstrained local minimum landed up to 3 cm off it."""
     import pinocchio as _pin
-    from robot_utils.nodes.ik_teleop.control import rot_weight, solve_step
+    from robot_utils.nodes.ik_wbc.control import rot_weight, solve_step
     m = wmodel
     s = IkSettings()
     w = rot_weight(s, m, "arm_right")
@@ -889,7 +889,7 @@ def test_numpy_stand_ins_are_bit_identical(wmodel, monkeypatch, over, far):
     """control.py's _clip / _norm / _allclose and WbcModel.config's neutral template (CPU, 2026-12-07) give the
     controller's outputs bit for bit as np.clip / np.linalg.norm / np.allclose / pin.neutral did, over a replay (in
     reach and out of it, each limit mode and walk, both elbow modes)."""
-    from robot_utils.nodes.ik_teleop import control
+    from robot_utils.nodes.ik_wbc import control
     from robot_utils.nodes.wbc.model import WbcModel
     _pure_path(monkeypatch)                     # the stand-ins are the pure path's (the compiled core has its own)
     s = IkSettings().updated({"max_iterations": 10, **over})
@@ -910,7 +910,7 @@ def test_numpy_stand_ins_are_bit_identical(wmodel, monkeypatch, over, far):
 
 
 def test_stand_ins_match_numpy_on_edge_values():
-    from robot_utils.nodes.ik_teleop.control import _allclose, _clip, _norm
+    from robot_utils.nodes.ik_wbc.control import _allclose, _clip, _norm
     rng = np.random.default_rng(1)
     for _ in range(200):
         x, lo, hi = rng.normal(size=7), rng.normal(size=7) - 1, rng.normal(size=7) + 1
@@ -931,7 +931,7 @@ def test_stand_ins_match_numpy_on_edge_values():
 
 def _pure_path(monkeypatch):
     """Controllers built from here on run the pure path (as without numba)."""
-    from robot_utils.nodes.ik_teleop import control
+    from robot_utils.nodes.ik_wbc import control
     monkeypatch.setattr(control, "load_core", lambda: control.Core(None, {"core": "numpy", "why": "the test"}))
 
 
@@ -945,7 +945,7 @@ def test_compiled_core_is_bit_identical(wmodel, monkeypatch, over, far, lag):
     elbow mode and some settings (ints where floats go: no new types); no kernel failed (the pure path's fallback)
     and none compiled in a tick (each was compiled or loaded at construction)."""
     pytest.importorskip("numba")
-    from robot_utils.nodes.ik_teleop import control
+    from robot_utils.nodes.ik_wbc import control
     s = IkSettings().updated(over)
     r = Rig(wmodel, s, q0=[0.1, 0.2, 0.0, 1.2, 0.1, 0.2, 0.0], lag=lag)
     assert r.ctl.info["core"] == "numba", r.ctl.info
@@ -964,7 +964,7 @@ def test_compiled_solves_are_the_pure_ones(wmodel):
     """solve_ik / solve_step with the core: the same IkResult as without, in and out of reach, near the joint ranges
     (random seeds over the whole range), with a lean (the pure path: not compiled) and without."""
     pytest.importorskip("numba")
-    from robot_utils.nodes.ik_teleop.control import solve_step
+    from robot_utils.nodes.ik_wbc.control import solve_step
     core = Rig(wmodel).ctl.core
     assert core.k is not None
     s = IkSettings()
@@ -1011,7 +1011,7 @@ def test_a_core_that_differs_or_fails_is_turned_off(wmodel, monkeypatch):
     pytest.importorskip("numba")
     from types import SimpleNamespace
 
-    from robot_utils.nodes.ik_teleop import control, nbcore
+    from robot_utils.nodes.ik_wbc import control, nbcore
     kern = {k: getattr(nbcore, k) for k in dir(nbcore) if not k.startswith("__")}
 
     def boom(*a):
