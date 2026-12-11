@@ -21,8 +21,8 @@ from ..common.server import (EStopCleared, EStopState, EStopTriggered, Event, Le
 from ..common.realtime import RealtimeOut
 from .constants import COMMAND_TIMEOUT, MODULES
 from .drive import STATUS_PERIOD_RANGE_MS
-from .node import (AUTO_INTERVAL_S, AUTO_STILL_S, FIELD_DOC, FIELDS, HARD_MAX_OMEGA, HARD_MAX_SPEED, LEASE_HEARTBEAT,
-                   REBASE_STILL_S, UNITS, SwerveNode)
+from .node import (AUTO_INTERVAL_S, AUTO_STILL_S, DRIVE_RETRY_S, FIELD_DOC, FIELDS, HARD_MAX_OMEGA, HARD_MAX_SPEED,
+                   LEASE_HEARTBEAT, REBASE_STILL_S, UNITS, SwerveNode)
 
 TAGS = [
     {"name": "state", "description": "Status, clock sync, events."},
@@ -313,10 +313,21 @@ def create_app(node: SwerveNode, start: bool = True) -> FastAPI:
         name = getattr(app.state, "node_meta", {}).get("name")
         if name:
             node.lock_names.add(name)            # chocks may name this instance as well as "swerve"
+        retry = None
         if start:
             await asyncio.to_thread(node.start)
             node.start_channels()
+
+            async def retry_drive():                 # a drive that failed to start (unpowered SPARKs) comes up later
+                while True:
+                    await asyncio.sleep(DRIVE_RETRY_S)
+                    if await asyncio.to_thread(node.retry_start):
+                        return
+            if node.drive is None:
+                retry = asyncio.create_task(retry_drive())
         yield
+        if retry is not None:
+            retry.cancel()
         await asyncio.to_thread(node.close)
 
     app = FastAPI(
