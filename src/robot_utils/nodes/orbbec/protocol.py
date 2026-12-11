@@ -9,7 +9,8 @@ Header ``type`` is one of:
 ``frame``  one camera frame (video). Payload depends on ``encoding``:
            ``jpeg`` (monitoring JPEG, or the camera's own MJPEG bytes for color),
            ``raw`` (pixel bytes, row major, ``dtype`` gives numpy dtype incl. byte order,
-           e.g. ``"<u2"`` for depth Y16), optionally ``compression: "zlib"`` on top.
+           e.g. ``"<u2"`` for depth Y16), optionally ``compression``: ``"zlib"`` on top, or ``"rvl"``
+           (Y16 only: RVL-coded pixels, ``rvl.py``; the pixel count is ``width * height``).
 ``imu``    a batch of IMU samples. Payload: little-endian float64 array of shape
            ``(n, len(fields))``; ``fields`` names the columns (see IMU_FIELDS).
 ``ping``   keep-alive (no payload), sent when nothing else was sent for ~1 s.
@@ -84,8 +85,11 @@ def decode_payload(header: dict, payload: bytes, decode_jpeg_images: bool = True
     kind = header.get("type")
     if kind == "ping":
         return None
-    if header.get("compression") == "zlib":
+    comp = header.get("compression")
+    if comp == "zlib":
         payload = zlib.decompress(payload)
+    elif comp not in (None, "rvl"):
+        raise ValueError(f"unknown compression {comp!r}")
     if kind == "imu":
         fields = header.get("fields", IMU_FIELDS)
         a = np.frombuffer(payload, "<f8").reshape(-1, len(fields))
@@ -98,8 +102,14 @@ def decode_payload(header: dict, payload: bytes, decode_jpeg_images: bool = True
         raise ValueError(f"unknown encoding {header['encoding']!r}")
     fmt, w, h = header["format"], header["width"], header["height"]
     dtype = np.dtype(header.get("dtype") or RAW_DTYPES[fmt])
-    a = np.frombuffer(payload, dtype)
     c = CHANNELS.get(fmt, 1)
+    if comp == "rvl":
+        if dtype.itemsize != 2:
+            raise ValueError(f"rvl needs 16-bit pixels, not {fmt} ({dtype})")
+        from . import rvl
+        a = rvl.decode(payload, w * h * c).astype(dtype, copy=False)
+    else:
+        a = np.frombuffer(payload, dtype)
     if a.size != w * h * c:
         raise ValueError(f"{fmt} payload has {a.size} elements, expected {w}x{h}x{c}")
     return a.reshape(h, w) if c == 1 else a.reshape(h, w, c)

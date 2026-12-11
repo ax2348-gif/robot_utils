@@ -330,6 +330,31 @@ def test_end_to_end_fake(fake_node, tmp_path):
     assert imu and imu[0][1].dtype.names == STATE_FIELDS
 
 
+@pytest.mark.parametrize("compress", ["zlib", "rvl"])
+def test_end_to_end_compressed_raw_depth(fake_node, tmp_path, compress):
+    """compress=zlib|rvl over HTTP: the header names it, the client decodes it, colour stays MJPG; recordings keep
+    the coded bytes and read back decoded."""
+    from robot_utils.nodes.orbbec.client import OrbbecClient, read_recording, record
+    with OrbbecClient(fake_node) as c:
+        got = {}
+        for fr in c.frames("color,depth", mode="raw", compress=compress):
+            got.setdefault(fr.stream, fr)
+            if len(got) == 2:
+                break
+        d = got["depth"]
+        w, h = d.header["width"], d.header["height"]
+        assert d.header["compression"] == compress and d.header["format"] == "Y16"
+        assert len(d.payload) < 2 * w * h
+        img = d.image
+        assert img.dtype == np.uint16 and img.shape == (h, w) and (img[: h // 10] == 0).all() and img.max() >= 500
+        assert got["color"].header["format"] == "MJPG" and "compression" not in got["color"].header
+        one = c.frame("depth", compress=compress)
+        assert one.header["compression"] == compress and one.image.shape == (h, w)
+    record(fake_node, str(tmp_path), streams="depth", duration=0.5, imu=False, progress=False, compress=compress)
+    recs = list(read_recording(str(tmp_path / "video.rec")))
+    assert recs and all(hd["compression"] == compress and a.dtype == np.uint16 for hd, a in recs)
+
+
 def test_colorize_depth_lut():
     from robot_utils.nodes.orbbec.encode import COLORMAPS, colorize_depth
     from robot_utils.nodes.orbbec.models import DisplaySettings

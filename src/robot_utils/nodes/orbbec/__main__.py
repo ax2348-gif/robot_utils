@@ -33,7 +33,10 @@ def main(argv=None):
     p.add_argument("--imu-calibration-file", default=None,
                    help="where IMU calibrations are kept, per camera serial (default "
                         "~/.config/robot_utils/orbbec_imu.json; none with --fake); 'none' disables")
-    p.add_argument("--encode-workers", type=int, default=3, help="threads for JPEG/zlib encoding")
+    p.add_argument("--encode-workers", type=int, default=3, help="threads for JPEG/zlib/RVL encoding")
+    p.add_argument("--no-rvl-warm-up", action="store_true",
+                   help="don't load the RVL depth codec (numba) at start: no numba in the process until a client "
+                        "asks for compress=rvl, whose first frame then waits for it (~0.2 s cached, seconds to build)")
     p.add_argument("-v", "--verbose", action="store_true")
     add_serve_args(p, "camera")
     a = p.parse_args(argv)
@@ -68,6 +71,13 @@ def main(argv=None):
     cal_file = a.imu_calibration_file or (None if a.fake or a.sim else IMU_CALIBRATION_FILE)
     if cal_file and cal_file.lower() == "none":
         cal_file = None
+    if not a.no_rvl_warm_up:
+        from . import rvl
+        try:
+            kind, dt = rvl.warm_up()
+            logging.getLogger("orbbec_node").info("RVL depth codec: %s, ready in %.2f s", kind, dt)
+        except Exception as e:  # noqa: BLE001 - compress=rvl then fails per request; everything else works
+            logging.getLogger("orbbec_node").warning("RVL depth codec warm-up failed: %s", e)
     app = create_app(Owner(backend, hub, settings, calibration_file=cal_file), hub, encode_workers=a.encode_workers)
     # exactly one worker: the process owns the camera. Streams never end, so keep the graceful
     # shutdown short.

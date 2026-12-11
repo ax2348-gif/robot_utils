@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 from ..common.server import Health, add_page_routes, node_meta
 from . import __version__
-from .encode import encode_frame
+from .encode import compression, encode_frame
 from .hub import Frame, Hub
 from .models import (STREAM_NAMES, CameraCalibration, CameraDescription, Catalog, DepthAt, ErrorResponse,
                      ImuCalibrationOut, ImuFieldsOut, ImuLatest, ImuResetOut, PropertyInfo, PropertySet, Settings,
@@ -78,11 +78,12 @@ class EncodeCache:
         self.entries: "weakref.WeakKeyDictionary[Frame, dict]" = weakref.WeakKeyDictionary()
         self.encodes = 0                 # encodes started (tests / diagnostics)
 
-    def ensure(self, f: Frame, mode: str, compress: bool) -> asyncio.Future:
+    def ensure(self, f: Frame, mode: str, compress="none") -> asyncio.Future:
         loop = asyncio.get_running_loop()
-        if f.fmt == "MJPG" or (mode == "raw" and not compress):   # no work: pass through / zero copy
+        compress = compression(compress, f.fmt)
+        if f.fmt == "MJPG" or (mode == "raw" and compress == "none"):   # no work: pass through / zero copy
             fut = loop.create_future()
-            payload, extra = encode_frame(f, mode, None, False)
+            payload, extra = encode_frame(f, mode, None, "none")
             fut.set_result((payload, extra, f.t_publish))
             return fut
         disp = self.owner.settings.display if mode == "jpeg" else None
@@ -312,7 +313,7 @@ def create_app(owner: Owner, hub: Hub, encode_workers: int = 3) -> FastAPI:
             h["t_send"] = time.monotonic()
             yield pack_record(h, payload)
 
-    async def frame_records(modes: dict[str, str], compress: bool):
+    async def frame_records(modes: dict[str, str], compress="none"):
         hub.clients += 1
         hub.state_changed()
         last: dict[str, int] = {}
@@ -337,7 +338,7 @@ def create_app(owner: Owner, hub: Hub, encode_workers: int = 3) -> FastAPI:
             hub.clients -= 1
             hub.state_changed()
 
-    async def every_frame_records(modes: dict[str, str], compress: bool, max_frames: int, max_bytes: int):
+    async def every_frame_records(modes: dict[str, str], compress, max_frames: int, max_bytes: int):
         """Every frame in publish order from a bounded per-client queue (see FrameSubscriber)."""
         sub = hub.subscribe_frames(modes, max_frames, max_bytes)
         hub.clients += 1
@@ -379,8 +380,11 @@ def create_app(owner: Owner, hub: Hub, encode_workers: int = 3) -> FastAPI:
             mode: Literal["jpeg", "raw"] = Query("jpeg", description="`jpeg`: monitoring (depth colormapped, IR "
                                                  "8-bit JPEG). `raw`: lossless (depth uint16, IR Y8/Y16). Color "
                                                  "is always the camera's MJPEG bytes."),
-            compress: Literal["none", "zlib"] = Query("none", description="zlib (level 1) on raw payloads; "
-                                                      "about 2-3x smaller depth for slow links, costs Pi CPU."),
+            compress: Literal["none", "zlib", "rvl"] = Query("none", description="Raw payloads: `zlib` (level 1, "
+                                                             "any format; depth ~1.8x smaller, ~0.4 of a Pi core at "
+                                                             "30 fps) or `rvl` (lossless run-length + delta code for "
+                                                             "Y16 depth/IR, other formats go uncompressed; numba). The "
+                                                             "header's `compression` names it."),
             every: bool = Query(False, description="Every frame, in order (for recorders), from a bounded "
                                 "per-client queue, instead of latest-frame-wins. Past the bound the oldest "
                                 "queued frames are dropped and counted in `dropped`."),
@@ -392,10 +396,10 @@ def create_app(owner: Owner, hub: Hub, encode_workers: int = 3) -> FastAPI:
                                                       "the oldest are dropped.")):
         modes = _parse_streams(streams, mode)
         if every:
-            gen = every_frame_records(modes, compress == "zlib", max_backlog * len(modes),
+            gen = every_frame_records(modes, compress, max_backlog * len(modes),
                                       int(max_backlog_mb * 1e6))
         else:
-            gen = frame_records(modes, compress == "zlib")
+            gen = frame_records(modes, compress)
         return StreamingResponse(gen, media_type="application/octet-stream", headers=stream_headers)
 
     async def latest_frame(name: str, timeout: float = 3.0) -> Frame:
@@ -417,10 +421,10 @@ def create_app(owner: Owner, hub: Hub, encode_workers: int = 3) -> FastAPI:
              responses={200: {"content": {"application/octet-stream": {}},
                               "description": "One record `[u32 BE header length][JSON header][payload]`, "
                                              "as on /stream (`dropped` 0)."}, 503: {"model": ErrorResponse}})
-    async def frame(name: str, mode: Literal["jpeg", "raw"] = "raw", compress: Literal["none", "zlib"] = "none"):
+    async def frame(name: str, mode: Literal["jpeg", "raw"] = "raw", compress: Literal["none", "zlib", "rvl"] = "none"):
         """Same record format as `/stream` (one record). Handy for scripts and curl."""
         f = await latest_frame(name)
-        payload, extra, t_enc = await asyncio.shield(cache.ensure(f, mode, compress == "zlib"))
+        payload, extra, t_enc = await asyncio.shield(cache.ensure(f, mode, compress))
         h = {**f.header(), **extra, "t_encoded": t_enc, "dropped": 0, "t_send": time.monotonic()}
         return Response(pack_record(h, payload), media_type="application/octet-stream",
                         headers={"Cache-Control": "no-store"})

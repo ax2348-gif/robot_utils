@@ -1,7 +1,7 @@
 """Frame encoders (run in the encode thread pool, never on the event loop or the SDK thread).
 
 Monitoring: depth -> colormapped JPEG, IR -> gray JPEG, color MJPG -> passed through.
-Raw: depth Y16 / IR Y8|Y16 bytes as captured (optionally zlib), color -> the camera's MJPG bytes.
+Raw: depth Y16 / IR Y8|Y16 bytes as captured (optionally zlib, or RVL for Y16), color -> the camera's MJPG bytes.
 """
 from __future__ import annotations
 
@@ -15,7 +15,19 @@ try:
 except ImportError:  # Pillow fallback: fewer colormaps, slower JPEG
     cv2 = None
 
+from . import rvl
 from .protocol import RAW_DTYPES
+
+COMPRESSIONS = ("none", "zlib", "rvl")
+
+
+def compression(compress, fmt: str) -> str:
+    """What a raw ``fmt`` payload gets for ``compress`` (none | zlib | rvl; True = zlib): RVL is for Y16 only,
+    other raw formats go uncompressed with it (IR Y8 and colour do not run-length code)."""
+    c = "zlib" if compress is True else (compress or "none")
+    if c not in COMPRESSIONS:
+        raise ValueError(f"compress: one of {COMPRESSIONS}")
+    return "none" if c == "rvl" and fmt != "Y16" else c
 
 
 def _jet(x):
@@ -139,20 +151,25 @@ def to_display(fmt: str, data: np.ndarray, w: int, h: int) -> np.ndarray:
     raise ValueError(f"unsupported format {fmt}")
 
 
-def encode_frame(frame, mode: str, display, compress: bool = False) -> tuple[object, dict]:
+def encode_frame(frame, mode: str, display, compress="none") -> tuple[object, dict]:
     """Encode a published Frame for delivery. Returns (payload bytes-like, extra header fields).
 
     mode "jpeg": monitoring JPEG (color MJPG passed through).
-    mode "raw":  lossless: Y16/Y8 bytes (little endian), color MJPG bytes as captured.
+    mode "raw":  lossless: Y16/Y8 bytes (little endian), color MJPG bytes as captured; ``compress`` (see
+                 ``compression``) zlib level 1, or RVL on Y16, named by the header's ``compression``.
     """
     if frame.fmt == "MJPG":     # the camera's own JPEG, both modes
         return frame.data, {"encoding": "jpeg", "format": "MJPG"}
     if mode == "raw":
         payload = memoryview(frame.data).cast("B")
         extra = {"encoding": "raw", "format": frame.fmt, "dtype": RAW_DTYPES.get(frame.fmt, "|u1")}
-        if compress:
+        c = compression(compress, frame.fmt)
+        if c == "zlib":
             payload = zlib.compress(payload, 1)
             extra["compression"] = "zlib"
+        elif c == "rvl":
+            payload = rvl.encode(np.frombuffer(payload, "<u2"))
+            extra["compression"] = "rvl"
         return payload, extra
     if frame.stream == "depth":
         img, lo, hi, valid = colorize_depth(frame.data, frame.depth_scale, display, bgr=cv2 is not None)

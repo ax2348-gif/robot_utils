@@ -49,7 +49,8 @@ python -m robot_utils.collect cut ~/data/20261121-143000 --pre-roll 0.5 --post-r
 **Stream specs** (relative to `<robot>/nodes/`): `<node>/.../stream` is that endpoint (`arm/stream`,
 `quest_teleop/oplog/stream`); `<camera node>/<camera stream>` is the Orbbec node's
 `/stream?streams=<stream>&mode=jpeg&every=true` (every frame in order from a bounded per-client queue; `camera/color`: colour as the camera's MJPG bytes, untouched; no
-re-encoding anywhere); a spec with `?` is used verbatim (`camera/stream?streams=depth&mode=raw`); `<sim>/scene3d/stream` is the rigid
+re-encoding anywhere); a spec with `?` is used verbatim (`camera/stream?streams=depth&mode=raw`; add `&compress=rvl&every=true` for lossless
+depth at ~40 % of the bytes and ~¼ of zlib's Pi CPU, recorded as sent; `orbbec.protocol.decode_payload` decodes it); `<sim>/scene3d/stream` is the rigid
 scene's pose stream (`format=bin`, below).
 
 **Startup:** the task is set (failure = exit 1), the Pi event log's newest seq is read

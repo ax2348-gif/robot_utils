@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
 """One efficient remote consumer of every robot stream at full rate (run on the Mac, like a recorder would):
 
-  python3 full_rate_consumer.py SECONDS [DEPTH: raw|zlib] [OUT.json]
+  python3 full_rate_consumer.py SECONDS [DEPTH: raw|zlib|rvl] [OUT.json]
 
-DEPTH: how the head camera's raw (non-MJPG) frames come: raw or zlib. Environment overrides:
+DEPTH: how the head camera's raw (non-MJPG) frames come: raw, zlib (level 1) or rvl (RVL-coded Y16; other raw
+formats then come uncompressed). Environment overrides:
   ROBOT_NODES      base URL (default the robot LAN mDNS name)
   HEAD_STREAMS     the head camera's streams (default color,depth; e.g. color)
   WRIST_STREAMS    the wrist camera's streams (default color,depth; e.g. color, or color,color_right)
-  WRIST_COMPRESS   raw or zlib for the wrist's raw frames (default: as DEPTH)
+  WRIST_COMPRESS   raw, zlib or rvl for the wrist's raw frames (default: as DEPTH)
+  DECODE           1: also decode every raw frame (robot_utils' decode_payload) and report the ms per frame
   CAMERAS          the camera nodes to read (default camera,wrist_camera; "" for none)
   ROW_STREAMS      the row streams to read (default arm,swerve,estimator,pose_servo; the OpenArm:
                    arm_left,arm_right,swerve,estimator)
 
 Opens each source stream once, through the robot's nginx proxy over the network, in its cheapest form:
-  camera        stream?streams=color,depth&mode=raw[&compress=zlib]   colour = the camera's MJPG, depth Y16
-  wrist_camera  stream?streams=color,depth&mode=raw[&compress=zlib]
+  camera        stream?streams=color,depth&mode=raw[&compress=zlib|rvl]   colour = the camera's MJPG, depth Y16
+  wrist_camera  stream?streams=color,depth&mode=raw[&compress=zlib|rvl]
   camera        imu/stream?raw=true                                    every 1 kHz sample
   arm, swerve, estimator, pose_servo   stream                          every row (no max_hz)
-and reads them as fast as they come, parsing only the record headers (robot_utils' RecordReader). Per stream it
+and reads them as fast as they come, parsing only the record headers (robot_utils' RecordReader; DECODE=1 decodes
+the raw frames too). Per stream it
 reports records and frames per second, MB/s, the frames the server skipped for this client (the camera stream is
 latest-frame: `dropped` counts frames it could not deliver in time), sequence gaps, the largest gap between
 arrivals, and for camera frames the delivery latency (arrival - t_capture, with each camera node's clock synced
@@ -27,15 +30,18 @@ import json, os, statistics, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
 from robot_utils.nodes.common.protocol import RecordReader  # noqa: E402
+from robot_utils.nodes.orbbec.protocol import decode_payload  # noqa: E402  (numpy only; rvl: numba if present)
 
 HOST = os.environ.get("ROBOT_NODES", "http://botcore-desktop.local/nodes")   # robot LAN (mDNS), not Tailscale
 SEC = float(sys.argv[1]) if len(sys.argv) > 1 else 60
 DEPTH = sys.argv[2] if len(sys.argv) > 2 else "zlib"
 OUT = sys.argv[3] if len(sys.argv) > 3 else None
-CZ = "&compress=zlib" if DEPTH == "zlib" else ""
+CZ = f"&compress={DEPTH}" if DEPTH in ("zlib", "rvl") else ""
 HEAD_STREAMS = os.environ.get("HEAD_STREAMS", "color,depth")
 WRIST_STREAMS = os.environ.get("WRIST_STREAMS", "color,depth")
-WZ = "&compress=zlib" if os.environ.get("WRIST_COMPRESS", DEPTH) == "zlib" else ""
+WRIST_COMPRESS = os.environ.get("WRIST_COMPRESS", DEPTH)
+WZ = f"&compress={WRIST_COMPRESS}" if WRIST_COMPRESS in ("zlib", "rvl") else ""
+DECODE = os.environ.get("DECODE", "") == "1"
 CAMERAS = [c for c in os.environ.get("CAMERAS", "camera,wrist_camera").split(",") if c]
 ROW_STREAMS = [r for r in os.environ.get("ROW_STREAMS", "arm,swerve,estimator,pose_servo").split(",") if r]
 STREAMS = {}
@@ -65,7 +71,7 @@ def clock_offset(node):
 
 def consume(name, path, offset):
     s = stats[name] = {"bytes": 0, "records": 0, "frames": {}, "dropped": {}, "gaps": {}, "lat": {}, "max_gap_s": 0.0,
-                       "errors": 0, "rows": 0, "rows_dropped": 0}
+                       "errors": 0, "rows": 0, "rows_dropped": 0, "decode": {}, "frame_bytes": {}}
     last_seq, last_arrival = {}, None
     while not stop.is_set():
         try:
@@ -94,6 +100,11 @@ def consume(name, path, offset):
                                 last_seq[st] = q
                             if offset is not None and h.get("t_capture") is not None:
                                 s["lat"].setdefault(st, []).append(now + offset - h["t_capture"])
+                            s["frame_bytes"][st] = s["frame_bytes"].get(st, 0) + len(payload)
+                            if DECODE and h.get("encoding") == "raw":
+                                t = time.perf_counter()
+                                decode_payload(h, payload)
+                                s["decode"].setdefault(st, []).append(time.perf_counter() - t)
                         elif typ == "rows":
                             s["rows"] += int(h.get("n") or h.get("count") or 0) or 1
                             s["rows_dropped"] += int(h.get("dropped") or 0)    # rows the server dropped for this client
@@ -124,7 +135,7 @@ def main():
     stop.set()
     dt = time.monotonic() - t0
     report = {"seconds": round(dt, 1), "depth": DEPTH, "host": HOST, "head_streams": HEAD_STREAMS, "wrist_streams": WRIST_STREAMS,
-              "wrist_compress": "zlib" if WZ else "raw", "streams": {}}
+              "wrist_compress": WRIST_COMPRESS if WZ else "raw", "streams": {}}
     total = 0
     for n, s in stats.items():
         total += s["bytes"]
@@ -136,6 +147,9 @@ def main():
             r["seq_gaps"] = s["gaps"]
             r["latency_ms_p50_p95_p99_max"] = {st: [pct(v, 50), pct(v, 95), pct(v, 99), pct(v, 100)]
                                                for st, v in s["lat"].items()}
+            r["kB_per_frame"] = {st: round(b / s["frames"][st] / 1e3, 1) for st, b in s["frame_bytes"].items()}
+            if s["decode"]:
+                r["decode_ms_p50_p95"] = {st: [pct(v, 50), pct(v, 95)] for st, v in s["decode"].items()}
         if s["rows"]:
             r["rows_s"] = round(s["rows"] / dt, 1)
             r["rows_dropped"] = s["rows_dropped"]

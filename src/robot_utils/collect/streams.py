@@ -7,7 +7,8 @@ Stream specs (``--streams``), relative to ``<robot>/nodes/``:
   ``/stream?streams=<camera stream>&mode=jpeg&every=true`` (colour = the camera's MJPG bytes as sent;
   ``every``: every frame in order from a bounded per-client queue on the node, so a short Wi-Fi or
   disk stall costs no frames; past the bound the oldest are dropped and counted in ``dropped``).
-- anything with a ``?`` is used verbatim (``camera/stream?streams=depth&mode=raw``).
+- anything with a ``?`` is used verbatim (``camera/stream?streams=depth&mode=raw``; ``&compress=rvl`` records
+  RVL-coded depth as sent, decoded by ``orbbec.protocol.decode_payload``).
 - ``<sim node>/scene3d/stream`` (``sim/scene3d/stream``): the rigid scene's pose frames (docs/scene3d.md),
   ``format=bin``: RSF1 frames back to back, recorded as one ``scene3d`` record each (``records.Rsf1Splitter``),
   and the scene itself (index + blob) saved once per ``scene_id`` (``scenes.SceneSaver``).
