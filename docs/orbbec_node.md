@@ -112,7 +112,7 @@ for fr in cam.frames("color,depth", mode="raw"):
   queue (and every reference in it) is released as soon as the client disconnects. Measured cost
   (Mac, Python 3.12; the Pi is a few times slower): ~1–2 µs per frame on the owner thread and
   ~1 µs per frame per every-frame client on the event loop, against ~33 ms between frames.
-- **Encode once.** JPEG / zlib encodes run in a small thread pool, once per frame and mode, and the
+- **Encode once.** JPEG / zlib / RVL encodes run in a small thread pool, once per frame and mode, and the
   result is shared by every client (the future is shielded, so one client disconnecting never
   cancels another's encode). The cache is keyed weakly by the frame, so an encode lives exactly as
   long as some client still holds its frame: an every-frame client that lags reuses the encode a
@@ -148,9 +148,9 @@ All responses are JSON unless noted. `<pi>` = `100.80.153.120:8101` (Tailscale) 
 | `POST /settings` | partial update (see below) → `{settings, settings_version, restarted, t_applied}` |
 | `GET /properties[?all=true]` | device properties the device reports read/write (exposure, gain, white balance, laser…) |
 | `POST /properties` | `{id, value}` → updated list |
-| `GET /stream?streams=…&mode=jpeg\|raw&compress=none\|zlib` | live frames (latest-frame-wins), binary records (below) |
+| `GET /stream?streams=…&mode=jpeg\|raw&compress=none\|zlib\|rvl` | live frames (latest-frame-wins), binary records (below) |
 | `GET /stream?…&every=true[&max_backlog=60&max_backlog_mb=64]` | every frame in order, for recorders: bounded per-client backlog (frames per stream / MB), oldest dropped and counted in `dropped` past it |
-| `GET /frame/{stream}?mode=raw\|jpeg` | the latest frame as one binary record |
+| `GET /frame/{stream}?mode=raw\|jpeg[&compress=zlib\|rvl]` | the latest frame as one binary record |
 | `GET /snapshot/{stream}?format=jpg\|png` | the latest frame as an image (`png`: lossless 16-bit depth/IR); header JSON in `X-Frame-Header` |
 | `GET /mjpeg/{stream}` | plain `multipart/x-mixed-replace` MJPEG (for `<img>`, VLC, OpenCV) |
 | `GET /depth_at?x=&y=` | depth in mm at a point (fractions of width/height) of the latest depth frame |
@@ -259,14 +259,26 @@ overrides it per stream: `streams=color,depth:raw` = color as MJPEG, depth lossl
 | `jpeg` (monitoring) | camera MJPEG bytes, untouched | colormapped JPEG (`display` settings) | 8-bit JPEG (Y16 stretched) |
 | `raw` (lossless) | camera MJPEG bytes, untouched (RGB/BGR/Y8 profiles: raw pixels) | uint16 little endian, `× depth_scale` = mm | Y8 or Y16 as captured |
 
-`compress=zlib` adds level-1 zlib to raw payloads (`compression: "zlib"` in the header; depth gets
-~2.5× smaller, costs Pi CPU).
+`compress` codes raw payloads losslessly, named by the header's `compression`; colour MJPG is never touched:
+
+| `compress` | on | depth 848×480 | cost |
+|---|---|---|---|
+| `none` (default) | — | 814 KB | zero-copy |
+| `zlib` | every raw format | ~1.8× smaller (robot, 2026-12-10) | ~13–16 ms of Pi CPU a frame: ~0.4–0.5 of a core at 30 fps |
+| `rvl` | Y16 (depth, 16-bit IR); other raw formats go uncompressed | 2.3–2.6× on synthetic camera depth, where zlib-1 got 1.8–2.0× | ~¼ of zlib-1's encode CPU (Mac: 1.3–1.7 vs 5.4–5.9 ms; Pi estimate 4–7 ms a frame), decode ~1 ms |
+
+RVL (A. D. Wilson, "Fast Lossless Depth Image Compression", 2017; `rvl.py`) codes zero runs and the zigzag
+delta to the previous valid pixel in 3-bit nibbles: holes and smooth surfaces are cheap, noise is not.
+It is compiled with numba and loaded at node start (numba adds ~80 MB to the process); the machine code is cached next to `rvl.py` (or in
+`~/.cache/numba` when that is read-only), so a restart loads it in ~0.2 s. Without numba a numpy
+fallback sends the same bytes ~10× slower. On sim depth (noise-free) zlib wins on size (25× vs 3.8×).
+`decode_payload` decodes all three; `tools/profiling/rvl_bench.py` measures them on any machine.
 
 `every=true` sends every frame of the selected streams in publish order (records of several
 streams interleave as published) from a bounded per-client queue instead of skipping to the newest:
 `max_backlog` (frames per requested stream, default 60 ≈ 2 s at 30 fps, 1–10000) and
 `max_backlog_mb` (MB over all its streams, default 64). Payloads are the same as without it (colour
-= the camera's MJPEG bytes, no re-encode; raw / zlib as requested). Use it for recording; live views
+= the camera's MJPEG bytes, no re-encode; raw / zlib / rvl as requested). Use it for recording; live views
 should keep the default.
 
 Frame header (`type: "frame"`):
@@ -283,7 +295,7 @@ Frame header (`type: "frame"`):
 | `source_format` | camera pixel format |
 | `encoding` | `jpeg` or `raw` |
 | `dtype` | numpy dtype of raw payloads (`<u2` for Y16, `\|u1` for Y8/RGB) |
-| `compression` | `zlib` or absent |
+| `compression` | `zlib`, `rvl` (Y16: decode with `rvl.decode(payload, width * height)`) or absent |
 | `depth_scale` | depth only: mm per depth unit (1.0 on this camera's default modes) |
 | `aligned` | depth was aligned to color (has the color resolution) |
 | `lo_mm`, `hi_mm`, `valid` | depth monitoring only: colormap range used, fraction of valid pixels |
@@ -528,7 +540,7 @@ In code:
 ```python
 from robot_utils.nodes.orbbec.client import record, read_recording
 
-record("http://100.80.153.120:8101", "rec_001", streams="color,depth", mode="raw", duration=30)
+record("http://100.80.153.120:8101", "rec_001", streams="color,depth", mode="raw", duration=30)   # compress="rvl": depth at ~40 % of raw
 for h, img in read_recording("rec_001/video.rec", decode_jpeg=False):
     print(h["stream"], h["seq"], h["t_sensor"], h["t_capture"], h["t_recv"])   # img: uint16 depth / MJPEG bytes
 imu = [s for _, s in read_recording("rec_001/imu.rec")]          # filter output, ~100 Hz
@@ -783,5 +795,6 @@ Server: `fastapi` and `uvicorn` (plus the camera stack already in the robot env:
 `numpy`, `opencv-python-headless` or Pillow). On the Pi they were installed with
 `pip install -c constraints.txt fastapi uvicorn` (fastapi 0.162, uvicorn 0.54, starlette 1.10,
 pydantic 2.14; prebuilt wheels, no conflicts). Client: `httpx`, `numpy` (+ OpenCV or Pillow to
-decode JPEG). Tests: `pytest` (the end-to-end test also needs fastapi + uvicorn). uvicorn picks up
+decode JPEG). `compress=rvl` runs fastest with `numba` (`pip install -e '.[rvl]'`; without it a numpy
+fallback). Tests: `pytest` (the end-to-end test also needs fastapi + uvicorn). uvicorn picks up
 `uvloop` + `httptools` (pyproject dependencies) by itself: 25–35 % less server CPU per request.

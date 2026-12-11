@@ -16,7 +16,7 @@ on the Pi:
 4. The tick counters again: each loop's real rate over the window (ticks / its own clock), new overruns.
 
 Everything lands in OUT/LABEL.json (and the consumer's log). ROBOT (default http://192.168.8.209, the robot LAN)
-picks the address. Read-only.
+picks the address; DEPTH (zlib, rvl or raw; default zlib) how the consumer takes raw depth. Read-only.
 """
 import json
 import os
@@ -69,7 +69,7 @@ def main():
     env = dict(os.environ, ROBOT_NODES=f"{ROBOT}/nodes", CAMERAS=",".join(cams), ROW_STREAMS=",".join(ROWS))
     cons_json = os.path.join(out_dir, f"{label}_consumer.json")
     log = open(os.path.join(out_dir, f"{label}_consumer.log"), "w")
-    cons = subprocess.Popen([sys.executable, os.path.join(HERE, "full_rate_consumer.py"), str(sec + 15), "zlib",
+    cons = subprocess.Popen([sys.executable, os.path.join(HERE, "full_rate_consumer.py"), str(sec + 15), os.environ.get("DEPTH", "zlib"),
                              cons_json], env=env, stdout=log, stderr=subprocess.STDOUT)
     time.sleep(8)
     t0, tel0 = ticks(), teleop()

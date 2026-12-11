@@ -209,7 +209,7 @@ class OrbbecClient:
                decode_jpeg: bool = True, every: bool = False, max_backlog: Optional[int] = None,
                **kw) -> Iterator[Record]:
         """Live frames (latest-wins). ``streams`` like ``"color,depth"`` or ``"color,depth:raw"``.
-        With decode_jpeg=False, color (and jpeg-mode depth/IR) stay as JPEG bytes in ``.data``.
+        ``compress``: ``zlib`` or ``rvl`` on raw payloads (``.data`` decodes either). With decode_jpeg=False, color (and jpeg-mode depth/IR) stay as JPEG bytes in ``.data``.
         ``every=True``: every frame in order (bounded backlog of ``max_backlog`` frames per stream on
         the node; past it the oldest are dropped and counted in ``header["dropped"]``)."""
         params = {"streams": streams, "mode": mode}
@@ -238,9 +238,10 @@ class OrbbecClient:
         """Restart the orientation from gravity (yaw 0), keeping the calibration."""
         return self.post("/imu/reset", {})
 
-    def frame(self, stream: str, mode: str = "raw") -> Record:
+    def frame(self, stream: str, mode: str = "raw", compress: Optional[str] = None) -> Record:
         """The latest frame of one stream (GET /frame/{stream})."""
-        r = self._check(self.http.get(f"/frame/{stream}", params={"mode": mode}))
+        params = {"mode": mode, **({"compress": compress} if compress else {})}
+        r = self._check(self.http.get(f"/frame/{stream}", params=params))
         t = time.monotonic()
         (h, p), = RecordReader().feed(r.content)
         with self._clock_lock:
@@ -262,8 +263,9 @@ def augment(rec: Record, sync: Optional[SyncEstimate]) -> bytes:
 
 def record(base_url: str, out_dir: str, streams: str = "color,depth", mode: str = "raw",
            duration: Optional[float] = None, imu: bool = True, resync_s: float = 30.0,
-           progress: bool = True) -> dict:
+           progress: bool = True, compress: Optional[str] = None) -> dict:
     """Record streams to ``out_dir`` on *this* machine (the Pi has no disk to spare).
+    ``compress`` (zlib, rvl) on raw payloads: written as received, ``read_recording`` decodes them.
 
     Writes ``video.rec``, ``imu.rec`` (filter output, ~100 Hz) and ``imu_raw.rec`` (every 1 kHz
     sample) — the wire records, headers augmented with t_recv — and
@@ -298,7 +300,7 @@ def record(base_url: str, out_dir: str, streams: str = "color,depth", mode: str 
     t_end = None if duration is None else time.monotonic() + duration
     try:
         with open(os.path.join(out_dir, "video.rec"), "wb") as f:
-            for rec in cam.frames(streams, mode=mode, decode_jpeg=False, every=True):
+            for rec in cam.frames(streams, mode=mode, compress=compress, decode_jpeg=False, every=True):
                 f.write(augment(rec, cam.clock.latest))
                 counts["frames"] += 1
                 counts["frames_dropped"] += rec.header.get("dropped", 0)

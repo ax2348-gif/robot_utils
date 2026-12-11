@@ -74,6 +74,8 @@ def main():
     p.add_argument("--out", default="orbbec_rec")
     p.add_argument("--streams", default="color,depth")
     p.add_argument("--mode", default="raw", choices=["raw", "jpeg"])
+    p.add_argument("--compress", choices=["zlib", "rvl"], default=None,
+                   help="code raw payloads on the node (rvl: Y16 depth, lossless, cheap); written as received")
     p.add_argument("--duration", type=float, default=None, help="seconds (default: until Ctrl-C)")
     p.add_argument("--no-imu", action="store_true")
     p.add_argument("--read", metavar="DIR", help="summarize an existing recording instead")
@@ -82,7 +84,7 @@ def main():
     if a.read:
         summarize(a.read, a.export)
         return
-    record(a.url, a.out, streams=a.streams, mode=a.mode, duration=a.duration, imu=not a.no_imu)
+    record(a.url, a.out, streams=a.streams, mode=a.mode, duration=a.duration, imu=not a.no_imu, compress=a.compress)
     summarize(a.out)
 
 

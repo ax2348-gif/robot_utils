@@ -13,7 +13,7 @@ dropped, latency median / p95 / p99 and the median breakdown
                                             exposure/readout end + on-camera processing + USB
     capture->owner   t_owner - t_capture    waiting in the SDK pipeline (frame aggregation / sync)
     owner->publish   t_publish - t_owner    copy, D2C alignment
-    publish->encoded t_encoded - t_publish  JPEG / zlib encode (0 for passthrough)
+    publish->encoded t_encoded - t_publish  JPEG / zlib / RVL encode (0 for passthrough)
     encoded->send    t_send - t_encoded     waiting for the client's previous send to drain
     send->recv       t_recv - t_send        network + client read (client clock mapped to server)
 
@@ -58,6 +58,7 @@ CASES = [
     case("depth 848x480@10 jpeg", ONLY("depth"), "depth"),
     case("depth 848x480@10 raw", ONLY("depth"), "depth", "raw"),
     case("depth 848x480@10 raw+zlib", ONLY("depth"), "depth", "raw", "zlib"),
+    case("depth 848x480@10 raw+rvl", ONLY("depth"), "depth", "raw", "rvl"),
     case("color+depth defaults jpeg", ONLY("color", "depth"), "color,depth"),
     case("color+depth defaults raw", ONLY("color", "depth"), "color,depth", "raw"),
     case("color+depth defaults jpeg q50", ONLY("color", "depth"), "color,depth", jpeg_quality=50),

@@ -35,6 +35,7 @@ import numpy as np
 from ..common.client import NodeClient
 from ..common.protocol import RowsDecoder
 from ..common.server import EventLog
+from ..orbbec.protocol import decode_payload
 from .motion import Compensator
 from .register import Intrinsics, Registrar, inv, query_point, rigid
 
@@ -473,10 +474,7 @@ class PerceptionNode:
             t = h.get("t_sensor") or h.get("t_capture")
             t_local = None if t is None else float(t) - offset
             if h["stream"] == "depth":
-                if h.get("compression"):
-                    import zlib
-                    p = zlib.decompress(p)
-                arr = np.frombuffer(p, h.get("dtype") or "<u2").reshape(h["height"], h["width"])
+                arr = decode_payload(h, p)        # raw Y16, or zlib / rvl coded
                 self._depth = (h, arr, t_local)
             else:
                 now = time.monotonic()
