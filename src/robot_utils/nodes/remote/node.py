@@ -6,8 +6,9 @@ Z, Rx, x 32767, body = its IMU's frame, world z up; and on Ry the last output se
 25-pixel LED grid it lights from a 4-byte output report (report 2, little-endian: bits 0-24 a mask, bit i = pixel i,
 row-major from the top-left, one fixed colour; bits 25-31 a sequence number 1..127). The node numbers every grid
 write and times its echo: the latency from the write to the pixels being lit, and how many writes are in flight.
-A press is also the clutch: yaw is shown relative to the orientation at the last press (no magnetometer: yaw has
-no absolute origin). The
+The orientation is reported raw (the filter's own yaw: no magnetometer, so no absolute origin). The button is also
+the clutch (clutch.py): it engages at the report the press came in, with that report's orientation, and releases on
+release and on a link loss; the state carries the base command it would give (None while disengaged). The
 thread finds it by name in sysfs, **grabs its input device** (EVIOCGRAB: no other reader, the desktop included, gets
 its events), reads key events, and writes the grid through its hidraw node. A link loss is one event: the input
 device disappears (ENODEV); the thread then looks for it again every POLL_S until it is back (bonded: it reconnects
@@ -31,13 +32,14 @@ from collections import deque
 from typing import Callable, Optional
 
 from ..common.hub import RowHub
+from .clutch import Clutch
 from ..common.server import EventLog
 
 DEVICE_NAME = "AtomRemote"
 PIXELS = 25
 OUT_REPORT = 2
 EVENT = struct.Struct("llHHi")             # struct input_event: timeval, type, code, value
-EV_KEY, EV_ABS = 1, 3
+EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 ABS_QUAT = (0, 1, 2, 3)                    # ABS_X, Y, Z, RX: w, x, y, z
 ABS_ECHO = 4                               # ABS_RY: the last output sequence number applied
 EVIOCGRAB = 0x40044590
@@ -131,7 +133,8 @@ class RemoteNode:
         self.last_write: Optional[float] = None
         self.quat = [32767, 0, 0, 0]
         self.quat_updates = 0
-        self.clutch_yaw = 0.0
+        self.clutch = Clutch()
+        self._engage = False                    # a press seen; engage at its report's EV_SYN
         self.seq = 0                                            # the last sequence number written
         self.sent: dict = {}                                    # seq -> write time, until echoed
         self.echo_seq = 0
@@ -197,6 +200,8 @@ class RemoteNode:
                          "write_errors": self.write_errors,
                          "last_write_ago_s": round(now - self.last_write, 2) if self.last_write else None},
                 "orientation": self._orientation(),
+                "clutch": {"engaged": self.clutch.engaged,
+                           "command": self.clutch.command([v / 32767.0 for v in self.quat])},
                 "latency": {"last_ms": self.latencies[-1] if self.latencies else None,
                             "p50_ms": _pct(self.latencies, 50), "p95_ms": _pct(self.latencies, 95),
                             "max_ms": max(self.latencies) if self.latencies else None, "n": len(self.latencies),
@@ -206,9 +211,8 @@ class RemoteNode:
 
     def _orientation(self) -> dict:
         o = orientation([v / 32767.0 for v in self.quat])
-        rel = (o["yaw"] - self.clutch_yaw + math.pi) % (2 * math.pi) - math.pi
         return {"quaternion": [round(v / 32767.0, 5) for v in self.quat], "roll": round(o["roll"], 4),
-                "pitch": round(o["pitch"], 4), "yaw": round(o["yaw"], 4), "yaw_rel": round(rel, 4),
+                "pitch": round(o["pitch"], 4), "yaw": round(o["yaw"], 4),
                 "gravity": [round(v, 4) for v in o["gravity"]], "updates": self.quat_updates}
 
     # -- owner thread -------------------------------------------------------------------------------
@@ -260,6 +264,8 @@ class RemoteNode:
                 raise
             with self._lock:
                 self.dev, self.writable, self.pressed = None, False, False
+                self.clutch.release()                   # a lost link never holds the clutch
+                self._engage = False
                 self.losses += 1
                 self.last_loss = self.clock()
             self.events.add("LINK LOST (the remote's device is gone)", "warn")
@@ -272,11 +278,13 @@ class RemoteNode:
                         pass
             with self._lock:
                 self.dev, self.writable = None, False
+                self.clutch.release()
+                self._engage = False
             self.hub.state_changed()
 
     def _keys(self, data: bytes, hr: Optional[int]) -> None:
         now, wall = self.clock(), time.time()
-        moved = False
+        moved = engaged = released = False
         for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
             sec, usec, typ, code, value = EVENT.unpack(data[i:i + EVENT.size])
             if typ == EV_ABS:
@@ -287,6 +295,13 @@ class RemoteNode:
                     elif code == ABS_ECHO:
                         self._echo(value, now)
                 continue
+            if typ == EV_SYN:
+                with self._lock:
+                    if self._engage:                    # the press's own report is complete: its orientation
+                        self.clutch.engage([v / 32767.0 for v in self.quat])
+                        self._engage = False
+                        engaged = True
+                continue
             if typ != EV_KEY:
                 continue
             with self._lock:
@@ -296,7 +311,7 @@ class RemoteNode:
                 if value == 1:
                     self.pressed = True
                     self.presses += 1
-                    self.clutch_yaw = orientation([v / 32767.0 for v in self.quat])["yaw"]   # the clutch
+                    self._engage = True
                     if self.echo:
                         self.cursor = (self.cursor + 1) % PIXELS
                         self.mask = 1 << self.cursor
@@ -304,10 +319,18 @@ class RemoteNode:
                 elif value == 0:
                     self.pressed = False
                     self.releases += 1
+                    self._engage = False
+                    if self.clutch.engaged:
+                        self.clutch.release()
+                        released = True
             self._flush(hr)            # per press: bunched presses still light every pixel in turn (no fake skips)
         if moved:
             with self._lock:
                 self.quat_updates += 1
+        if engaged:
+            self.events.add("clutch engaged")
+        if released:
+            self.events.add("clutch released")
         self.hub.state_changed()
 
     def _echo(self, seq: int, now: float) -> None:

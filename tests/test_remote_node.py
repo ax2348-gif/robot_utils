@@ -1,5 +1,6 @@
 """The remote node (nodes/remote): the owner thread against a fake device (a pipe as the input event node, a file as
 hidraw, an injected grab), the sysfs lookup, the API. No Bluetooth, no /dev/input."""
+import math
 import os
 import struct
 import time
@@ -7,6 +8,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from robot_utils.nodes.remote import clutch as cl
 from robot_utils.nodes.remote import node as rn
 from robot_utils.nodes.remote.server import create_app
 
@@ -194,18 +196,86 @@ def test_writes_are_numbered_and_the_echo_times_them(remote):
     assert lat["n"] == 1 and lat["in_flight"] == 2 and lat["in_flight_max"] == 4 and lat["last_ms"] >= 0
 
 
-def test_orientation_from_the_quaternion_and_the_clutch(remote):
-    import math
+def quat_ev(q):
+    return b"".join(EV.pack(1, 0, rn.EV_ABS, code, round(v * 32767)) for code, v in zip(rn.ABS_QUAT, q)) + \
+        EV.pack(1, 0, 0, 0, 0)
+
+
+def axis_angle(axis, deg):
+    a = math.radians(deg) / 2
+    n = math.sqrt(sum(v * v for v in axis))
+    return (math.cos(a),) + tuple(math.sin(a) * v / n for v in axis)
+
+
+def test_orientation_is_raw(remote):
     node, fake = remote
     wait_for(lambda: node.state()["link"]["connected"])
-    o = rn.orientation((1, 0, 0, 0))
-    assert o["gravity"] == (0, 0, -1)                              # level: down along -z (world z up)
-    h = math.sqrt(0.5)
-    yaw90 = [round(v * 32767) for v in (h, 0, 0, h)]               # 90 deg about z
-    for code, v in zip(rn.ABS_QUAT, yaw90):
-        os.write(fake.w, abs_ev(code, v))
+    assert rn.orientation((1, 0, 0, 0))["gravity"] == (0, 0, -1)    # level: down along -z (world z up)
+    os.write(fake.w, quat_ev(axis_angle((0, 0, 1), 90)))
     wait_for(lambda: abs(node.state()["orientation"]["yaw"] - math.pi / 2) < 1e-3)
-    assert abs(node.state()["orientation"]["yaw_rel"] - math.pi / 2) < 1e-3
-    fake.press(1)                                                  # the clutch: yaw relative to here
+    fake.press(1)                                                  # a press changes nothing in the raw orientation
     wait_for(lambda: node.state()["button"]["presses"] == 1)
-    assert abs(node.state()["orientation"]["yaw_rel"]) < 1e-3
+    o = node.state()["orientation"]
+    assert abs(o["yaw"] - math.pi / 2) < 1e-3 and "yaw_rel" not in o
+
+
+# poses to engage at: level, face down (the Atom's own resting frame), tilted on two axes, turned
+POSES = [(1, 0, 0, 0), axis_angle((1, 0, 0), 180), cl.qmul(axis_angle((0, 0, 1), 130), axis_angle((1, 2, 0), 35)),
+         cl.qmul(axis_angle((0.3, -1, 0.2), 70), axis_angle((1, 0, 0), 180)), axis_angle((0, 0, 1), -170)]
+
+
+@pytest.mark.parametrize("q0", POSES)
+def test_engaging_without_moving_commands_exactly_nothing(q0):
+    c = cl.Clutch()
+    assert c.command(q0) is None                                   # disengaged: no command, not a zero one
+    c.engage(q0)
+    cmd = c.command(q0)
+    assert (cmd["vx"], cmd["vy"], cmd["wz"]) == (0.0, 0.0, 0.0)
+    assert all(abs(v) < 1e-9 for v in cmd["angles"].values())     # not just inside the deadband: no motion at all
+    c.release()
+    assert c.command(q0) is None
+
+
+@pytest.mark.parametrize("q0", POSES)
+def test_each_axis_from_the_motion_since_engagement(q0):
+    c = cl.Clutch()
+    c.engage(q0)
+    f = cl.rotate(q0, cl.FORWARD)
+    h = math.atan2(f[1], f[0])
+    fwd, left = (math.cos(h), math.sin(h), 0), (-math.sin(h), math.cos(h), 0)
+
+    def after(axis, deg):                                          # a world-frame turn applied after engagement
+        return c.command(cl.qmul(axis_angle(axis, deg), q0))
+    tip = after(left, 15)                                          # forward edge down
+    assert tip["vx"] > 0.4 and abs(tip["vy"]) < 1e-6 and abs(tip["wz"]) < 1e-6
+    assert after(left, -15)["vx"] < -0.4
+    side = after(fwd, 15)                                          # right side down: strafe right (vy < 0)
+    assert side["vy"] < -0.4 and abs(side["vx"]) < 1e-6 and abs(side["wz"]) < 1e-6
+    turn = after((0, 0, 1), 30)                                    # counter-clockwise from above
+    assert turn["wz"] > 0.4 and abs(turn["vx"]) < 1e-6 and abs(turn["vy"]) < 1e-6
+    assert after((0, 0, 1), 90)["wz"] == 1.0 and after(left, 40)["vx"] == 1.0       # saturates
+    small = after(left, 3)                                         # inside the deadband
+    assert small["vx"] == 0.0 and small["angles"]["tilt_fwd"] > 0
+
+
+def test_the_node_engages_at_the_press_report_and_releases(remote):
+    node, fake = remote
+    wait_for(lambda: node.state()["link"]["connected"])
+    q0 = cl.qmul(axis_angle((0, 0, 1), 60), axis_angle((1, 0, 0), 170))
+    assert node.state()["clutch"] == {"engaged": False, "command": None}
+    # the press and its report's orientation in one frame: the clutch takes that frame's orientation
+    os.write(fake.w, EV.pack(1, 0, rn.EV_KEY, 304, 1) + quat_ev(q0))
+    wait_for(lambda: node.state()["clutch"]["engaged"])
+    cmd = node.state()["clutch"]["command"]
+    assert (cmd["vx"], cmd["vy"], cmd["wz"]) == (0.0, 0.0, 0.0)
+    os.write(fake.w, quat_ev(cl.qmul(axis_angle((0, 0, 1), 30), q0)))
+    wait_for(lambda: node.state()["clutch"]["command"]["wz"] > 0.4)
+    fake.press(0)
+    wait_for(lambda: not node.state()["clutch"]["engaged"])
+    assert node.state()["clutch"]["command"] is None
+    fake.press(1)                                                  # engaged again, then the link drops
+    wait_for(lambda: node.state()["clutch"]["engaged"])
+    assert node.state()["clutch"]["command"]["wz"] == 0.0          # re-engaging where it is: no jump
+    fake.gone()
+    wait_for(lambda: not node.state()["link"]["connected"])
+    assert node.state()["clutch"] == {"engaged": False, "command": None}

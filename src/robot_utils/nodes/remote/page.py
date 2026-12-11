@@ -1,6 +1,7 @@
 """The remote node's page (relative URLs only): the orientation (a gravity view: the matrix face from above, X to the
-left and Y to the back edge as on M5Stack's diagram, a dot where gravity points across the face; a heading dial: yaw
-since the last press, no absolute origin), the grid writes' echo latency, the link (device, connects, losses), the button (a lamp lit while
+left and Y to the back edge as on M5Stack's diagram, a dot where gravity points across the face; a heading dial: the filter's
+raw yaw, no absolute origin), the clutch (a joystick pad for the forward/strafe command, a bar for the yaw rate;
+greyed and marked "no command" while disengaged), the grid writes' echo latency, the link (device, connects, losses), the button (a lamp lit while
 pressed, the recent key events with the time between them), and the 5x5 grid as the node has it (click a pixel to
 toggle it; the press echo moves a single dot row-major; the dot's pixel is outlined), plus the event log."""
 
@@ -28,6 +29,7 @@ PAGE = r"""<!doctype html>
 .orient figure{margin:0;text-align:center}
 .orient figcaption{font-size:12px;color:var(--muted);margin-top:4px}
 canvas.view{width:180px;height:180px}
+#clutch.off canvas{opacity:.35}
 .log .warn{color:var(--caution)} .log .error{color:var(--stop)}
 </style><script src="../../themes/theme.js"></script>
 </head><body data-page="remote"><div id="band"></div><div class="ru-wrap">
@@ -41,8 +43,19 @@ canvas.view{width:180px;height:180px}
     <figure><canvas class="view" id="grav" width="360" height="360"></canvas>
       <figcaption>gravity across the face (seen from above; back edge up)</figcaption></figure>
     <figure><canvas class="view" id="dial" width="360" height="360"></canvas>
-      <figcaption>heading since the last press (no absolute origin)</figcaption></figure>
+      <figcaption>heading (the filter's own origin: none absolute)</figcaption></figure>
     <div class="kv" id="okv"></div>
+  </div>
+</div>
+<div class="ru-card" id="clutch"><b>Clutch</b> <span id="cstat" class="ru-pill">…</span>
+  <span class="ru-muted" style="font-size:12px">hold the button: the command comes only from how the remote turns
+  since the press (tilt forward/back → drive, tilt sideways → strafe, turn → yaw rate)</span>
+  <div class="orient" style="margin-top:6px">
+    <figure><canvas class="view" id="pad" width="360" height="360"></canvas>
+      <figcaption>drive (up = forward, right = strafe right)</figcaption></figure>
+    <figure><canvas id="yawbar" width="360" height="80" style="width:180px;height:40px"></canvas>
+      <figcaption>yaw rate (right = clockwise)</figcaption></figure>
+    <div class="kv" id="ckv"></div>
   </div>
 </div>
 <div class="layout ru-body">
@@ -115,6 +128,7 @@ function render(st){
     ["write → lit (echo)", st.latency.n ? `last ${st.latency.last_ms} ms · p50 ${st.latency.p50_ms} · p95 ${st.latency.p95_ms} · max ${st.latency.max_ms} ms (${st.latency.n})` : "–"],
     ["in flight", `${st.latency.in_flight} now · ${st.latency.in_flight_max} max`]]);
   drawOrientation(st.orientation);
+  drawClutch(st.clutch);
   $("#log").replaceChildren(...st.events.slice().reverse().map(e => el("div", {className: e.level,
     textContent: tod(e.wall) + "  " + e.msg})));
 }
@@ -134,21 +148,52 @@ function drawOrientation(o){
   if (faceDown){ c.stroke(); } else { c.fillStyle = live; c.fill(); }
   c.fillStyle = muted; c.font = "22px system-ui"; c.textAlign = "center";
   c.fillText("back (+Y)", m, 26); c.fillText("−X", W - 26, m - 8); c.fillText("+X", 26, m - 8);
-  // heading dial: yaw about the world vertical since the last press; counter-clockwise positive (right-handed, z up)
+  // heading dial: the filter's yaw about the world vertical; counter-clockwise positive (right-handed, z up)
   c = $("#dial").getContext("2d"); c.clearRect(0, 0, W, W);
   c.strokeStyle = rule; c.lineWidth = 2; c.beginPath(); c.arc(m, m, R, 0, 2 * Math.PI); c.stroke();
   for (let k = 0; k < 36; k++){ const a = k * Math.PI / 18, r0 = k % 9 === 0 ? R - 22 : R - 10;
     c.beginPath(); c.moveTo(m + r0 * Math.sin(a), m - r0 * Math.cos(a)); c.lineTo(m + R * Math.sin(a), m - R * Math.cos(a)); c.stroke(); }
-  const a = -o.yaw_rel;                                   // screen clockwise = negative yaw
+  const a = -o.yaw;                                   // screen clockwise = negative yaw
   c.strokeStyle = ink; c.lineWidth = 5; c.beginPath(); c.moveTo(m, m);
   c.lineTo(m + (R - 30) * Math.sin(a), m - (R - 30) * Math.cos(a)); c.stroke();
   c.fillStyle = ink; c.beginPath(); c.arc(m, m, 6, 0, 2 * Math.PI); c.fill();
-  c.fillStyle = muted; c.font = "28px system-ui"; c.textAlign = "center"; c.fillText(deg(o.yaw_rel), m, m + 60);
+  c.fillStyle = muted; c.font = "28px system-ui"; c.textAlign = "center"; c.fillText(deg(o.yaw), m, m + 60);
   // tilts relative to face up (the chip's z points out of the bottom, so the filter's own roll is ~180 deg face up)
   const asin = v => Math.asin(Math.max(-1, Math.min(1, v)));
   kv($("#okv"), [["tilt to the back edge", deg(asin(g[1]))], ["tilt to the right (−X)", deg(asin(-g[0]))],
-    ["face", g[2] >= 0 ? "up" : "down"], ["yaw since press", deg(o.yaw_rel)],
+    ["face", g[2] >= 0 ? "up" : "down"], ["yaw (raw)", deg(o.yaw)],
     ["gravity (body)", o.gravity.map(v => v.toFixed(2)).join(", ")], ["updates", o.updates]]);
+}
+function drawClutch(cl){
+  const cmd = cl.command, on = cl.engaged && cmd, rule = css("--rule"), live = css("--live"), muted = css("--muted");
+  $("#clutch").className = "ru-card" + (on ? "" : " off");
+  $("#cstat").textContent = on ? "engaged" : "not engaged — no command";
+  $("#cstat").className = "ru-pill " + (on ? "ru-ok" : "");
+  // the pad: screen up = forward (vx > 0), screen right = strafe right (vy < 0, vy is left-positive)
+  let c = $("#pad").getContext("2d"), W = 360, m = W / 2, R = 150;
+  c.clearRect(0, 0, W, W);
+  c.strokeStyle = rule; c.lineWidth = 2; c.beginPath(); c.arc(m, m, R, 0, 2 * Math.PI); c.stroke();
+  c.beginPath(); c.moveTo(m - R, m); c.lineTo(m + R, m); c.moveTo(m, m - R); c.lineTo(m, m + R); c.stroke();
+  c.fillStyle = muted; c.font = "22px system-ui"; c.textAlign = "center"; c.fillText("forward", m, 22);
+  if (on){
+    const x = m + (-cmd.vy) * R, y = m - cmd.vx * R;
+    c.strokeStyle = live; c.lineWidth = 4; c.beginPath(); c.moveTo(m, m); c.lineTo(x, y); c.stroke();
+    c.fillStyle = live; c.beginPath(); c.arc(x, y, 16, 0, 2 * Math.PI); c.fill();
+  } else {
+    c.strokeStyle = muted; c.lineWidth = 3; c.beginPath();                 // no command: a cross, not a centred dot
+    c.moveTo(m - 18, m - 18); c.lineTo(m + 18, m + 18); c.moveTo(m + 18, m - 18); c.lineTo(m - 18, m + 18); c.stroke();
+  }
+  // the yaw bar: right = clockwise (wz < 0)
+  c = $("#yawbar").getContext("2d"); const BW = 360, BH = 80, bm = BW / 2;
+  c.clearRect(0, 0, BW, BH);
+  c.strokeStyle = rule; c.lineWidth = 2; c.strokeRect(10, 20, BW - 20, BH - 40);
+  c.beginPath(); c.moveTo(bm, 10); c.lineTo(bm, BH - 10); c.stroke();
+  if (on && cmd.wz){ c.fillStyle = live; const w = -cmd.wz * (bm - 10); c.fillRect(Math.min(bm, bm + w), 22, Math.abs(w), BH - 44); }
+  const pct = v => on ? (v * 100).toFixed(0) + " %" : "–";
+  kv($("#ckv"), [["forward (vx)", pct(on && cmd.vx)], ["left (vy)", pct(on && cmd.vy)],
+    ["yaw rate (wz, ccw)", pct(on && cmd.wz)],
+    ["tilt fwd / right", on ? deg(cmd.angles.tilt_fwd) + " / " + deg(cmd.angles.tilt_right) : "–"],
+    ["turned", on ? deg(cmd.angles.yaw) : "–"]]);
 }
 RU.sse("events", render);
 </script></body></html>
