@@ -26,6 +26,8 @@ from bmi270 import BMI270
 from mahony import Mahony
 
 NAME = "AtomRemote"
+FW_VERSION = 4                          # the PnP ID's product version: the host reads it (the kernel's input id
+                                        # version) and refuses to drive with another. 4: the status LEDs, 6-bit seq
 BTN = Pin(39, Pin.IN)                   # active low (external pull-up on the Atom)
 NP = neopixel.NeoPixel(Pin(27), 25)
 MAX_LEVEL = 40                          # the matrix gets hot at full brightness
@@ -160,7 +162,7 @@ class Remote:
         self.ble.gatts_set_buffer(self.h_out, 8)
         self.ble.gatts_write(self.h_out, bytes(4))
         self.ble.gatts_write(self.h_out_ref, bytes([2, 2]))                # report id 2, output
-        self.ble.gatts_write(self.h_pnp, struct.pack("<BHHH", 0x02, 0x303A, 0x4154, 0x0001))  # USB VID src
+        self.ble.gatts_write(self.h_pnp, struct.pack("<BHHH", 0x02, 0x303A, 0x4154, FW_VERSION))  # USB VID src
         self.ble.gatts_write(self.h_batt, b"\x64")
         self.conn = None
         self.secure = False

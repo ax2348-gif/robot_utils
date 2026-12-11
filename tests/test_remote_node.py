@@ -37,11 +37,13 @@ class FakeRemote:
         self.hidraw.write_bytes(b"")
         self.present = True
         self.grabs = []
+        self.firmware = rn.FIRMWARE
 
     def find(self, name):
         if not self.present:
             return None
-        return {"event": f"/dev/fd/{self.r}", "hidraw": str(self.hidraw), "address": "b8:7b:4d:18:b2:22"}
+        return {"event": f"/dev/fd/{self.r}", "hidraw": str(self.hidraw), "address": "b8:7b:4d:18:b2:22",
+                "firmware": self.firmware}
 
     def press(self, value):
         os.write(self.w, key(value))
@@ -166,6 +168,8 @@ def test_find_device_from_sysfs(tmp_path):
     ev.mkdir(parents=True)
     (ev / "name").write_text("AtomRemote\n")
     (ev / "uniq").write_text("b8:7b:4d:18:b2:22\n")
+    (ev / "id").mkdir()
+    (ev / "id" / "version").write_text("0004\n")
     other = sysr / "class/input/event1/device"
     other.mkdir(parents=True)
     (other / "name").write_text("vc4-hdmi-0\n")
@@ -174,7 +178,7 @@ def test_find_device_from_sysfs(tmp_path):
     hr.mkdir(parents=True)
     (hr / "uevent").write_text("DRIVER=hid-generic\nHID_NAME=AtomRemote\n")
     assert rn.find_device("AtomRemote", str(sysr), "/dev") == {
-        "event": "/dev/input/event5", "hidraw": "/dev/hidraw0", "address": "b8:7b:4d:18:b2:22"}
+        "event": "/dev/input/event5", "hidraw": "/dev/hidraw0", "address": "b8:7b:4d:18:b2:22", "firmware": 4}
     assert rn.find_device("Other", str(sysr), "/dev") is None
 
 
@@ -368,3 +372,21 @@ def test_auto_drive_off_is_white_and_a_clean_shutdown_says_no_node(tmp_path):
     assert interiors(fake)[-1] == "ack"
     node.close()
     assert words(fake)[-1] == rn.status_word(0, "off")             # no node: the firmware's blue border
+
+
+def test_another_firmware_never_drives(tmp_path):
+    """The remote reports another firmware version (its PnP ID): an error event, no command to the drive ever, a
+    press shows the red X."""
+    fake, drive = FakeRemote(tmp_path), FakeDrive()
+    fake.firmware = rn.FIRMWARE - 1
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, drive=drive)
+    node.start()
+    try:
+        wait_for(lambda: node.state()["link"]["connected"])
+        st = node.state()
+        assert not st["device"]["firmware_ok"] and any("FIRMWARE v3" in e["msg"] for e in st["events"])
+        fake.press(1)
+        wait_for(lambda: interiors(fake)[-1:] == ["refused"])
+        assert node.state()["clutch"]["engaged"] and drive.updates and not any(c for c, _ in drive.updates)
+    finally:
+        node.close()

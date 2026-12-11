@@ -94,6 +94,10 @@ strafe, a bar for the yaw rate; greyed, with a cross and "not engaged — no com
 grid (status: a preview of what the remote shows; pixels: click a pixel to toggle it, the echo dot outlined), the
 event log.
 
+Firmware: the node speaks `FIRMWARE` (4), the remote reports its `FW_VERSION` as its PnP version (the input device's
+`id/version`, `device.firmware` in `/state`). Another version: an error event, `device.firmware_ok: false`, and no
+command ever reaches the drive (a press shows the red X). Pins and the verified deploy: `tools/atom_remote/README.md`.
+
 Permissions: the input node gets seat access (`uaccess`) as a joystick; the hidraw node needs
 `tools/atom_remote/70-atom-remote.rules` (sudo, once). Tests: `tests/test_remote_node.py` (a fake device: a pipe and a
 file), `tests/test_remote_drive.py` (the drive against a fake controller), `tests/test_wbc_sim.py` (the base-only enable

@@ -44,6 +44,7 @@ from .clutch import Clutch
 from ..common.server import EventLog
 
 DEVICE_NAME = "AtomRemote"
+FIRMWARE = 4                               # tools/atom_remote/main.py FW_VERSION this node speaks (the LED protocol)
 PIXELS = 25
 OUT_REPORT = 2
 EVENT = struct.Struct("llHHi")             # struct input_event: timeval, type, code, value
@@ -65,12 +66,16 @@ KEYS_KEPT = 40
 
 def find_device(name: str = DEVICE_NAME, sys_root: str = "/sys", dev_root: str = "/dev") -> Optional[dict]:
     """The remote's input event node, hidraw node and Bluetooth address (sysfs), or None while it is away."""
-    ev = hr = uniq = None
+    ev = hr = uniq = fw = None
     for d in glob.glob(f"{sys_root}/class/input/event*"):
         try:
             if open(f"{d}/device/name").read().strip() == name:
                 ev = f"{dev_root}/input/{os.path.basename(d)}"
                 uniq = open(f"{d}/device/uniq").read().strip() or None
+                try:                                     # the firmware's PnP version (BlueZ -> the input id)
+                    fw = int(open(f"{d}/device/id/version").read().strip(), 16)
+                except (OSError, ValueError):
+                    fw = None
         except OSError:
             pass
     for d in glob.glob(f"{sys_root}/class/hidraw/hidraw*"):
@@ -79,7 +84,7 @@ def find_device(name: str = DEVICE_NAME, sys_root: str = "/sys", dev_root: str =
                 hr = f"{dev_root}/{os.path.basename(d)}"
         except OSError:
             pass
-    return {"event": ev, "hidraw": hr, "address": uniq} if ev else None
+    return {"event": ev, "hidraw": hr, "address": uniq, "firmware": fw} if ev else None
 
 
 def grab(fd: int) -> None:
@@ -222,6 +227,7 @@ class RemoteNode:
             return {
                 "state": st, "error": self.error,
                 "device": None if not up else {"name": self.device_name, **self.dev, "writable": self.writable,
+                                                "firmware_expected": FIRMWARE, "firmware_ok": self.firmware_ok(),
                                                 "since_s": round(now - self.since, 1) if self.since else None},
                 "link": {"connected": up, "connects": self.connects, "losses": self.losses,
                          "last_loss_ago_s": round(now - self.last_loss, 1) if self.last_loss else None},
@@ -242,11 +248,16 @@ class RemoteNode:
                             "echo_seq": self.echo_seq, "seq": self.seq},
                 "keys": list(self.keys), "events": self.events.list(), "t": now}
 
+    def firmware_ok(self) -> bool:
+        d = self.dev
+        return d is not None and d.get("firmware") == FIRMWARE
+
     def _tell_drive(self) -> None:
         if self.drive is None:
             return
         with self._lock:
-            cmd = self.clutch.command([v / 32767.0 for v in self.quat])
+            # another firmware: never a command (its LED protocol and press acknowledgement are not this node's)
+            cmd = self.clutch.command([v / 32767.0 for v in self.quat]) if self.firmware_ok() else None
             press = self.presses
         self.drive.update(cmd, press)
 
@@ -289,7 +300,11 @@ class RemoteNode:
                 self.sent.clear()
                 self.dirty = True                                   # the grid as the node has it
             self.events.add(f"connected: {dev['event']} (grabbed)" + (f" + {dev['hidraw']}" if hr is not None else "")
-                            + (f", {dev['address']}" if dev.get("address") else ""))
+                            + (f", {dev['address']}" if dev.get("address") else "")
+                            + f", firmware v{dev.get('firmware')}")
+            if dev.get("firmware") != FIRMWARE:
+                self.events.add(f"FIRMWARE v{dev.get('firmware')}, this node speaks v{FIRMWARE}: no driving "
+                                "(tools/atom_remote: python mp.py deploy)", "error")
             while not self._stop.is_set():
                 self._flush(hr)
                 r, _, _ = select.select([ev, self._wake_r], [], [], 1.0)
@@ -396,6 +411,8 @@ class RemoteNode:
         auto-drive off)."""
         if not self.pressed:
             return "off"
+        if self.drive is not None and self.drive.cfg.auto_drive and not self.firmware_ok():
+            return "refused"
         d = self.drive
         if d is None or not d.cfg.auto_drive:
             return "ack"
