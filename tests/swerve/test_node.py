@@ -314,3 +314,38 @@ def test_changing_the_status_period_never_stalls_the_control_loop(node_url):
     gaps = [b[0] - a[0] for a, b in zip(rows, rows[1:])]
     assert gaps and max(gaps) < 0.05, f"the loop stalled {max(gaps) * 1e3:.0f} ms"
     assert "error" not in node.status_period()
+
+
+def test_a_drive_that_failed_to_start_is_retried(monkeypatch):
+    """The SPARKs unpowered when the node starts (at boot on the UPS): "no drive", retried every DRIVE_RETRY_S, one
+    event for the repeated failure, running once they answer (no restart of the node)."""
+    import robot_utils.nodes.swerve.node as sn
+    import robot_utils.nodes.swerve.server as ss
+    real, fails = sn.SwerveDrive, {"n": 3}
+
+    def flaky(*a, **kw):
+        if fails["n"] > 0:
+            fails["n"] -= 1
+            raise RuntimeError("FL: no steering encoder reading")
+        return real(*a, **kw)
+    monkeypatch.setattr(sn, "SwerveDrive", flaky)
+    monkeypatch.setattr(ss, "DRIVE_RETRY_S", 0.05)
+    sims, iface = start_sim()
+    node = SwerveNode(iface)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(node), host="127.0.0.1", port=port, log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    try:
+        wait_for(lambda: server.started, 10)
+        wait_for(lambda: node.status == "running", 10)
+        msgs = [e["msg"] for e in node.events.list()]
+        assert sum("drive failed to start" in m for m in msgs) == 1          # the same failure: one event
+        assert any(m.startswith("drive started") and "after:" in m for m in msgs)
+        assert node.retry_start() and node.status == "running"              # nothing while a drive runs
+    finally:
+        server.should_exit = True
+        t.join(10)
+        stop_sim(sims, iface)

@@ -239,5 +239,8 @@ commit b3c256c; JSON in [swerve_node_profile/](swerve_node_profile/). Clocks syn
   (disabled) for that tick; its drive gets 0.
 - After a control-loop error the node reports `state: "error"` with the exception; `POST /reset`
   rebuilds the drive.
+- A drive that fails to start (the SPARKs unpowered: the robot's main power off when the node starts at boot, on the
+  UPS) reports `state: "no drive"` and is retried every 5 s (`DRIVE_RETRY_S`) until the SPARKs answer: one event for a
+  repeated failure, one when it starts. No node restart needed when main power comes on.
 - Not yet: the direction + magnitude command (open direction in `src/robot_utils/nodes/swerve/README.md`). The
   streaming fast path for commands is the twist channel (above).

@@ -105,6 +105,7 @@ REBASE_TIMEOUT = 0.5      # s from sending to confirmation, else the rebase fail
 AUTO_INTERVAL_S = 600.0   # default: rebase automatically when the last one is older than this ...
 AUTO_STILL_S = 1.0        # ... and the base has been stationary this long
 AUTO_RETRY_S = 10.0       # s after a failed automatic rebase before the next attempt
+DRIVE_RETRY_S = 5.0       # s between attempts to start a drive that failed to start (SPARKs unpowered at boot)
 DRIVE_MAX_AGE = 0.1       # s: an older STATUS_2 is not a reading
 
 
@@ -168,6 +169,7 @@ class SwerveNode:
         self.drive: Optional[SwerveDrive] = None
         self._rt_reported = False      # the drive loop's scheduling was put in the event log
         self.drive_error: Optional[str] = None
+        self._start_lock = threading.Lock()
         self.enabled = False
         self.soft = (HARD_MAX_SPEED, HARD_MAX_OMEGA)
         self._applied: Optional[tuple] = None   # (requested cmd, clamped twist) of this tick
@@ -194,15 +196,36 @@ class SwerveNode:
     # -- lifecycle (blocking: call from a worker thread) -------------------------------------------
 
     def start(self) -> None:
+        with self._start_lock:                            # one drive on the bus: a retry vs POST /reset
+            self._start_locked()
+
+    def _start_locked(self) -> None:
+        if self.drive is not None:                        # a retry got there first: rebuild it, as asked
+            try:
+                self.drive.close()
+            except Exception as e:  # noqa: BLE001
+                self.events.add(f"closing the old drive: {e}", "warn")
+            self.drive = None
+        prev = self.drive_error
         try:
             self.drive = SwerveDrive(self.interface, pre_tick=self._pre_tick, on_tick=self._on_tick,
                                      status_period_ms=self.status_period_ms)
             self.drive_error = None
-            self.events.add(f"drive started on {self.interface}")
+            self.events.add(f"drive started on {self.interface}" + (" (after: " + prev + ")" if prev else ""))
             self._rt_reported = False
         except Exception as e:
             self.drive, self.drive_error = None, f"{type(e).__name__}: {e}"
-            self.events.add(f"drive failed to start: {self.drive_error}", "error")
+            if self.drive_error != prev:                  # the retries repeat the same failure: one event
+                self.events.add(f"drive failed to start: {self.drive_error} (retrying every {DRIVE_RETRY_S:.0f} s)",
+                                "error")
+
+    def retry_start(self) -> bool:
+        """Start a drive that failed to start (e.g. the SPARKs unpowered when the node started at boot); nothing
+        while one runs. Blocking. True once a drive runs."""
+        with self._start_lock:
+            if self.drive is None and self.drive_error is not None:
+                self._start_locked()
+            return self.drive is not None
 
     def start_channels(self) -> None:
         """Bind the twist channel (if configured) and start its receiver; a failure is an event, HTTP stays."""
