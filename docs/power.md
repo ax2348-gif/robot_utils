@@ -327,7 +327,12 @@ power log alike, carry the last shutdown's time until the clock syncs):
 | 2026-12-01, node (pack full) | 02:47:33 | 02:47:38 | 12-02 05:21:18 | 26.5 h |
 | 2026-12-10, hook (pack full) | ~20:54:33 | 20:54:33 | 20:55:51 | 78 s |
 
-The hook's power-off cut at ~30 s and came back ~60 s after the write, as Waveshare describes. Why the node's
+The hook's power-off cut at ~30 s and came back ~60 s after the write, as Waveshare describes. Without input it
+stays off, and input appearing turns it on (2026-12-10: main power off at 21:34:20, the Pi 5 button at 21:34:24, the
+shutdown done and the hook's write at 21:34:28.7; no restart at the 60 s check; main power back on, the next boot at
+21:45:05). So the Pi and the UPS go off together on every clean power-off; with main power on that is a power cycle
+(~80 s), with it off they stay off until main power returns. The HAT's OFF/ON switch is not part of the procedure.
+Why the node's
 didn't is open: the node went on polling the HAT (its block read covers 0x01) for the few seconds between its write
 and the halt, which may cancel the pending power-off (not documented); a halted Pi left on power stays off until its
 power button is pressed.
