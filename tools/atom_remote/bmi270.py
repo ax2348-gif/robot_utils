@@ -2,6 +2,9 @@
 # I2C 0x68 on SDA 25 / SCL 21). Same interface as mpu6886.py: read() -> (ax, ay, az, gx, gy, gz) in m/s^2 and rad/s in
 # the chip frame, calibrate_gyro(). The BMI270 outputs nothing until Bosch's configuration file (8192 bytes,
 # BMI270_SensorAPI bmi270_config_file, BSD-3) is loaded at every power-up: /bmi270_config.bin on the board.
+# The gyro's z -> x cross-axis sensitivity is compensated as Bosch's API does (bmi2.c comp_gyro_cross_axis_sensitivity,
+# v2.86.1): the chip's own factor GYR_CAS (7-bit signed, feature page 0, byte 0x0C), x -= GYR_CAS * z / 512 on the raw
+# data. Without it a turn about z leaks into x: a false tilt that the 6-DoF filter only slowly removes.
 import struct
 import time
 
@@ -13,10 +16,25 @@ DATA_ACC = 0x0C                       # acc x, y, z then gyr x, y, z: 12 bytes, 
 ACC_CONF, ACC_RANGE, GYR_CONF, GYR_RANGE = 0x40, 0x41, 0x42, 0x43
 INIT_CTRL, INIT_ADDR_0, INIT_ADDR_1, INIT_DATA = 0x59, 0x5B, 0x5C, 0x5E
 PWR_CONF, PWR_CTRL, CMD = 0x7C, 0x7D, 0x7E
+FEAT_PAGE, FEATURES = 0x2F, 0x30      # the feature page select, then 16 bytes of that page
+GYR_CAS_PAGE, GYR_CAS_BYTE = 0, 0x0C  # BMI270_GYRO_CROSS_SENSE_STRT_ADDR
 G = 9.80665
 ACC_RANGES = {2: 0, 4: 1, 8: 2, 16: 3}
 GYR_RANGES = {2000: 0, 1000: 1, 500: 2, 250: 3, 125: 4}
 CHUNK = 64                            # config bytes per I2C write (even: the address counts 16-bit words)
+
+
+def cas_factor(b):
+    """GYR_CAS from its register byte: the MSB discarded, 7-bit two's complement (Bosch: v - 128 if bit 6)."""
+    v = b & 0x7F
+    return v - 128 if v & 0x40 else v
+
+
+def compensate_x(gx, gz, cas):
+    """Bosch's comp_gyro_cross_axis_sensitivity: x - cas * z / 512 (C integer division: toward zero), saturated."""
+    p = cas * gz
+    q = -((-p) // 512) if p < 0 else p // 512
+    return max(-32767, min(32767, gx - q))
 
 
 def default_i2c():
@@ -61,6 +79,7 @@ class BMI270:
         self._w(GYR_RANGE, GYR_RANGES[gyro_dps])
         self._w(PWR_CONF, 0x02)                       # fast power-up, advanced power save stays off
         time.sleep_ms(50)
+        self.gyr_cas = self.read_gyr_cas()
         self._sa = accel_g * G / 32768.0
         self._sg = gyro_dps * 3.141592653589793 / 180.0 / 32768.0
         self.gyro_offset = [0, 0, 0]
@@ -73,9 +92,17 @@ class BMI270:
         self.i2c.readfrom_mem_into(self.addr, reg, self._b1)
         return self._b1[0]
 
+    def read_gyr_cas(self):
+        """The chip's gyro z -> x cross-axis factor (Bosch bmi2_get_gyro_cross_sense): 7 bits, bit 6 the sign."""
+        self._w(FEAT_PAGE, GYR_CAS_PAGE)
+        page = bytearray(16)
+        self.i2c.readfrom_mem_into(self.addr, FEATURES, page)
+        return cas_factor(page[GYR_CAS_BYTE])
+
     def read_raw(self):
         self.i2c.readfrom_mem_into(self.addr, DATA_ACC, self._buf)
-        return struct.unpack("<hhhhhh", self._buf)
+        ax, ay, az, gx, gy, gz = struct.unpack("<hhhhhh", self._buf)
+        return ax, ay, az, compensate_x(gx, gz, self.gyr_cas), gy, gz
 
     def read(self):
         ax, ay, az, gx, gy, gz = self.read_raw()
