@@ -46,3 +46,20 @@ def test_no_hat_no_write(tmp_path):
 def test_a_failed_write_never_fails_the_shutdown(tmp_path):
     code, calls = run(tmp_path, "poweroff", set_ok=False)
     assert code == 0 and calls[-1] == "i2cset -y 1 0x2d 0x01 0x55"
+
+
+def test_power_key_config_and_its_install():
+    """The Pi 5's power button: a short press powers off through logind even while GNOME holds the power key; the
+    installer puts the drop-in in place and reloads logind (no reboot), and --remove takes it out again."""
+    import configparser
+    d = HOOK.parent
+    cfg = configparser.ConfigParser()
+    cfg.optionxform = str
+    cfg.read(d / "60-robot-power-key.conf")
+    assert dict(cfg["Login"]) == {"HandlePowerKey": "poweroff", "PowerKeyIgnoreInhibited": "yes"}
+    inst = (d / "install.sh").read_text()
+    target = "/etc/systemd/logind.conf.d/60-robot-power-key.conf"
+    assert f'"$D/60-robot-power-key.conf" {target}' in inst
+    code = [ln.strip() for ln in inst.splitlines() if not ln.lstrip().startswith("#")]
+    assert code.count("systemctl reload systemd-logind") == 2          # install and --remove
+    assert target in inst.split('if [ "${1:-}" = "--remove" ]')[1].split("fi\n")[0]

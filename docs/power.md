@@ -332,6 +332,15 @@ didn't is open: the node went on polling the HAT (its block read covers 0x01) fo
 and the halt, which may cancel the pending power-off (not documented); a halted Pi left on power stays off until its
 power button is pressed.
 
+**The Pi 5's power button.** A **short press** is a clean power-off through systemd, so it runs the UPS hook like
+any other power-off. That needs `deploy/power/60-robot-power-key.conf` (installed by `install.sh` as
+`/etc/systemd/logind.conf.d/60-robot-power-key.conf`, applied with `systemctl reload systemd-logind`):
+`HandlePowerKey=poweroff` and `PowerKeyIgnoreInhibited=yes`. Without it the press does nothing: GNOME's
+`gsd-media-keys` holds a block inhibitor on the power key and answers with its `interactive` dialog (no one sees
+it on the robot), so logind never acts. A **long press** is the Pi 5 PMIC's own hard power-off, whatever the
+software: no shutdown, no hook (2026-12-10: the boot's journal just stops, no shutdown sequence).
+`systemd-analyze cat-config systemd/logind.conf` shows the settings in force.
+
 **Identity.** Requests through nginx carry `X-Forwarded-For`. The node takes the **last** hop,
 which is the address nginx itself saw. Earlier hops come from the client and can be forged. The
 node resolves that address with the frontend's Tailscale identities (`tailscale whois`, cached),
