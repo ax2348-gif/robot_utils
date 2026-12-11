@@ -22,14 +22,16 @@ stack starts it after the WBC (`DEFAULT_NODES`; with `--wbc-udp-port N` its port
 ## The WBC's node, another controller
 
 The node is the WBC's framework unchanged (`WbcNode`, `ProcNode`, the control process `ControlCore`, the server
-`create_app`, docs/wbc.md), with `IkController` plugged in through the WBC's only two hooks:
+`create_app`, docs/wbc.md), with `IkController` plugged in through the WBC's hooks:
 
 - **the controller factory**: `controller` (a dotted path, `robot_utils.nodes.ik_teleop.control:IkController`;
   default None = the QP) passes `ProcNode` → the control process's params → `ControlCore` → `WbcNode._setup_control`
   (`wbc.node.make_controller`);
 - **controller settings**: `ctl_settings` (applied whenever the controller is built, a slot change too) and
   `set_ctl_settings(dict)` (the control process's `ctl_settings` command: `ctl.configure(dict)`; 404 for a controller
-  without settings, 422 when refused).
+  without settings, 422 when refused);
+- **controller status**: the controller's `info` (plain data; the QP has none) goes with the control snapshot to
+  `/state` `controller_info` ("The compiled core").
 
 So the **client contract is the WBC's** (docs/wbc.md "Using it"): `/lease`, `/enable` (the arm and swerve leases
 together), `/disable`, `/session`, `/hints`, `/disarm`, `/estop` (+ `/estop/clear`), `/slots`, `/state`, `/stream`,
@@ -90,7 +92,8 @@ Ours runs at 100 Hz (theirs 500): `rest_gain_match` keeps their posture time con
   reason when invalid (nothing changes); applied by the control process's controller, then saved.
 - **Persisted** in `~/.local/share/robot_utils/ik_teleop/settings.json` (loaded at start over the defaults; a bad
   file: the defaults, `load_error`).
-- `/state` adds `controller: "ik_teleop"` and `ik` (`elbow_mode`, `elbow_hint`, `settings`, `load_error`).
+- `/state` adds `controller: "ik_teleop"` and `ik` (`elbow_mode`, `elbow_hint`, `settings`, `load_error`, `core`:
+  `controller_info`, which numeric path runs: "The compiled core").
 
 ## The page
 
@@ -100,9 +103,56 @@ per arm in degrees (their limits in the tooltip), the other settings, Apply / Re
 
 ## Code
 
-`src/robot_utils/nodes/ik_teleop/`: `control.py` (the controller), `node.py` (`IkProcNode` / `IkThreadNode`: the
-WBC's node classes with the IK settings), `server.py` (the WBC's app + `/ik/settings`, its page, `/meta`,
-`/health`), `page.py` (the WBC's page + the settings card), `__main__.py`.
+`src/robot_utils/nodes/ik_teleop/`: `control.py` (the controller), `nbcore.py` (its numba kernels: "The compiled
+core"), `node.py` (`IkProcNode` / `IkThreadNode`: the WBC's node classes with the IK settings), `server.py` (the
+WBC's app + `/ik/settings`, its page, `/meta`, `/health`), `page.py` (the WBC's page + the settings card),
+`__main__.py`.
+
+## The compiled core (numba; 2026-12-10, EXPERIMENTAL: branch `exp/numba-ik`)
+
+On the Pi under teleop the control thread was ~89 % busy, the arms' IK 63 % of it, and ~90 % of that Python / numpy
+call overhead on 6x7 arrays. `nbcore.py` has numba versions of the per-tick numerics; `control.py` runs them when
+numba imports, else the pure path (the code above, unchanged). **No flag or env var**: `/state` `controller_info`
+(and `ik.core`) says which: `core` numba | numpy, `why` (numpy: no numba, a kernel that failed, or results that
+differ), `fallbacks` (kernel calls that raised and ran the pure path instead), `cache`, `warmup_s`, `numba`.
+
+- **What is compiled** (limit_mode smooth, the default): the full solve's step (`_step` without the lean) and the
+  stepped solve's loop body (the tube clamp, the smooth limit cost, both damped solves), the posture step's
+  `g (I - J⁺J)(rest - q)` (anvil), the velocity reference's damped pseudo-inverse, the elbow's null pull, and the step
+  walk from the hand's step to the clipped command (`_step_limits`, `_uniform_scale`, `_headroom`, the lead backstop,
+  the damper, the range clip). Kinematics stay pinocchio's (`WbcModel`), in Python: each solve iterate runs one
+  `computeJointJacobians`, which gives the pose (the convergence test) and the next step's Jacobian (the pure path
+  places the joints twice, then the Jacobian). Not compiled: limit_mode hold and the rest lean (the anvil preset), the
+  anvil walk, the human-like elbow, the chord caps (pinocchio).
+- **Bit-identical to the pure path**: each kernel is the numpy code's operations in its order (np.maximum's NaN rule,
+  Python's min / max, `x ** 2` as `x * x`, numpy's array layouts before every BLAS call); BLAS / LAPACK (dot, gemv,
+  gemm, gesv, gesdd, gelsd) through scipy's bindings, the same routines; `JᵀJ` and `JJᵀ` come in from numpy (numpy
+  computes them by syrk, numba has only gemm: other roundings). No fastmath (below).
+- **Checked on the machine itself**: the controller's construction runs three ticks of each path (in reach, a longer
+  move, out of reach; every arm; the default settings) and keeps the core only if every dq and qd is the same bit for
+  bit; else the pure path with the reason. This covers another BLAS: on the Pi numpy's bundled OpenBLAS and scipy's
+  are separate builds, and numba's linear algebra needs scipy at all. The same ticks are the **warm-up**: every kernel
+  is compiled (or loaded) with the ticks' own types, then `disable_compile`: a type a tick was not compiled for
+  raises instead of compiling, and that call runs the pure path (`fallbacks`). Scalars are passed as floats (an int
+  setting would be a new type).
+- **Cache** (`cache=True`): `__pycache__/nbcore.*.nbi|nbc` beside `nbcore.py` when writable, else numba's user cache
+  (`~/.cache/numba`, or `$NUMBA_CACHE_DIR`); keyed by the source file's path and mtime, so a pull that changes
+  `nbcore.py` recompiles once, at the next controller construction (the control process's start or a slot change:
+  before any tick; the start timeout is 60 s). Mac (M-series): cold 6.9 s, cached 0.15-0.3 s (import numba 0.1 s),
+  a second controller in the process 0.02-0.06 s (the check).
+- **Measured** (Mac, `tests/test_ik_teleop_control.py`'s replay, the controller's step alone, both arms, per arm and
+  tick, best of 7 x 600 ticks): in reach 293 -> 147 us (-50 %), out of reach (0.5 m) 598 -> 212 us (-65 %),
+  bit-identical. The Pi is not measured yet.
+- **fastmath** (same replay): off -25 % / -64 % (that run's pure path 295 / 901 us), `{'contract', 'arcp', 'nsz'}`
+  -28 % / -63 %, full -26 % / -59 %: no gain beyond the noise, and not bit-identical (max |diff| 3.9e-15 in reach,
+  4.8e-3 rad out of reach: the iterations diverge). Off. Never 'nnan' / 'ninf' (LLVM may drop the isfinite tests).
+- **Not taken**: the whole solve in one compiled call with the arm's own chain kinematics and log3 (FK and J within
+  7e-16 of pinocchio, log3 3e-10 near pi): -35 % in reach (slower than the above), -71 % out of reach, not
+  bit-identical (max |diff| 4.3e-3 out of reach).
+- **Tests**: `test_compiled_core_is_bit_identical` (replays, in / out of reach / a lagging arm at the edge, each
+  limit mode, walk, elbow mode; no fallback, no new signature), `test_compiled_solves_are_the_pure_ones`,
+  `test_without_numba_the_pure_path_runs`, `test_a_core_that_differs_or_fails_is_turned_off`,
+  `test_a_kernel_failing_in_a_tick_falls_back_to_the_same_result`.
 
 ## Velocity reference (2026-12-04)
 

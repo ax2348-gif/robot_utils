@@ -133,7 +133,9 @@ class IkNodeMixin:
         doc = super().state_dict()
         doc["controller"] = "ik_teleop"
         doc["ik"] = {"elbow_mode": self.ik.elbow_mode, "elbow_hint": ELBOW_HINT[self.ik.elbow_mode],
-                     "settings": settings_dict(self.ik), "load_error": self.ik_load_error}
+                     "settings": settings_dict(self.ik), "load_error": self.ik_load_error,
+                     # the control process's numeric core: numba or numpy, and why (control.Core.info)
+                     "core": doc.get("controller_info")}
         return doc
 
 

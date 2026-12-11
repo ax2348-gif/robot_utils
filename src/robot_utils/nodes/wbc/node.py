@@ -1594,6 +1594,7 @@ class WbcNode:
                      "last_source": rx.last_source,
                      "input_age": None if self.last_rx == -math.inf else round(now - self.last_rx, 4)},
             realtime=dict(self.realtime), base_twist=[float(v) for v in self.base_twist],
+            ctl_info=getattr(ctl, "info", None),       # the controller's own status (plain data), if it has one
         )
 
     def _arm_snapshot(self, e: str, out) -> dict:
@@ -1840,6 +1841,8 @@ def state_document(sn: dict, now: float, srv: dict) -> dict:
         "solve_failures": sn["solve_fail"],
         "loop_hz": None if sn["loop_hz"] is None else round(sn["loop_hz"], 1),
         "realtime": sn["realtime"],
+        # the controller's own status (its ``info``; the IK teleop's: which numeric path runs, docs/ik_teleop.md)
+        "controller_info": sn.get("ctl_info"),
         "latest": srv["latest"],
         "events": srv["events"],
     }
