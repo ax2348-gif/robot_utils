@@ -723,6 +723,53 @@ def test_wrist_exempt_from_the_speed_up_limit(wmodel):
     assert abs(s_all - min(a[:4]) * 1e-4 / 0.02) < 1e-9       # the wrist no longer binds; J1-J4 do
 
 
+def test_pull_headroom_is_exact(wmodel):
+    """The elbow's pull in the hand's headroom (``_headroom``): the largest k in [0, 1] with dq + k dqn within every
+    joint's limits, computed directly: feasible, maximal, and at most 2^-12 of dqn past the old 12-step bisection,
+    across signs, speed-up-limited and free joints, lead windows, hold and smooth."""
+    from robot_utils.nodes.wbc.controller import EEState
+    r = Rig(wmodel)
+    ctl, name = r.ctl, "arm_right"
+    ctl.caps[name] = (ctl.caps[name][0], np.array([40.0, 40.0, 40.0, 40.0, 20.0, 20.0, 20.0]))
+    lo, hi = wmodel.arm_limits(name)
+    rng = np.random.default_rng(7)
+    dt, base = 0.01, ctl.ik
+    bounded = 0
+    for i in range(600):
+        ctl.ik = base.updated({"limit_mode": ["hold", "smooth"][i % 2],
+                               "walk_acc_scale": [0.0, 0.3, 1.0][i % 3],
+                               "walk_acc_free": sorted(rng.choice(7, rng.integers(0, 8), replace=False) + 1)})
+        q = lo + (hi - lo) * rng.uniform(0.0, 1.0, 7)
+        q = np.where(rng.uniform(size=7) < 0.1, hi, np.where(rng.uniform(size=7) < 0.1, lo, q))   # some on a range
+        qm = None if i % 7 == 0 else q + rng.normal(0, 0.15, 7)
+        qd = None if i % 5 == 0 else rng.normal(0, 2.0, 7)
+        e = EEState(q.copy(), np.zeros(7), None, None, None, q_meas=qm, qd_meas=qd)
+        dqh = rng.normal(0, 0.02, 7) * (rng.uniform(size=7) < 0.8)
+        dqn = rng.normal(0, 0.02, 7) * (rng.uniform(size=7) < 0.8)
+        lims = ctl._step_limits(name, e, q, dt)
+        dq = ctl._uniform_scale(name, e, q, dqh, dt, lims) * dqh
+        assert ctl._uniform_scale(name, e, q, dqh, dt) == ctl._uniform_scale(name, e, q, dqh, dt, lims)
+        k = ctl._headroom(dq, dqn, lims)
+        us = lambda kk: ctl._uniform_scale(name, e, q, dq + kk * dqn, dt)
+        assert 0.0 <= k <= 1.0
+        assert us(k) >= 1.0 - 1e-12, (i, k, us(k))                                     # feasible
+        assert k == 1.0 or us(k + 1e-6) < 1.0, (i, k)                                  # maximal
+        kn, kl, kh = 1.0, 0.0, 1.0                                                     # the old bisection
+        if us(1.0) < 1.0:
+            for _ in range(12):
+                kn = 0.5 * (kl + kh)
+                if us(kn) >= 1.0:
+                    kl = kn
+                else:
+                    kh = kn
+            kn = kl
+        assert kn - 1e-12 <= k, (i, k, kn)
+        if us(0.0) >= 1.0:      # else dq sits a rounding past a limit dqn backs off from: the bisection returned 0
+            assert k <= kn + 2.0 ** -12 + 1e-12, (i, k, kn)
+        bounded += k < 1.0
+    assert bounded > 100                                      # the headroom binds in a good share of the cases
+
+
 def test_stepped_solve_stays_in_its_tube(wmodel):
     """The stepped solve's result lies within step_tube of the straight segment from the command to the stepped pose
     (the weighted metric: rotation through rot_weight, roll included), in large swings with rotation and partly out

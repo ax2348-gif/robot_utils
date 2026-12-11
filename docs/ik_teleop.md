@@ -146,7 +146,9 @@ q_st = IK(FK(q_cmd) ⊕ λe) from q_cmd              the stepped solve (solve_st
 Δq   = (q_st − q_cmd) + k·N c (q_sol − q_cmd)     N: exact null space of J(q_cmd) (limit-weighted: "Joint
                                                   ranges"); the elbow toward the full solution's
                                                   (Anvil's lean lives in q_sol), k ∈ [0, 1]: only the headroom the
-                                                  hand leaves
+                                                  hand leaves, the largest k with every joint within its limits
+                                                  below, solved per joint (no bisection: 13 % of the Pi's control
+                                                  thread on 2026-12-10)
 step = s Δq                                       ONE scale s ∈ [0, 1] for the hand's part: every joint within its
                                                   speed cap, its speed-up limit (walk_acc_scale × the arm's
                                                   acceleration cap, from the measured velocity, the wrist exempt:
