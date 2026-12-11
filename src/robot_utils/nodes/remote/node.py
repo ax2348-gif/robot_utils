@@ -3,9 +3,17 @@ M5Stack Atom Matrix with tools/atom_remote firmware). Prototype.
 
 The remote is a HID gamepad: one button and its orientation (input report 1: the quaternion w, x, y, z as the axes X, Y,
 Z, Rx, x 32767, body = its IMU's frame, world z up; and on Ry the last output sequence number it applied), and a
-25-pixel LED grid it lights from a 4-byte output report (report 2, little-endian: bits 0-24 a mask, bit i = pixel i,
-row-major from the top-left, one fixed colour; bits 25-31 a sequence number 1..127). The node numbers every grid
-write and times its echo: the latency from the write to the pixels being lit, and how many writes are in flight.
+25-pixel LED matrix it draws from a 4-byte output report (report 2, little-endian: bits 26-31 a sequence number
+1..63; bit 25 the mode: 1 = status, bits 0-1 the border and bits 4-6 the interior; 0 = pixels, bits 0-24 a mask, bit
+i = pixel i, row-major from the top-left). The node numbers every write and times its echo: the latency from the
+write to the matrix showing it, and how many writes are in flight.
+
+The display (docs/remote_node.md "The LEDs"; the firmware draws the link states itself): in **status** mode (the
+default) the node writes on events only: the border green while it holds the remote, the interior white when a press
+is acknowledged (and auto-drive is off, or its outcome is not known yet), green while driving, a red X when the drive
+was refused or dropped, off when released. Every press is answered with a write (the firmware takes a press without
+one as no node). On a clean shutdown the node writes "no node" (the firmware's blue border). **pixels** mode is the
+debug grid (the page's pixels and the press echo dot).
 The orientation is reported raw (the filter's own yaw: no magnetometer, so no absolute origin). The button is also
 the clutch (clutch.py): it engages at the report the press came in, with that report's orientation, and releases on
 release and on a link loss; the state carries the base command it would give (None while disengaged). The
@@ -14,8 +22,8 @@ its events), reads key events, and writes the grid through its hidraw node. A li
 device disappears (ENODEV); the thread then looks for it again every POLL_S until it is back (bonded: it reconnects
 by itself).
 
-The grid: the API sets or toggles pixels; with ``echo`` on, every press moves a single dot one pixel on (row-major,
-wrapping), so a skipped press or a late reply shows on the device at once.
+The pixels mode: the API sets or toggles pixels; with ``echo`` on, every press moves a single dot one pixel on
+(row-major, wrapping), so a skipped press or a late reply shows on the device at once.
 """
 from __future__ import annotations
 
@@ -45,7 +53,11 @@ ABS_ECHO = 4                               # ABS_RY: the last output sequence nu
 EVIOCGRAB = 0x40044590
 EVIOCGABS = 0x80184540                     # + axis: struct input_absinfo (6 x int32)
 EVIOCSABS = 0x401845C0
-SEQ_MOD = 128                              # 7-bit sequence numbers 1..127 (0: none yet)
+SEQ_MOD = 64                               # 6-bit sequence numbers 1..63 (0: none yet)
+STATUS = 1 << 25                           # the output word's mode bit: status (else pixels)
+BORDER_NODE = 1                            # the border: 0 no node (the firmware's blue), 1 the node holds it (green)
+INNER = {"off": 0, "ack": 1, "driving": 2, "refused": 3}   # the interior: off, white, green, a red X
+OUTCOME_INNER = {None: "ack", "starting": "ack", "driving": "driving", "refused": "refused", "dropped": "refused"}
 LAT_KEPT = 50
 POLL_S = 0.5                               # looking for the remote while it is away
 KEYS_KEPT = 40
@@ -74,8 +86,13 @@ def grab(fd: int) -> None:
     fcntl.ioctl(fd, EVIOCGRAB, 1)
 
 
-def out_report(mask: int, seq: int = 0) -> bytes:
-    return bytes([OUT_REPORT]) + struct.pack("<I", (mask & ((1 << PIXELS) - 1)) | ((seq & 0x7F) << 25))
+def out_report(word: int, seq: int = 0) -> bytes:
+    """Report 2: ``word`` (a pixel mask, or STATUS | border | interior << 4) with the sequence number."""
+    return bytes([OUT_REPORT]) + struct.pack("<I", (word & ((1 << 26) - 1)) | ((seq & 0x3F) << 26))
+
+
+def status_word(border: int, interior: str) -> int:
+    return STATUS | border | (INNER[interior] << 4)
 
 
 def no_fuzz(fd: int) -> None:
@@ -129,7 +146,9 @@ class RemoteNode:
         self.mask = 0
         self.cursor = -1
         self.echo = True
+        self.display = "status"                 # status (the remote's UI) | pixels (debug)
         self.dirty = False
+        self.last_word: Optional[int] = None
         self.writes = self.write_errors = 0
         self.last_write: Optional[float] = None
         self.quat = [32767, 0, 0, 0]
@@ -146,6 +165,7 @@ class RemoteNode:
 
     def start(self) -> None:
         if self.drive is not None:
+            self.drive.on_change = self._wake     # a drive outcome: the owner thread redraws (one write if it changed)
             self.drive.start()
         self._thread = threading.Thread(target=self._run, name="remote-device", daemon=True)
         self._thread.start()
@@ -167,8 +187,11 @@ class RemoteNode:
     # -- API side (any thread) ----------------------------------------------------------------------
 
     def set_grid(self, mask: Optional[int] = None, toggle: Optional[int] = None, clear: bool = False,
-                 echo: Optional[bool] = None) -> dict:
-        """Set the whole mask, toggle one pixel, clear, and/or switch echo; the owner thread writes it."""
+                 echo: Optional[bool] = None, display: Optional[str] = None) -> dict:
+        """Set the whole mask, toggle one pixel, clear, and/or switch echo (each: the pixels mode); or ``display``
+        status | pixels. The owner thread writes it."""
+        if display is not None and display not in ("status", "pixels"):
+            raise ValueError("display: status or pixels")
         if toggle is not None and not 0 <= toggle < PIXELS:
             raise ValueError(f"toggle: a pixel 0..{PIXELS - 1}")
         if mask is not None and not 0 <= mask < (1 << PIXELS):
@@ -182,8 +205,11 @@ class RemoteNode:
                 self.mask ^= 1 << toggle
             if echo is not None:
                 self.echo = bool(echo)
-            if clear or mask is not None or toggle is not None:
-                self.dirty = True
+            if clear or mask is not None or toggle is not None or echo is not None:
+                self.display = "pixels"
+            if display is not None:
+                self.display = display
+            self.dirty = True
         self._wake()
         self.hub.state_changed()
         return self.state()
@@ -200,7 +226,8 @@ class RemoteNode:
                 "link": {"connected": up, "connects": self.connects, "losses": self.losses,
                          "last_loss_ago_s": round(now - self.last_loss, 1) if self.last_loss else None},
                 "button": {"pressed": self.pressed, "presses": self.presses, "releases": self.releases},
-                "grid": {"mask": self.mask, "pixels": [(self.mask >> i) & 1 for i in range(PIXELS)],
+                "grid": {"display": self.display, "status": {"border": "node", "interior": self._interior_locked()},
+                         "mask": self.mask, "pixels": [(self.mask >> i) & 1 for i in range(PIXELS)],
                          "cursor": self.cursor, "echo": self.echo, "writes": self.writes,
                          "write_errors": self.write_errors,
                          "last_write_ago_s": round(now - self.last_write, 2) if self.last_write else None},
@@ -284,6 +311,11 @@ class RemoteNode:
                 self.last_loss = self.clock()
             self.events.add("LINK LOST (the remote's device is gone)", "warn")
         finally:
+            if self._stop.is_set() and hr is not None:
+                try:
+                    self._flush(hr, word=status_word(0, "off"))    # a clean shutdown: no node (the blue border)
+                except OSError:
+                    pass
             for fd in (ev, hr):
                 if fd is not None:
                     try:
@@ -327,7 +359,8 @@ class RemoteNode:
                     self.pressed = True
                     self.presses += 1
                     self._engage = True
-                    if self.echo:
+                    self.dirty = True                   # every press is answered (the firmware's ack)
+                    if self.echo and self.display == "pixels":
                         self.cursor = (self.cursor + 1) % PIXELS
                         self.mask = 1 << self.cursor
                         self.dirty = True
@@ -358,16 +391,36 @@ class RemoteNode:
         for s_ in [k for k in self.sent if (seq - k) % SEQ_MOD < SEQ_MOD // 2]:
             del self.sent[s_]                                   # superseded: applied before or never echoed alone
 
-    def _flush(self, hr: Optional[int]) -> None:
-        """Write the grid if it changed (owner thread only)."""
+    def _interior_locked(self) -> str:
+        """The status interior: off released; while pressed, the drive's outcome for this press (ack: none yet, or
+        auto-drive off)."""
+        if not self.pressed:
+            return "off"
+        d = self.drive
+        if d is None or not d.cfg.auto_drive:
+            return "ack"
+        return OUTCOME_INNER.get(d.press_outcome(self.presses), "ack")
+
+    def _word_locked(self) -> int:
+        if self.display == "pixels":
+            return self.mask
+        return status_word(BORDER_NODE, self._interior_locked())
+
+    def _flush(self, hr: Optional[int], word: Optional[int] = None) -> None:
+        """Write the display if it changed, or was marked dirty (a press, a reconnect) (owner thread only).
+        ``word``: write this one regardless (the shutdown's "no node")."""
         with self._lock:
-            if not self.dirty or hr is None:
+            if hr is None:
                 return
-            mask, self.dirty = self.mask, False
-            self.seq = self.seq % (SEQ_MOD - 1) + 1             # 1..127
+            if word is None:
+                word = self._word_locked()
+                if not self.dirty and word == self.last_word:
+                    return
+            self.dirty, self.last_word = False, word
+            self.seq = self.seq % (SEQ_MOD - 1) + 1             # 1..63
             seq = self.seq
         try:
-            os.write(hr, out_report(mask, seq))
+            os.write(hr, out_report(word, seq))
             with self._lock:
                 self.writes += 1
                 self.last_write = self.clock()

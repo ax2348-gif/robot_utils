@@ -223,6 +223,12 @@ def test_the_remote_drives_the_base_through_ik_wbc(world, tmp_path):
     def quat(q):
         return b"".join(EV.pack(1, 0, rn.EV_ABS, c, round(v * 32767)) for c, v in zip(rn.ABS_QUAT, q))
 
+    def interiors():                                     # the remote's LED interiors written, in order
+        data = (tmp_path / "hidraw").read_bytes()
+        ws = [struct.unpack("<I", data[i + 1:i + 5])[0] for i in range(0, len(data), 5)]
+        names = {v: k for k, v in rn.INNER.items()}
+        return [names[(w >> 4) & 7] for w in ws if w & rn.STATUS]
+
     sims, iface, coupler = start_world_sim(SIM)
     d = tempfile.mkdtemp(prefix="wbcr")
     sw = SwerveNode(iface, twist_socket=os.path.join(d, "sw.twist.sock"))
@@ -249,6 +255,7 @@ def test_the_remote_drives_the_base_through_ik_wbc(world, tmp_path):
         os.write(w, quat(q0) + syn)
         os.write(w, EV.pack(1, 0, rn.EV_KEY, 304, 1) + syn)                           # press, the remote still
         wait_for(lambda: (remote.state()["drive"]["controller"] or {}).get("armed"))
+        wait_for(lambda: interiors()[-1] == "driving")                                 # the LEDs: green
         st = httpx.get(url + "/state").json()
         assert st["parts"] == ["base"] and st["holder"] == "remote" and st["lease"]["holder"] == "remote"
         b0 = world.world.base_state()
@@ -268,6 +275,7 @@ def test_the_remote_drives_the_base_through_ik_wbc(world, tmp_path):
         assert fwd > 0.15 and abs(side) < 0.05, (fwd, side, remote.state()["drive"])
         os.write(w, EV.pack(1, 0, rn.EV_KEY, 304, 0) + syn)                           # release: disable, coast
         wait_for(lambda: remote.state()["drive"]["status"] == "idle")
+        assert interiors()[-1] == "off" and "refused" not in interiors()
         wait_for(lambda: not sw.enabled and sw.lease.info is None)
         st = httpx.get(url + "/state").json()
         assert not st["enabled"] and not st["lease"]["held"]

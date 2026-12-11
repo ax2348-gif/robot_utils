@@ -64,12 +64,21 @@ def remote(tmp_path):
     node.close()
 
 
+def words(fake):
+    return [struct.unpack("<I", r[1:5])[0] & ((1 << 26) - 1) for r in fake.reports() if r[0] == rn.OUT_REPORT]
+
+
 def masks(fake):
-    return [struct.unpack("<I", r[1:5])[0] & 0x1FFFFFF for r in fake.reports() if r[0] == rn.OUT_REPORT]
+    return [w & 0x1FFFFFF for w in words(fake) if not w & rn.STATUS]
 
 
 def seqs(fake):
-    return [struct.unpack("<I", r[1:5])[0] >> 25 for r in fake.reports() if r[0] == rn.OUT_REPORT]
+    return [struct.unpack("<I", r[1:5])[0] >> 26 for r in fake.reports() if r[0] == rn.OUT_REPORT]
+
+
+def interiors(fake):
+    names = {v: k for k, v in rn.INNER.items()}
+    return [names[(w >> 4) & 7] for w in words(fake) if w & rn.STATUS]
 
 
 def test_connects_grabs_and_writes_the_grid(remote):
@@ -78,12 +87,14 @@ def test_connects_grabs_and_writes_the_grid(remote):
     st = node.state()
     assert st["state"] == "connected" and st["device"]["writable"] and st["device"]["address"] == "b8:7b:4d:18:b2:22"
     assert len(fake.grabs) == 1                                    # the input device held exclusively
-    wait_for(lambda: masks(fake) == [0])                           # the grid as the node has it, on connect
+    wait_for(lambda: words(fake) == [rn.status_word(rn.BORDER_NODE, "off")])   # on connect: the node holds it
 
 
 def test_presses_move_the_echo_dot_row_major(remote):
     node, fake = remote
     wait_for(lambda: node.state()["link"]["connected"])
+    node.set_grid(echo=True)                                       # the debug pixels mode
+    wait_for(lambda: masks(fake) == [0])
     for _ in range(3):
         fake.press(1)
         fake.press(0)
@@ -93,12 +104,14 @@ def test_presses_move_the_echo_dot_row_major(remote):
     assert st["grid"]["cursor"] == 2 and st["grid"]["pixels"] == [0, 0, 1] + [0] * 22
     wait_for(lambda: masks(fake)[-1] == 1 << 2)
     assert masks(fake) == [0, 1 << 0, 1 << 1, 1 << 2]              # one write per press, the dot one pixel on
+    assert len(words(fake)) == 5                                   # + the connect's status: releases write nothing
     assert [k["value"] for k in st["keys"]] == [1, 0] * 3 and all(k["code"] == 304 for k in st["keys"])
 
 
 def test_the_dot_wraps_after_the_last_pixel(remote):
     node, fake = remote
     wait_for(lambda: node.state()["link"]["connected"])
+    node.set_grid(echo=True)
     for _ in range(rn.PIXELS + 1):
         fake.press(1)
         fake.press(0)
@@ -174,6 +187,8 @@ def test_api(tmp_path):
         assert c.post("/grid", json={"toggle": 12}).json()["grid"]["pixels"][12] == 1
         assert c.post("/grid", json={"mask": 3, "echo": False}).json()["grid"]["mask"] == 3
         assert c.post("/grid", json={"toggle": 99}).status_code == 422
+        assert c.post("/grid", json={"display": "status"}).json()["grid"]["display"] == "status"
+        assert c.post("/grid", json={"display": "rainbow"}).status_code == 422
         assert "LED grid" in c.get("/").text
 
 
@@ -187,13 +202,13 @@ def test_writes_are_numbered_and_the_echo_times_them(remote):
     for _ in range(3):
         fake.press(1)
         fake.press(0)
-    wait_for(lambda: len(seqs(fake)) == 4)
-    assert seqs(fake) == [1, 2, 3, 4]                              # the connect write, then one per press
-    assert node.state()["latency"]["in_flight"] == 4
-    os.write(fake.w, abs_ev(rn.ABS_ECHO, 2))                       # the remote applied write 2 (1 is superseded)
-    wait_for(lambda: node.state()["latency"]["echo_seq"] == 2)
+    wait_for(lambda: len(seqs(fake)) == 7)
+    assert seqs(fake) == [1, 2, 3, 4, 5, 6, 7]                     # the connect write, then each press and release
+    assert node.state()["latency"]["in_flight"] == 7
+    os.write(fake.w, abs_ev(rn.ABS_ECHO, 5))                       # the remote applied write 5 (1-4 superseded)
+    wait_for(lambda: node.state()["latency"]["echo_seq"] == 5)
     lat = node.state()["latency"]
-    assert lat["n"] == 1 and lat["in_flight"] == 2 and lat["in_flight_max"] == 4 and lat["last_ms"] >= 0
+    assert lat["n"] == 1 and lat["in_flight"] == 2 and lat["in_flight_max"] == 7 and lat["last_ms"] >= 0
 
 
 def quat_ev(q):
@@ -279,3 +294,77 @@ def test_the_node_engages_at_the_press_report_and_releases(remote):
     fake.gone()
     wait_for(lambda: not node.state()["link"]["connected"])
     assert node.state()["clutch"] == {"engaged": False, "command": None}
+
+
+class FakeDrive:
+    """What the node reads of drive.Drive: the config's auto_drive, this press's outcome; on_change wakes the node."""
+
+    def __init__(self, auto=True):
+        self.cfg = type("C", (), {"auto_drive": auto})()
+        self.outcomes, self.on_change, self.updates = {}, None, []
+
+    def start(self):
+        pass
+
+    def close(self):
+        pass
+
+    def update(self, cmd, press):
+        self.updates.append((cmd is not None, press))
+
+    def press_outcome(self, press):
+        return self.outcomes.get(press)
+
+    def doc(self):
+        return {}
+
+    def set(self, press, what):
+        self.outcomes[press] = what
+        self.on_change()
+
+
+@pytest.fixture
+def driven(tmp_path):
+    fake, drive = FakeRemote(tmp_path), FakeDrive()
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, drive=drive)
+    node.start()
+    wait_for(lambda: node.state()["link"]["connected"])
+    yield node, fake, drive
+    node.close()
+
+
+def test_status_answers_every_press_and_follows_the_drive_outcome(driven):
+    node, fake, drive = driven
+    fake.press(1)
+    wait_for(lambda: interiors(fake)[-1:] == ["ack"])               # the press answered at once (white)
+    drive.set(1, "starting")
+    time.sleep(0.05)
+    assert interiors(fake) == ["off", "ack"]                       # same look: no write
+    drive.set(1, "driving")
+    wait_for(lambda: interiors(fake)[-1] == "driving")
+    n = len(words(fake))
+    time.sleep(0.3)
+    assert len(words(fake)) == n                                   # nothing changes: nothing written
+    drive.set(1, "dropped")                                        # disarmed on the controller's side
+    wait_for(lambda: interiors(fake)[-1] == "refused")
+    fake.press(0)
+    wait_for(lambda: interiors(fake)[-1] == "off")
+    fake.press(1)                                                  # press 2: its own outcome, not press 1's
+    wait_for(lambda: interiors(fake)[-1] == "ack" and len(interiors(fake)) == 6)
+    drive.set(2, "refused")
+    wait_for(lambda: interiors(fake)[-1] == "refused")
+    assert all(w >> 0 & 3 == rn.BORDER_NODE for w in words(fake))
+
+
+def test_auto_drive_off_is_white_and_a_clean_shutdown_says_no_node(tmp_path):
+    fake, drive = FakeRemote(tmp_path), FakeDrive(auto=False)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, drive=drive)
+    node.start()
+    wait_for(lambda: node.state()["link"]["connected"])
+    fake.press(1)
+    wait_for(lambda: interiors(fake)[-1:] == ["ack"])
+    drive.set(1, "driving")                                        # ignored: auto-drive is off
+    time.sleep(0.05)
+    assert interiors(fake)[-1] == "ack"
+    node.close()
+    assert words(fake)[-1] == rn.status_word(0, "off")             # no node: the firmware's blue border

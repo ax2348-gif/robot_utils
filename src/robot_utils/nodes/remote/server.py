@@ -29,6 +29,8 @@ class GridIn(BaseModel):
     toggle: Optional[int] = Field(None, description=f"toggle one pixel, 0..{PIXELS - 1}")
     clear: bool = Field(False, description="all pixels off (before mask / toggle)")
     echo: Optional[bool] = Field(None, description="every press moves a single dot one pixel on (row-major)")
+    display: Optional[str] = Field(None, description="status (the remote's UI, default) or pixels (debug); "
+                                                     "mask / toggle / clear / echo switch to pixels")
 
 
 def create_app(node: RemoteNode, start: bool = True) -> FastAPI:
@@ -66,7 +68,8 @@ def create_app(node: RemoteNode, start: bool = True) -> FastAPI:
     @app.post("/grid", tags=["control"], summary="Set, toggle or clear pixels; switch the press echo")
     async def post_grid(body: GridIn):
         try:
-            return node.set_grid(mask=body.mask, toggle=body.toggle, clear=body.clear, echo=body.echo)
+            return node.set_grid(mask=body.mask, toggle=body.toggle, clear=body.clear, echo=body.echo,
+                                 display=body.display)
         except ValueError as e:
             raise RequestError(422, str(e)) from None
 

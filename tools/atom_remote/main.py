@@ -3,10 +3,16 @@
 #                    (x 32767; the Mahony filter on the BMI270, 100 Hz; body = the chip frame, world z up); the last
 #                    output sequence number applied (0..127). Sent at once on a button edge or a new echo, else at
 #                    most every SEND_MS while the orientation moves past a deadband (the latest state only)
-#   output report 2: 4 bytes from the host, little-endian: bits 0-24 a pixel mask (bit i = pixel i, row-major from
-#                    the top-left), lit in one fixed colour; bits 25-31 a sequence number, echoed back in report 1 once
-#                    applied (the host measures the latency and the backlog). Until the host's first write the matrix
-#                    shows the link state
+#   output report 2: 4 bytes from the host, little-endian: bits 26-31 a sequence number (1..63), echoed back in
+#                    report 1 once applied (the host measures the latency and the backlog); bit 25 the mode:
+#                    1 = status: bits 0-1 the border (0 no node, 1 node attached), bits 4-6 the interior (0 off,
+#                        1 white: press acknowledged, no drive; 2 green: driving; 3 red X: refused or dropped);
+#                    0 = pixels (debug): bits 0-24 a mask (bit i = pixel i, row-major from the top-left), one colour.
+# The display (drawn in the main loop; the latest host write wins):
+#   link down (advertising / connecting / not yet encrypted): a yellow segment chasing round the border;
+#   link up: the border blue (no node) until the host's status says green (the node holds the remote);
+#   a press must be acknowledged by a host write within ACK_MS, else the node is taken as gone: the border back to
+#   blue and a red X for FLASH_MS; a release clears the interior at once (the host's write follows).
 # Just Works bonding (Linux HOGP needs an encrypted link); bond keys kept in /bonds.json.
 # The hardware watchdog (WDT_MS) resets the chip if the main loop stalls: the link drops, the host's dead-man event.
 # A hang with the radio still up sends nothing, which the host cannot tell from a still remote; the watchdog bounds it
@@ -23,7 +29,15 @@ NAME = "AtomRemote"
 BTN = Pin(39, Pin.IN)                   # active low (external pull-up on the Atom)
 NP = neopixel.NeoPixel(Pin(27), 25)
 MAX_LEVEL = 40                          # the matrix gets hot at full brightness
-PIXEL = (0, 30, 12)                     # the host's pixels: one fixed colour
+PIXEL = (0, 30, 12)                     # the host's pixels (debug mode): one fixed colour
+OFF, YELLOW, BLUE = (0, 0, 0), (MAX_LEVEL, MAX_LEVEL, 0), (0, 0, MAX_LEVEL)
+GREEN, WHITE, RED = (0, MAX_LEVEL, 0), (24, 24, 24), (MAX_LEVEL, 0, 0)
+BORDER = (0, 1, 2, 3, 4, 9, 14, 19, 24, 23, 22, 21, 20, 15, 10, 5)   # clockwise from the top-left
+INNER = (6, 7, 8, 11, 12, 13, 16, 17, 18)
+X_PAT = (6, 8, 12, 16, 18)
+ACK_MS = 300                            # a press without a host write within this: no node
+FLASH_MS = 1000
+CHASE_MS = 70
 SEND_MS = 40                            # orientation at most every 40 ms (25 Hz: half the 20 ms link's events)
 DEADBAND = 30                           # quaternion counts (~0.1 deg) before an orientation change is sent
 WDT_MS = 250                            # the loop runs every 10 ms; set once, after a good start (ESP32: final)
@@ -53,7 +67,7 @@ REPORT_MAP = bytes([
     0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x33,   # X, Y, Z, Rx: the quaternion w, x, y, z
     0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x04,   # -32767..32767, 4 x 16 bit
     0x81, 0x02,
-    0x09, 0x34, 0x15, 0x00, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01,   # Ry: the output sequence number applied, 0..127
+    0x09, 0x34, 0x15, 0x00, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01,   # Ry: the output sequence number applied (0..63)
     0x81, 0x02,
     0x85, 0x02, 0x06, 0x00, 0xFF, 0x09, 0x01,        # Report ID 2, vendor page 0xFF00, usage 1
     0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x04,   # 0..255, 4 x 8 bit
@@ -150,7 +164,7 @@ class Remote:
         self.ble.gatts_write(self.h_batt, b"\x64")
         self.conn = None
         self.secure = False
-        self.led(1, 0, 0, MAX_LEVEL)                                       # blue: advertising
+        self.word, self.new = 0, False                                     # the latest host write (the IRQ's)
         self.advertise()
 
     def advertise(self):
@@ -159,43 +173,25 @@ class Remote:
     def irq(self, event, data):
         if event == _IRQ_CENTRAL_CONNECT:
             self.conn, self.secure = data[0], False
-            self.led(1, MAX_LEVEL, MAX_LEVEL, 0)                           # yellow: connected, not encrypted
         elif event == _IRQ_CENTRAL_DISCONNECT:
             self.conn, self.secure = None, False
-            self.led(1, 0, 0, MAX_LEVEL)
             self.advertise()
         elif event == _IRQ_ENCRYPTION_UPDATE:
             conn, encrypted, authenticated, bonded, key_size = data
             self.secure = bool(encrypted)
-            if encrypted:
-                self.led(1, 0, MAX_LEVEL, 0)                               # green: encrypted (paired)
         elif event == _IRQ_GATTS_WRITE:
             conn, handle = data
             if handle == self.h_out:
                 v = self.ble.gatts_read(self.h_out)
-                if len(v) >= 4:
-                    w = struct.unpack("<I", bytes(v[:4]))[0]
-                    self.mask(w & 0x1FFFFFF)
-                    self.seq = (w >> 25) & 0x7F
+                if len(v) >= 4:                                            # kept; the main loop applies the latest
+                    self.word = struct.unpack("<I", bytes(v[:4]))[0]
+                    self.new = True
         elif event == _IRQ_GET_SECRET:
             return self.bonds.get(*data)
         elif event == _IRQ_SET_SECRET:
             return self.bonds.set(*data)
         elif event == _IRQ_PASSKEY_ACTION:
             pass                                                           # Just Works: nothing to show
-
-    def led(self, mode, r, g, b):
-        r, g, b = (min(int(x), MAX_LEVEL) for x in (r, g, b))
-        for i in range(25):
-            y, x = divmod(i, 5)
-            on = (mode == 1 or (mode == 2 and (x in (0, 4) or y in (0, 4))) or (mode == 3 and i == 12))
-            NP[i] = (r, g, b) if on else (0, 0, 0)
-        NP.write()
-
-    def mask(self, m):
-        for i in range(25):
-            NP[i] = PIXEL if (m >> i) & 1 else (0, 0, 0)
-        NP.write()
 
     def send(self, buttons, q=(32767, 0, 0, 0)):
         if self.conn is None:
@@ -206,6 +202,75 @@ class Remote:
                 self.ble.gatts_notify(self.conn, self.h_in)
             except OSError:
                 pass
+
+
+class Display:
+    """The matrix from the link, the host's latest write and the press acknowledgement (main loop only)."""
+
+    def __init__(self):
+        self.host = None                    # None (no node), ("status", border, interior) or ("pixels", mask)
+        self.ack_due = None                 # ms: a press waiting for a host write
+        self.ack_seq = 0
+        self.flash_until = 0
+        self.last = None
+
+    def apply(self, r, ms):
+        if not r.new:
+            return
+        r.new = False                       # before reading: a write landing meanwhile is applied next loop
+        w = r.word
+        seq = (w >> 26) & 0x3F
+        self.host = ("status", w & 0x3, (w >> 4) & 0x7) if (w >> 25) & 1 else ("pixels", w & 0x1FFFFFF)
+        r.seq = seq
+        if self.ack_due is not None and seq != self.ack_seq:
+            self.ack_due = None             # the node answered the press
+
+    def press(self, ms, seq):
+        self.ack_due, self.ack_seq = time.ticks_add(ms, ACK_MS), seq
+
+    def release(self):
+        self.ack_due = None
+        if self.host is not None and self.host[0] == "status":
+            self.host = ("status", self.host[1], 0)
+
+    def frame(self, r, ms):
+        px = [OFF] * 25
+        if r.conn is None or not r.secure:
+            self.host, self.ack_due = None, None
+            k = (ms // CHASE_MS) % 16
+            for j in range(3):
+                px[BORDER[(k + j) % 16]] = YELLOW
+            return px
+        if self.ack_due is not None and time.ticks_diff(ms, self.ack_due) > 0:
+            self.ack_due, self.host = None, None                       # no answer: no node
+            self.flash_until = time.ticks_add(ms, FLASH_MS)
+        h = self.host
+        if h is not None and h[0] == "pixels":
+            for i in range(25):
+                if (h[1] >> i) & 1:
+                    px[i] = PIXEL
+            return px
+        b = GREEN if h is not None and h[1] == 1 else BLUE
+        for i in BORDER:
+            px[i] = b
+        inner = h[2] if h is not None else 0
+        if time.ticks_diff(self.flash_until, ms) > 0:
+            inner = 3
+        if inner == 1 or inner == 2:
+            for i in INNER:
+                px[i] = WHITE if inner == 1 else GREEN
+        elif inner == 3:
+            for i in X_PAT:
+                px[i] = RED
+        return px
+
+    def show(self, r, ms):
+        px = self.frame(r, ms)
+        if px != self.last:
+            for i in range(25):
+                NP[i] = px[i]
+            NP.write()
+            self.last = px
 
 
 def q16(f):
@@ -226,6 +291,7 @@ def main():
     a = imu.read()
     f.reset(a[0], a[1], a[2])
     wdt = WDOG = WDT(timeout=WDT_MS)    # after a good start: a stalled loop resets the chip (the link drops)
+    disp = Display()
     last_b, last_q, last_seq, last_send = None, None, None, 0
     t = time.ticks_us()
     while True:
@@ -236,6 +302,13 @@ def main():
         b = 0 if BTN.value() else 1     # pressed = low
         q = q16(f)
         ms = time.ticks_ms()
+        disp.apply(r, ms)
+        if b != last_b and last_b is not None:
+            if b:
+                disp.press(ms, r.seq)
+            else:
+                disp.release()
+        disp.show(r, ms)
         moved = last_q is None or max(abs(q[i] - last_q[i]) for i in range(4)) > DEADBAND
         if b != last_b or r.seq != last_seq or (moved and time.ticks_diff(ms, last_send) >= SEND_MS):
             r.send(b, q)

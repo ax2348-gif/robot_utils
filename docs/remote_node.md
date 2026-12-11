@@ -13,10 +13,8 @@ python -m robot_utils.nodes.remote [--name remote] [--device AtomRemote] [--driv
   events.
 - **Link loss is one event:** the input node disappears (`ENODEV`), after the BLE supervision timeout (Linux's default
   420 ms; measured 427 ms from a reset of the remote to the node's report). A lost link is never a held button.
-- **The grid:** the remote's 4-byte output report is a 25-bit pixel mask (bit i = pixel i, row-major from the top-left).
-  With **press echo** on (default), every press moves a single dot one pixel on, written per press, so a skipped
-  press or a late reply shows on the device at once. Pixels can also be toggled, set or cleared; the node keeps the grid
-  and writes it on every (re)connect.
+- **The LEDs:** see "The LEDs" below. The output report: bits 26-31 a sequence number (1..63, echoed back on Ry once
+  applied: the write → shown latency), bit 25 the mode (status, or the debug pixel mask in bits 0-24).
 - **Orientation, raw:** the remote's filter quaternion (world z up), its roll, pitch and yaw, and gravity in the body
   frame. No magnetometer: yaw has no absolute origin and drifts slowly. Nothing re-zeroes it.
 
@@ -35,6 +33,28 @@ for all three axes. Nothing drives from it yet: the state shows the command it w
 - **Shaping:** deadband 4° tilt and 5° yaw; full scale at 25° and 45°. Unitless, in [−1, 1]: a share of the base's
   limits.
 - **Disengaged** there is no command (`null`), never a zero command standing in for one.
+
+## The LEDs
+
+Every layer shows on the remote, and the node writes only on events (no refresh traffic):
+
+| the matrix | means | drawn by |
+|---|---|---|
+| a yellow segment chasing round the border | no link (advertising, connecting, not yet encrypted) | the firmware |
+| blue border | linked, no node holding it (or the node gone: below) | the firmware |
+| green border | the node holds the remote | the node: on its start and on every reconnect |
+| white interior | a press acknowledged; auto-drive off (or its outcome not known yet) | the node, at the press |
+| green interior | driving: the controller enabled base-only and armed | the node, on the drive's outcome |
+| red X | the drive refused (the controller busy, an e-stop, ...) or dropped (disarmed or disabled on the controller's side) | the node |
+| interior off | released | the firmware at once, then the node |
+
+- **Every press is answered** with a write. No write within 300 ms (`ACK_MS`) → the firmware takes the node as gone:
+  the border back to blue and a red X for 1 s. This catches a dead node at the moment it matters, without heartbeats.
+  A clean node shutdown writes "no node" (blue) itself.
+- **Latest wins:** the firmware keeps only the newest write and draws it in its 10 ms loop.
+- A press's outcome is its own: a red X from one press never shows on the next.
+- **pixels** mode (`POST /grid {display: "pixels"}`, or any pixel edit): the debug grid of before, the press echo dot
+  included; `{display: "status"}` returns to the UI.
 
 ## Driving
 
@@ -62,16 +82,17 @@ rename, reads as `ik_wbc` / `qp_wbc`), on its own (no Quest, no page):
 
 | endpoint | what |
 |---|---|
-| `GET /state` | `state`, `error`, `device` (event, hidraw, address, writable, since_s), `link` (connected, connects, losses, last_loss_ago_s), `button` (pressed, presses, releases), `grid` (mask, pixels, cursor, echo, writes, write_errors, last_write_ago_s), `orientation` (quaternion, roll, pitch, yaw, gravity, updates), `drive` (as `GET /drive`), `clutch` (engaged, command: null or {vx, vy, wz, angles: yaw, tilt_fwd, tilt_right}), `latency` (the grid writes' echo), `keys` (the last 40 key events: t, wall, code, value, dt_ms), `events` |
+| `GET /state` | `state`, `error`, `device` (event, hidraw, address, writable, since_s), `link` (connected, connects, losses, last_loss_ago_s), `button` (pressed, presses, releases), `grid` (display: status | pixels, status: {border, interior: off / ack / driving / refused}, mask, pixels, cursor, echo, writes, write_errors, last_write_ago_s), `orientation` (quaternion, roll, pitch, yaw, gravity, updates), `drive` (as `GET /drive`), `clutch` (engaged, command: null or {vx, vy, wz, angles: yaw, tilt_fwd, tilt_right}), `latency` (the grid writes' echo), `keys` (the last 40 key events: t, wall, code, value, dt_ms), `events` |
 | `GET /events` | SSE: `/state` on every change and every second |
 | `GET /drive` | `config`, `config_file`, `config_error`, `status` (off / idle / starting / driving / refused), `reason`, `sent` (the velocity in the last datagram), `arm_seq`, `datagrams`, `drives`, `refusals`, `controller` (its state, parts, armed, disarm_reason, fault; polled at 2 Hz while driving) |
 | `POST /drive` | `{auto_drive?, controller?, max_speed?, max_omega?}`; written to the config file; 422 when invalid |
-| `POST /grid` | `{mask?, toggle?, clear?, echo?}`; 422 for a pixel outside 0..24 or a mask over 25 bits |
+| `POST /grid` | `{display?, mask?, toggle?, clear?, echo?}` (a pixel edit or echo: the pixels mode); 422 for a pixel outside 0..24, a mask over 25 bits or another display |
 
 The page: the orientation (gravity across the face, the raw heading dial), the clutch (a joystick pad for drive and
 strafe, a bar for the yaw rate; greyed, with a cross and "not engaged — no command", while disengaged), the drive
 (the auto-drive switch and config, its status, the controller's latch, the velocity sent), the link, a lamp lit while the button is held with the recent key events and the time between them, the
-grid (click a pixel to toggle it; the echo dot outlined), the event log.
+grid (status: a preview of what the remote shows; pixels: click a pixel to toggle it, the echo dot outlined), the
+event log.
 
 Permissions: the input node gets seat access (`uaccess`) as a joystick; the hidraw node needs
 `tools/atom_remote/70-atom-remote.rules` (sudo, once). Tests: `tests/test_remote_node.py` (a fake device: a pipe and a

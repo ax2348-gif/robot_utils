@@ -181,6 +181,9 @@ class Drive:
         self.ctl: Optional[dict] = None
         self.drives = self.refusals = 0
         self._last_send = self._last_poll = -math.inf
+        self.outcome: tuple = (None, None)      # (press, starting | driving | refused | dropped): the remote's LEDs
+        self.on_change: Optional[Callable[[], None]] = None
+        self._armed_at = -math.inf
 
     # -- any thread ----------------------------------------------------------------------------------
 
@@ -228,6 +231,19 @@ class Drive:
 
     # -- the drive thread ------------------------------------------------------------------------------
 
+    def _outcome(self, press, what: str) -> None:
+        with self._lock:
+            changed = self.outcome != (press, what)
+            self.outcome = (press, what)
+        if changed and self.on_change is not None:
+            self.on_change()
+
+    def press_outcome(self, press: int) -> Optional[str]:
+        """This press's outcome so far (None: not known yet, or auto-drive off)."""
+        with self._lock:
+            p, what = self.outcome
+            return what if p == press else None
+
     def _note(self, msg: str, level: str = "info") -> None:
         if self.events is not None:
             self.events.add(msg, level)
@@ -260,6 +276,8 @@ class Drive:
         if press != self.armed_press:                       # a new press: a new arming (never resumes an old one)
             self.arm_seq = max(self.arm_seq, self.link.arm_floor) + 1
             self.armed_press = press
+            self._armed_at = now
+            self._last_poll = now - POLL_S + 0.1            # confirm the arming soon, not in POLL_S
         v = velocity(cmd, cfg)
         self.link.send(v, armed=True, arm_seq=self.arm_seq)
         self._last_send = now
@@ -278,9 +296,18 @@ class Drive:
                           "warn")
                 with self._lock:
                     self.refused_press = press              # this press is over; the next one starts again
+                self._outcome(press, "dropped")
+            elif st.get("armed") is False and now - self._armed_at > 0.05:
+                if self.press_outcome(press) != "dropped":  # disarmed on its side: holds until a new press
+                    self._note(f"the controller disarmed ({st.get('disarm_reason')}): release and press again",
+                               "warn")
+                self._outcome(press, "dropped")
+            elif st.get("armed") is True:
+                self._outcome(press, "driving")
 
     def _begin(self, cfg: DriveConfig, press: int) -> None:
         self._set("starting", None)
+        self._outcome(press, "starting")
         link = self._link_factory(cfg.controller)
         try:
             link.start()
@@ -292,11 +319,13 @@ class Drive:
                 self.refusals += 1
             self._set("refused", f"{cfg.controller}: {detail}")
             self._note(f"drive refused ({cfg.controller}: {detail})", "warn")
+            self._outcome(press, "refused")
             return
         self.link, self.armed_press = link, None
         with self._lock:
             self.drives += 1
         self._set("driving", None)
+        self._outcome(press, "driving")
         self._note(f"driving through {cfg.controller} (base only)")
 
     def _end(self, why: str, level: str = "info") -> None:

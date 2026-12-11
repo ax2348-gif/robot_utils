@@ -23,6 +23,8 @@ PAGE = r"""<!doctype html>
 .grid{display:grid;grid-template-columns:repeat(5,44px);gap:6px;margin:8px 0}
 .px{width:44px;height:44px;border:1px solid var(--rule);border-radius:6px;background:transparent;cursor:pointer;padding:0}
 .px.on{background:var(--live);border-color:var(--live)}
+.px.c-g{background:#2e9e4f;border-color:#2e9e4f} .px.c-w{background:#d8d8d8;border-color:#d8d8d8}
+.px.c-r{background:#d23c3c;border-color:#d23c3c} .px.c-b{background:#3a63d8;border-color:#3a63d8}
 .px.cur{outline:2px solid var(--ink);outline-offset:1px}
 .px:disabled{cursor:not-allowed;opacity:.5}
 .log{font-size:12px;max-height:200px;overflow:auto}
@@ -82,7 +84,10 @@ canvas.view{width:180px;height:180px}
     </div>
   </div>
   <div>
-    <div class="ru-card"><b>LED grid</b> <span class="ru-muted" style="font-size:12px">click a pixel to toggle it</span>
+    <div class="ru-card"><b>LED grid</b>
+      <label style="margin-left:8px"><input type="radio" name="disp" value="status" id="dstatus"> status</label>
+      <label><input type="radio" name="disp" value="pixels" id="dpixels"> pixels (debug)</label>
+      <div class="ru-muted" style="font-size:12px" id="dhelp"></div>
       <div class="grid" id="grid"></div>
       <div class="ru-row">
         <label><input type="checkbox" id="echo"> press echo: each press moves a dot one pixel on (row-major)</label>
@@ -116,6 +121,17 @@ async function post(body){
 $("#clear").onclick = () => post({clear: true});
 $("#all").onclick = () => post({mask: (1 << 25) - 1});
 $("#echo").onchange = e => post({echo: e.target.checked});
+$("#dstatus").onchange = () => post({display: "status"});
+$("#dpixels").onchange = () => post({display: "pixels"});
+const BORDER = new Set([0, 1, 2, 3, 4, 9, 14, 19, 24, 23, 22, 21, 20, 15, 10, 5]);
+const X_PAT = new Set([6, 8, 12, 16, 18]);
+function statusColour(i, interior){               // what the remote shows in status mode (the firmware's drawing)
+  if (BORDER.has(i)) return "c-g";
+  if (interior === "ack") return "c-w";
+  if (interior === "driving") return "c-g";
+  if (interior === "refused") return X_PAT.has(i) ? "c-r" : "";
+  return "";
+}
 let dEdited = false;
 ["#dctl", "#dspeed", "#domega"].forEach(s => $(s).oninput = () => { dEdited = true; });
 async function postDrive(body){
@@ -141,8 +157,14 @@ function render(st){
   $("#keys").replaceChildren(...st.keys.slice().reverse().map(k => el("div", {},
     el("span", {textContent: tod(k.wall)}), el("span", {textContent: k.value === 1 ? "press" : k.value === 0 ? "release" : "repeat"}),
     el("span", {className: "ru-muted", textContent: k.dt_ms === null ? "" : "+" + k.dt_ms.toFixed(0) + " ms"}))));
+  const status = st.grid.display === "status";
+  $("#dstatus").checked = status; $("#dpixels").checked = !status;
+  $("#dhelp").textContent = status
+    ? "what the remote shows: border green = this node holds it (blue = linked, no node; a yellow chase = no link); interior white = press acknowledged, green = driving, red X = refused or dropped. Click a pixel for the debug pixels mode."
+    : "debug: click a pixel to toggle it; the press echo moves a dot one pixel on (row-major)";
   st.grid.pixels.forEach((on, i) => {
-    cells[i].className = "px" + (on ? " on" : "") + (st.grid.echo && i === st.grid.cursor ? " cur" : "");
+    cells[i].className = "px" + (status ? (statusColour(i, st.grid.status.interior) ? " " + statusColour(i, st.grid.status.interior) : "")
+      : (on ? " on" : "") + (st.grid.echo && i === st.grid.cursor ? " cur" : ""));
   });                                          // editable while away too: the node writes the grid on reconnect
   $("#echo").checked = st.grid.echo;
   kv($("#gstat"), [["writes", st.grid.writes + (st.grid.write_errors ? ` (${st.grid.write_errors} failed)` : "")],
