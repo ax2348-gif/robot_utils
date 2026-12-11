@@ -144,7 +144,10 @@ function drawOrientation(o){
   c.lineTo(m + (R - 30) * Math.sin(a), m - (R - 30) * Math.cos(a)); c.stroke();
   c.fillStyle = ink; c.beginPath(); c.arc(m, m, 6, 0, 2 * Math.PI); c.fill();
   c.fillStyle = muted; c.font = "28px system-ui"; c.textAlign = "center"; c.fillText(deg(o.yaw_rel), m, m + 60);
-  kv($("#okv"), [["roll", deg(o.roll)], ["pitch", deg(o.pitch)], ["yaw since press", deg(o.yaw_rel)],
+  // tilts relative to face up (the chip's z points out of the bottom, so the filter's own roll is ~180 deg face up)
+  const asin = v => Math.asin(Math.max(-1, Math.min(1, v)));
+  kv($("#okv"), [["tilt to the back edge", deg(asin(g[1]))], ["tilt to the right (−X)", deg(asin(-g[0]))],
+    ["face", g[2] >= 0 ? "up" : "down"], ["yaw since press", deg(o.yaw_rel)],
     ["gravity (body)", o.gravity.map(v => v.toFixed(2)).join(", ")], ["updates", o.updates]]);
 }
 RU.sse("events", render);
