@@ -41,6 +41,9 @@ targets never move the base.
 Where ours differs (``IkSettings.public`` notes): 100 Hz, not 500 (``rest_gain_match`` keeps their posture time
 constant; the floor caps scale with dt), the hand speed's source, the joint speed caps (the arm's own), a stale target
 (the node's hold).
+
+The numerics run compiled (nbcore.py, numba) when numba imports and the construction finds them bit for bit the pure
+path's here (``IkController._check_core``; docs/ik_teleop.md "The compiled core").
 """
 from __future__ import annotations
 
@@ -409,6 +412,54 @@ def _step(m, base, arms, ee, p, R, d, g, rest, lo, hi, w=1.0, smooth=None):
     return _clip(qa + dq, lo, hi)
 
 
+class Core:
+    """The compiled core (``load_core``): ``k`` the nbcore module (None: the pure path), ``info`` what /state shows
+    (``controller_info``). A kernel failing at run time (a type it was not compiled for, a non-finite input numba's
+    linalg refuses) counts in ``info["fallbacks"]`` and that solve runs the pure path, so the result is the same."""
+
+    def __init__(self, k, info: dict):
+        self.k, self.info = k, info
+
+    def failed(self, e: Exception) -> None:
+        self.info["fallbacks"] = self.info.get("fallbacks", 0) + 1
+        self.info["last_fallback"] = f"{type(e).__name__}: {e}"[:300]
+
+
+def _on(core) -> bool:
+    return core is not None and core.k is not None
+
+
+def _descend_c(k, m, base, others, ee, p, R, seed, d, lo, hi, w, n_it, done, smooth):
+    """``_descend`` (limit_mode smooth, no lean) on the compiled core: one computeJointJacobians an iterate gives the
+    pose (the convergence test) and the next step's Jacobian (the pure path places the joints twice, then the
+    Jacobian); the numerics in ``k.ik_step``. Bit-identical to ``_descend``."""
+    model, data, fid, iv, iq = m.model, m.data, m.tcp[ee], m.arm_v[ee], m.arm_q[ee]
+    P, Rg = np.asarray(p, float), np.asarray(R, float)
+    qt = m.config(base, others)
+    margin, peak = smooth
+
+    def errors(qa):
+        q = qt.copy()
+        q[iq] = qa
+        pin.computeJointJacobians(model, data, q)
+        pin.updateFramePlacement(model, data, fid)
+        T = data.oMf[fid]
+        er = pin.log3(Rg @ T.rotation.T)
+        ep, em, ea = k.pose_errors(P, T.translation, er)
+        return ep, er, em, ea
+
+    qa = k.clip(np.asarray(seed, float), lo, hi)
+    it = 0
+    ep, er, em, ea = errors(qa)
+    while it < n_it and not done(em, ea):
+        J = pin.getFrameJacobian(model, data, fid, pin.LOCAL_WORLD_ALIGNED)[:, iv]
+        J[3:] *= w
+        qa = k.ik_step(ep, er, J, J.T @ J, w, d, qa, lo, hi, margin, peak)
+        it += 1
+        ep, er, em, ea = errors(qa)
+    return qa, it, done(em, ea), em, ea
+
+
 def _descend(m, base, others, ee, p, R, seed, d, g, rest, lo, hi, w, n_it, done, smooth=None):
     """Solve steps (``_step``) from ``seed`` until ``done(em, ea)`` (the position and rotation residual norms) or
     ``n_it`` steps: (q, iterations, converged, em, ea)."""
@@ -428,11 +479,12 @@ def _descend(m, base, others, ee, p, R, seed, d, g, rest, lo, hi, w, n_it, done,
 
 
 def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray, lean: bool = True,
-             max_iterations: Optional[int] = None) -> IkResult:
+             max_iterations: Optional[int] = None, core: Optional[Core] = None) -> IkResult:
     """Anvil's solve, as measured (module docstring), for arm ``ee`` with the base and the other arms fixed. ``arms``:
     every arm's joints (the seed for ``ee``). ``lean``: the rest lean in each step (``elbow_mode`` anvil). In the
     weighted metric (``rot_weight``); converged within ``residual_m`` there (``residual_rad`` set: Anvil's two
-    separate tests). The anvil preset (``rot_weight`` 1, ``residual_rad`` 0.01) is Anvil's solve exactly."""
+    separate tests). The anvil preset (``rot_weight`` 1, ``residual_rad`` 0.01) is Anvil's solve exactly. ``core``
+    (``load_core``): limit_mode smooth without the lean runs on the compiled core (the same result)."""
     lo, hi = m.arm_limits(ee)
     rest = np.asarray(rest, float)
     n_it = int(max_iterations or s.max_iterations)
@@ -448,6 +500,12 @@ def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray
             return em <= s.residual_m and ea <= s.residual_rad
 
     def run(seed):
+        if _on(core) and smooth is not None and g == 0:
+            try:
+                return _descend_c(core.k, m, base, others, ee, p, R, seed, float(s.damping_lambda_sq), lo, hi, w,
+                                  n_it, done, (float(smooth[0]), float(smooth[1])))
+            except Exception as e:  # noqa: BLE001 - the pure path instead (Core)
+                core.failed(e)
         return _descend(m, base, others, ee, p, R, seed, s.damping_lambda_sq, g, rest, lo, hi, w, n_it, done, smooth)
 
     qa, it, ok, em, ea = run(arms[ee])
@@ -460,7 +518,52 @@ def solve_ik(m, base, arms: dict, ee: str, p, R, s: IkSettings, rest: np.ndarray
     return IkResult(qa, ok, it, em, ea, at_lim)
 
 
-def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: float, p0=None, R0=None) -> IkResult:
+def _solve_step_c(k, m, base, arms, ee, p, R, s, step_norm, p0, R0) -> IkResult:
+    """``solve_step`` (limit_mode smooth, ``p0``/``R0`` given) on the compiled core: one computeJointJacobians an
+    iterate (the pose and the Jacobian), the numerics in ``k.step_state`` / ``k.stepped``. Bit-identical."""
+    lo, hi = m.arm_limits(ee)
+    w = rot_weight(s, m, ee)
+    wv = np.array([1.0, 1.0, 1.0, w, w, w])
+    model, data, fid, iv, iq = m.model, m.data, m.tcp[ee], m.arm_v[ee], m.arm_q[ee]
+    qt = m.config(base, {kk: v for kk, v in arms.items() if kk != ee})
+    qa = k.clip(np.asarray(arms[ee], float), lo, hi)
+    q0 = qa.copy()
+    P, R, p0 = np.asarray(p, float), np.asarray(R, float), np.asarray(p0, float)
+    R0T = R0.T
+    seg = wv * np.concatenate([P - p0, pin.log3(R @ R0T)])
+    L = _norm(seg)
+    u = seg / L if L > 1e-15 else np.zeros(6)
+    rad = float(s.step_tube)
+    tol = STEP_RTOL * step_norm
+    d, margin, peak = float(s.damping_lambda_sq), float(s.limit_margin), float(s.limit_damping)
+
+    def state(qv):
+        q = qt.copy()
+        q[iq] = qv
+        pin.computeJointJacobians(model, data, q)
+        pin.updateFramePlacement(model, data, fid)
+        T = data.oMf[fid]
+        Rc = T.rotation
+        return k.step_state(T.translation, p0, P, pin.log3(Rc @ R0T), pin.log3(R @ Rc.T), wv)
+
+    it, n_it = 0, int(s.step_ik_iters)
+    dev, err, ne = state(qa)
+    while it < n_it and ne > tol:
+        Jw = wv[:, None] * pin.getFrameJacobian(model, data, fid, pin.LOCAL_WORLD_ALIGNED)[:, iv]
+        qa = k.stepped(dev, err, Jw, Jw.T @ Jw, d, u, L, rad, qa, lo, hi, margin, peak)
+        it += 1
+        dev, err, ne = state(qa)
+    for _ in range(6):                                  # as solve_step
+        perp = dev - (dev @ u) * u
+        if _norm(perp) <= 1.5 * rad and -rad <= float(dev @ u) <= L + rad:
+            break
+        qa = q0 + 0.5 * (qa - q0)
+        dev, err, ne = state(qa)
+    return IkResult(qa, ne <= tol, it, _norm(err[:3]), _norm(err[3:]) / w, bool(np.any((qa <= lo) | (qa >= hi))))
+
+
+def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: float, p0=None, R0=None,
+               core: Optional[Core] = None) -> IkResult:
     """The step limiter's stepped solve: damped least-squares steps toward the stepped pose (p, R), seeded at the
     command (``arms[ee]``, whose pose is (p0, R0)), in the weighted metric (``rot_weight``, every rotation axis alike),
     local (no restart, no lean: the elbow is the null-space pull's), at most ``step_ik_iters`` steps, the same damping;
@@ -471,7 +574,13 @@ def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: flo
     ``limit_margin`` before the range in the step's direction (``limit_damping`` at the range; the range clip a
     backstop), so motion toward a range eases off and the others make up continuously; hold, a joint on its range
     that a step pushes further is held (the others make up). Converged when the weighted
-    residual is within ``STEP_RTOL`` of the step's size; else the best move the tube allows."""
+    residual is within ``STEP_RTOL`` of the step's size; else the best move the tube allows. ``core``
+    (``load_core``): limit_mode smooth with (p0, R0) given runs on the compiled core (the same result)."""
+    if _on(core) and s.limit_mode == "smooth" and p0 is not None and R0 is not None:
+        try:
+            return _solve_step_c(core.k, m, base, arms, ee, p, R, s, step_norm, p0, R0)
+        except Exception as e:  # noqa: BLE001 - the pure path instead (Core)
+            core.failed(e)
     lo, hi = m.arm_limits(ee)
     w = rot_weight(s, m, ee)
     wv = np.array([1.0, 1.0, 1.0, w, w, w])
@@ -555,6 +664,19 @@ def solve_step(m, base, arms: dict, ee: str, p, R, s: IkSettings, step_norm: flo
     return IkResult(qa, _norm(err) <= tol, it, em, ea, bool(np.any((qa <= lo) | (qa >= hi))))
 
 
+def load_core() -> Core:
+    """The compiled core (nbcore), or without numba the pure path's (``k`` None, ``info["why"]``). numba is imported
+    only here (it is optional, and slow to import: never in the server process); ``IkController`` checks the core
+    before it uses it (``_check_core``)."""
+    try:
+        import numba
+
+        from . import nbcore
+    except Exception as e:  # noqa: BLE001 - numba missing or broken: the pure path
+        return Core(None, {"core": "numpy", "why": f"no numba ({type(e).__name__}: {e})"[:300]})
+    return Core(nbcore, {"core": "numba", "numba": numba.__version__, "fallbacks": 0})
+
+
 class IkController(QPController):
     """The split controller (module docstring). A ``QPController`` for its plumbing only (the arms' caps, kp and
     lead bound as the node sets them, the base helpers, the human-like posture terms); never solves the QP."""
@@ -567,6 +689,84 @@ class IkController(QPController):
         self.sol: dict = {}            # per arm: the last IK solution (the next solve's seed)
         self._jids: dict = {}          # per arm: its joints' ids in the model (_origins)
         self._vp: dict = {}            # per arm: [ticks left, the human-like attractor, its diag] (POSTURE_EVERY)
+        self._acc_free: dict = {}       # (walk_acc_free, n): the speed-up limit's exempt joints (_step_tail_c)
+        # the compiled core (or the pure path), compiled / loaded from numba's cache and checked here, never in a tick
+        t0 = time.perf_counter()
+        self.core = load_core()
+        if self.core.k is not None:
+            try:
+                bad = self._check_core()
+            except Exception as e:  # noqa: BLE001 - whatever it is: the pure path
+                bad = f"{type(e).__name__}: {e}"
+            if bad is not None:
+                self.core = Core(None, {"core": "numpy", "why": f"compiled core off: {bad}"[:300]})
+            else:
+                ks = self.core.k.KERNELS
+                hits = sum(sum(k.stats.cache_hits.values()) for k in ks)
+                misses = sum(sum(k.stats.cache_misses.values()) for k in ks)
+                for k in ks:            # a type a tick has not been compiled for: a TypeError (the pure path), no JIT;
+                    if k.signatures:    # one the check never ran this model has no use for (posture_null: 6 joints)
+                        k.disable_compile()
+                self.core.info["cache"] = f"{hits} loaded, {misses} compiled (this process)"
+        self.core.info["warmup_s"] = round(time.perf_counter() - t0, 3)
+
+    @property
+    def info(self) -> dict:
+        """/state's ``controller_info``: which numeric path runs (``Core.info``)."""
+        return dict(self.core.info)
+
+    def _check_core(self) -> Optional[str]:
+        """The compiled core against the pure path on this machine (its BLAS / LAPACK, its numba), and the warm-up
+        (every kernel runs with the ticks' own types): three ticks from deterministic joints to targets in reach, a
+        longer move and out of reach, every arm, each path, with the default settings (every kernel the model uses
+        runs); None when every dq and qd is the same bit for bit, else the difference."""
+        from ..wbc.spec import parse_hints
+        m, cfg = self.m, self.cfg
+        nj = {e: len(m.arm_q[e]) for e in m.ees}
+        hints = parse_hints({"base": {"mode": "locked"}}, cfg, list(m.ees), {}, nj)
+        rng = np.random.default_rng(20261210)
+        base = (0.3, -0.2, 0.4)
+        core, pure, ik = self.core, Core(None, {}), self.ik
+        self.ik = IkSettings()
+        try:
+            for reach in (0.02, 0.15, 0.6):
+                q = {}
+                for e in m.ees:
+                    lo, hi = m.arm_limits(e)
+                    q[e] = lo + (0.15 + 0.7 * rng.random(nj[e])) * (hi - lo)
+                tgs = {}
+                for e in m.ees:
+                    _fk(m, m.config(base, q), e)
+                    T = m.data.oMf[m.tcp[e]]
+                    d = rng.normal(size=3)
+                    tgs[e] = Target(np.array(T.translation) + d * (reach / _norm(d)),
+                                    pin.exp3(rng.normal(size=3) * 0.3) @ T.rotation,
+                                    np.concatenate([0.2 * rng.normal(size=3), 0.5 * rng.normal(size=3)]), 1.0, None,
+                                    0.0, "reactive", 1)
+                outs = []
+                for c in (pure, core):
+                    self.core = c
+                    self.reset()
+                    qc = {e: v.copy() for e, v in q.items()}
+                    rows = []
+                    for i in range(3):
+                        ees = {e: EEState(qc[e].copy(), np.zeros(nj[e]), tgs[e], hints.ee(e, cfg), np.zeros(nj[e]),
+                                          q_meas=qc[e].copy(), qd_meas=np.zeros(nj[e]), meas_age=0.0) for e in m.ees}
+                        out = self.step(Snapshot(0.01 * i, base, np.zeros(3), ees, hints, velocity_age=0.0))
+                        if out.status != "ok":
+                            return f"a tick failed: {out.reason}"
+                        for e in m.ees:
+                            qc[e] = qc[e] + out.dq[e]
+                        rows.append(np.concatenate([np.concatenate([out.dq[e], out.qd[e]]) for e in m.ees]))
+                    outs.append(np.array(rows))
+                if not np.array_equal(outs[0], outs[1]):
+                    return f"not bit-identical here (reach {reach} m: max diff {np.max(np.abs(outs[0] - outs[1])):.1e})"
+        finally:
+            self.core, self.ik = core, ik
+            self.reset()
+        if core.info.get("fallbacks"):
+            return f"a kernel failed: {core.info.get('last_fallback')}"
+        return None
 
     def reset(self) -> None:
         super().reset()
@@ -746,6 +946,41 @@ class IkController(QPController):
             k = min(k, float(np.min((np.maximum(down[neg], 5e-16) + dq[neg]) / -dqn[neg])))
         return max(0.0, k)
 
+    def _k(self, kernel: str, *args):
+        """The compiled core's ``kernel`` on args, or None (no core, or it failed: ``Core.failed``): the pure path."""
+        k = self.core.k
+        if k is None:
+            return None
+        try:
+            return getattr(k, kernel)(*args)
+        except Exception as ex:  # noqa: BLE001 - the pure path instead (Core)
+            self.core.failed(ex)
+            return None
+
+    def _step_tail_c(self, name: str, e: EEState, q_cmd, dqh, dqn, dt: float):
+        """The step walk from the hand's step and the pull to the clipped command step on the compiled core
+        (``nbcore.step_tail``: ``_step_limits``, ``_uniform_scale``, ``_headroom``, the lead backstop, the damper, the
+        range): (dq, scale, the backstop bound, the lead diag or None), or None (the pure path)."""
+        s = self.ik
+        n = len(q_cmd)
+        vm, acc = self.caps[name]
+        qd_m = np.zeros(n) if e.qd_meas is None else np.nan_to_num(np.asarray(e.qd_meas, float))
+        key = (tuple(s.walk_acc_free), n)
+        free = self._acc_free.get(key)
+        if free is None:
+            free = self._acc_free[key] = np.zeros(n, bool)
+            free[[j - 1 for j in s.walk_acc_free if j <= n]] = True
+        use_qm = e.q_meas is not None and bool(np.all(np.isfinite(e.q_meas)))
+        qm = np.asarray(e.q_meas, float) if use_qm else q_cmd
+        lead = self.lead(name)
+        lo, hi = self.m.arm_limits(name)
+        out = self._k("step_tail", q_cmd, dqh, dqn, vm, acc, float(s.walk_acc_scale), free, qd_m, qm, use_qm, lead,
+                      lo, hi, float(dt), s.limit_mode == "smooth")
+        if out is None:
+            return None
+        ld = {"lead": [float(v) for v in lead], "dev": [float(v) for v in q_cmd - qm]} if use_qm else None
+        return (*out, ld)
+
     def _posture_step(self, snap, name, e, q_full, qa, diag, dt) -> np.ndarray:
         """One posture step on the solution, in the tip's null space (module docstring, 2)."""
         m, s = self.m, self.ik
@@ -755,8 +990,13 @@ class IkController(QPController):
         if s.elbow_mode == "anvil" or name not in self.human.arms:
             # Anvil's: g (I - J+ J)(rest - q), exact pseudo-inverse; nothing below the deadband; every joint origin
             # within floor dt
-            ln = self.posture_gain() * (np.eye(len(qa)) - np.linalg.pinv(J) @ J) @ (self.rest(name) - qa)
-            if float(np.max(np.abs(ln))) < POSTURE_DEADBAND * ANVIL_LOOP_HZ * dt:   # theirs per 2 ms tick
+            res = self._k("posture_null", J, float(self.posture_gain()), self.rest(name), qa)
+            if res is not None:
+                ln, big = res
+            else:
+                ln = self.posture_gain() * (np.eye(len(qa)) - np.linalg.pinv(J) @ J) @ (self.rest(name) - qa)
+                big = float(np.max(np.abs(ln)))
+            if big < POSTURE_DEADBAND * ANVIL_LOOP_HZ * dt:   # theirs per 2 ms tick
                 return qa
             arms = {k: e_.q_cmd for k, e_ in snap.ees.items()}
             ln = ln * self._chord_scale(snap.base, arms, name, qa, ln, s.floor * dt)
@@ -810,21 +1050,31 @@ class IkController(QPController):
         rest = self.rest(name) if anvil else np.asarray(e.posture, float)[:n]
         # the tick's solve leans nowhere (Anvil's EePoseController solves with rest_gain 0, measured): the posture
         # step below does all the leaning; rest stays the restart point
-        r = solve_ik(m, snap.base, {**arms, name: seed}, name, tg.p, tg.R, s, rest, lean=False)
+        r = solve_ik(m, snap.base, {**arms, name: seed}, name, tg.p, tg.R, s, rest, lean=False,
+                     core=self.core)
         qa = r.q
         if n > 6:                                                    # one posture step a tick
             qa = self._posture_step(snap, name, e, m.config(snap.base, {**arms, name: qa}), qa, diag, dt)
         self.sol[name] = qa.copy()
         q_full = m.config(snap.base, arms)
-        _fk(m, q_full, name)
+        nb = self.core.k is not None
+        if nb:                          # one computeJointJacobians: the command's pose and its Jacobian (the same)
+            pin.computeJointJacobians(m.model, m.data, q_full)
+            pin.updateFramePlacement(m.model, m.data, m.tcp[name])
+        else:
+            _fk(m, q_full, name)
         p_cmd = np.array(m.data.oMf[m.tcp[name]].translation)
         R_cmd = np.array(m.data.oMf[m.tcp[name]].rotation)
         vm = self.caps[name][0]
         tw = self._hand_twist(snap, e, p_cmd)                          # the relative hand twist (world)
-        J = m.jacobian(q_full, name)[:, m.arm_v[name]]
-        qd_hand = _damped_pinv(J, s.damping_lambda_sq) @ tw           # the hand's motion in joint space
+        J = (pin.getFrameJacobian(m.model, m.data, m.tcp[name], pin.LOCAL_WORLD_ALIGNED) if nb
+             else m.jacobian(q_full, name))[:, m.arm_v[name]]
+        qd_hand = self._k("damped_pinv_mv", J, J @ J.T, float(s.damping_lambda_sq), tw) if nb else None
+        if qd_hand is None:
+            qd_hand = _damped_pinv(J, s.damping_lambda_sq) @ tw       # the hand's motion in joint space
         e0 = qa - q_cmd                                                # the gap to the solution, per joint
         scale, v_lim = 1.0, math.nan
+        tail = None
         if s.walk == "anvil":
             # Anvil's walk: along the line to the solution, every joint origin's chord within (hand speed + floor) dt,
             # then one uniform scale for the joint speed caps and the TCP speed
@@ -863,7 +1113,7 @@ class IkController(QPController):
             if step_norm > 1e-12:
                 p_s = p_cmd + lam * ex[:3]
                 R_s = pin.exp3(lam * ex[3:]) @ R_cmd
-                st = solve_step(m, snap.base, arms, name, p_s, R_s, s, step_norm, p_cmd, R_cmd)
+                st = solve_step(m, snap.base, arms, name, p_s, R_s, s, step_norm, p_cmd, R_cmd, core=self.core)
                 dqh = st.q - q_cmd
             # the elbow's pull: exact null space of J at the command (the hand unmoved to first order), a joint on its
             # range that it pushes further fixed (the null space re-taken without it)
@@ -871,7 +1121,9 @@ class IkController(QPController):
             free = np.ones(n, bool)
             pull = c * e0
             if s.limit_mode == "smooth" and np.any(pull):
-                dqn = _null_pull(J, pull, q_cmd, lo, hi, s.limit_margin)
+                dqn = self._k("null_pull", J, pull, q_cmd, lo, hi, float(s.limit_margin), PINV_RCOND) if nb else None
+                if dqn is None:
+                    dqn = _null_pull(J, pull, q_cmd, lo, hi, s.limit_margin)
                 free[:] = False                                        # the hold loop below is hold mode's
             for _ in range(n if free.any() else 0):
                 if not free.any() or not np.any(pull[free]):
@@ -890,26 +1142,36 @@ class IkController(QPController):
                 "residual": math.hypot(st.residual_m, w * st.residual_rad) if st else 0.0,
                 "dq": float(np.max(np.abs(dqh)))}
             # the hand first (its own uniform scale), the elbow's pull only in the headroom left (never slows the hand)
-            lims = self._step_limits(name, e, q_cmd, dt)
-            scale = self._uniform_scale(name, e, q_cmd, dqh, dt, lims)
-            dq = scale * dqh
-            if np.any(dqn):
-                dq = dq + self._headroom(dq, dqn, lims) * dqn
+            tail = self._step_tail_c(name, e, q_cmd, dqh, dqn, dt) if nb else None   # all of it to the range clip
+            if tail is None:
+                lims = self._step_limits(name, e, q_cmd, dt)
+                scale = self._uniform_scale(name, e, q_cmd, dqh, dt, lims)
+                dq = scale * dqh
+                if np.any(dqn):
+                    dq = dq + self._headroom(dq, dqn, lims) * dqn
         limited = "none"
-        lw = self._lead_window(name, e, dt)                            # the backstop (the scale already keeps
-        if lw is not None:                                             # the hand's step and the pull inside it)
-            lo_d, hi_d, ld = lw
-            dq_c = _clip(dq, lo_d, hi_d)
-            if np.any(np.abs(dq_c - dq) > 1e-9 * dt):
+        if tail is not None:
+            dq, scale, bound, ld = tail
+            if bound:
                 limited = "lead"
                 diag["lead_binding"] = True
-            dq = dq_c
-            diag.setdefault("lead", {})[name] = {k: [float(v) for v in vv] for k, vv in ld.items()}
-        lo, hi = m.arm_limits(name)
-        if s.limit_mode == "smooth":                                     # the damper: a step covers at most LIMIT_GAIN
-            dq = _clip(dq, -LIMIT_GAIN * np.maximum(q_cmd - lo, 0.0),  # of the room left (continuous in q; the
-                      LIMIT_GAIN * np.maximum(hi - q_cmd, 0.0))          # cost has already eased it off)
-        dq = _clip(q_cmd + dq, lo, hi) - q_cmd
+            if ld is not None:
+                diag.setdefault("lead", {})[name] = ld
+        else:
+            lw = self._lead_window(name, e, dt)                        # the backstop (the scale already keeps
+            if lw is not None:                                         # the hand's step and the pull inside it)
+                lo_d, hi_d, ld = lw
+                dq_c = _clip(dq, lo_d, hi_d)
+                if np.any(np.abs(dq_c - dq) > 1e-9 * dt):
+                    limited = "lead"
+                    diag["lead_binding"] = True
+                dq = dq_c
+                diag.setdefault("lead", {})[name] = {k: [float(v) for v in vv] for k, vv in ld.items()}
+            lo, hi = m.arm_limits(name)
+            if s.limit_mode == "smooth":                                 # the damper: a step covers at most LIMIT_GAIN
+                dq = _clip(dq, -LIMIT_GAIN * np.maximum(q_cmd - lo, 0.0),  # of the room left (continuous in q; the
+                          LIMIT_GAIN * np.maximum(hi - q_cmd, 0.0))      # cost has already eased it off)
+            dq = _clip(q_cmd + dq, lo, hi) - q_cmd
         if r.at_limit and limited == "none":
             limited = "joint_limit"
         if not r.converged:

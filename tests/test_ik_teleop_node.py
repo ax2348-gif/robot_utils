@@ -309,6 +309,17 @@ def test_settings_doc_defaults_and_notes(iknode):
     assert d["arms"]["arm"]["dof"] == 6 and len(d["arms"]["arm"]["lo"]) == 6
     st = iknode.node.state_dict()
     assert st["controller"] == "ik_teleop" and st["ik"]["elbow_mode"] == "anvil"
+    core = st["controller_info"]                     # which numeric path runs (control.Core.info): numba if it imports
+    assert st["ik"]["core"] == core and core["core"] == ("numba" if _has_numba() else "numpy"), core
+    assert core["core"] == "numba" and core["fallbacks"] == 0 or core["why"]
+
+
+def _has_numba() -> bool:
+    try:
+        import numba  # noqa: F401
+        return True
+    except ImportError:
+        return False
 
 
 def test_settings_apply_persist_and_load(iknode, model, tmp_path):
@@ -392,7 +403,9 @@ def test_the_control_process_controller_is_configured(model, tmp_path):
         assert pub["elbow_mode"] == "anvil" and pub["floor"] == 0.07
         assert httpx.post(url + "/ik/settings", json={"floor": -1}, timeout=10).status_code == 422
         assert node.set_ctl_settings({})["floor"] == 0.07
-        assert httpx.get(url + "/state", timeout=10).json()["ik"]["elbow_mode"] == "anvil"
+        st = httpx.get(url + "/state", timeout=10).json()
+        assert st["ik"]["elbow_mode"] == "anvil"
+        assert st["controller_info"]["core"] in ("numba", "numpy") and st["ik"]["core"] == st["controller_info"]
     finally:
         stop((srv, th), (asrv, ath))
         arm.close()

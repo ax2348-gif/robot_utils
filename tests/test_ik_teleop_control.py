@@ -864,9 +864,10 @@ def test_feedforward_fade_counts_every_rotation_axis_alike(wmodel):
     assert 0.4 < out["both"] < 0.6, out              # 0.06 + 0.2 x 0.2026 = 0.10 m/s: about half (ff_mid)
 
 
-def _replay(m, settings, far, ticks=400):
-    """The controller in the Rig on a moving target (out of reach by ``far`` m along x): every tick's output."""
-    r = Rig(m, settings, q0=[0.1, 0.2, 0.0, 1.2, 0.1, 0.2, 0.0])
+def _replay(m, settings, far, ticks=400, lag=None, rig=None):
+    """The controller in the Rig on a moving target (out of reach by ``far`` m along x): every tick's output. ``lag``:
+    the Rig's lagging arm (the lead window binds); ``rig``: that Rig instead of a new one."""
+    r = rig or Rig(m, settings, q0=[0.1, 0.2, 0.0, 1.2, 0.1, 0.2, 0.0], lag=lag)
     T0 = {e: r.tcp(e) for e in m.ees}
     outs = []
     for _ in range(ticks):
@@ -890,6 +891,7 @@ def test_numpy_stand_ins_are_bit_identical(wmodel, monkeypatch, over, far):
     reach and out of it, each limit mode and walk, both elbow modes)."""
     from robot_utils.nodes.ik_teleop import control
     from robot_utils.nodes.wbc.model import WbcModel
+    _pure_path(monkeypatch)                     # the stand-ins are the pure path's (the compiled core has its own)
     s = IkSettings().updated({"max_iterations": 10, **over})
     fast = _replay(wmodel, s, far)
     monkeypatch.setattr(control, "_clip", np.clip)
@@ -922,3 +924,119 @@ def test_stand_ins_match_numpy_on_edge_values():
         assert _allclose(a, b, 1e-12) == np.allclose(a, b, atol=1e-12)
     assert np.isnan(_clip(np.array([np.nan]), 0.0, 1.0)[0]) and np.isnan(np.clip(np.array([np.nan]), 0.0, 1.0)[0])
     assert float(_clip(1.7, -1.0, 1.0)) == float(np.clip(1.7, -1.0, 1.0))
+
+
+# -- the compiled core (nbcore: numba, optional) ------------------------------------------------------------------
+
+
+def _pure_path(monkeypatch):
+    """Controllers built from here on run the pure path (as without numba)."""
+    from robot_utils.nodes.ik_teleop import control
+    monkeypatch.setattr(control, "load_core", lambda: control.Core(None, {"core": "numpy", "why": "the test"}))
+
+
+@pytest.mark.parametrize("over", [{}, {"max_iterations": 10, "step_ik_iters": 8}, {"elbow_mode": "humanlike"},
+                                  {"limit_mode": "hold", "walk": "anvil"}, {"preset": "anvil"},
+                                  {"rot_weight": 1.0, "walk_acc_scale": 0, "limit_damping": 4, "step_tube": 0.003}])
+@pytest.mark.parametrize("far, lag", [(0.0, None), (0.5, None), (0.15, (0.05, 2.0))])
+def test_compiled_core_is_bit_identical(wmodel, monkeypatch, over, far, lag):
+    """numba's core (nbcore) gives the controller's outputs bit for bit as the pure path, over replays on moving
+    targets in reach, out of it, and at its edge with a lagging arm (the lead window binds), each limit mode, walk,
+    elbow mode and some settings (ints where floats go: no new types); no kernel failed (the pure path's fallback)
+    and none compiled in a tick (each was compiled or loaded at construction)."""
+    pytest.importorskip("numba")
+    from robot_utils.nodes.ik_teleop import control
+    s = IkSettings().updated(over)
+    r = Rig(wmodel, s, q0=[0.1, 0.2, 0.0, 1.2, 0.1, 0.2, 0.0], lag=lag)
+    assert r.ctl.info["core"] == "numba", r.ctl.info
+    ks = r.ctl.core.k.KERNELS
+    sigs = [list(k.signatures) for k in ks]
+    fast = _replay(wmodel, s, far, rig=r)
+    assert r.ctl.info["fallbacks"] == 0, r.ctl.info
+    assert [list(k.signatures) for k in ks] == sigs
+    _pure_path(monkeypatch)
+    ref = _replay(wmodel, s, far, lag=lag)
+    assert control.load_core().k is None
+    assert np.isfinite(ref).all() and np.array_equal(fast, ref)
+
+
+def test_compiled_solves_are_the_pure_ones(wmodel):
+    """solve_ik / solve_step with the core: the same IkResult as without, in and out of reach, near the joint ranges
+    (random seeds over the whole range), with a lean (the pure path: not compiled) and without."""
+    pytest.importorskip("numba")
+    from robot_utils.nodes.ik_teleop.control import solve_step
+    core = Rig(wmodel).ctl.core
+    assert core.k is not None
+    s = IkSettings()
+    rng = np.random.default_rng(3)
+    for _ in range(60):
+        ee = str(rng.choice(list(wmodel.ees)))
+        lo, hi = wmodel.arm_limits(ee)
+        arms = {e: lo + rng.random(7) * (hi - lo) for e in wmodel.ees}
+        base = tuple(rng.normal(size=3) * 0.3)
+        T0 = wmodel.fk(wmodel.config(base, arms), ee)
+        p0, R0 = np.array(T0.translation), np.array(T0.rotation)
+        d = rng.normal(size=3)
+        p = p0 + d * (rng.choice([0.01, 0.1, 0.8]) / np.linalg.norm(d))
+        R = pin.exp3(rng.normal(size=3) * 0.5) @ R0
+        for lean in (False, True):
+            a = solve_ik(wmodel, base, arms, ee, p, R, s, np.zeros(7), lean=lean)
+            b = solve_ik(wmodel, base, arms, ee, p, R, s, np.zeros(7), lean=lean, core=core)
+            assert np.array_equal(a.q, b.q) and (a.iterations, a.converged, a.residual_m, a.residual_rad) == \
+                (b.iterations, b.converged, b.residual_m, b.residual_rad)
+        lam = rng.random()
+        ps, Rs = p0 + lam * (p - p0), pin.exp3(lam * pin.log3(R @ R0.T)) @ R0
+        a = solve_step(wmodel, base, arms, ee, ps, Rs, s, 0.05, p0, R0)
+        b = solve_step(wmodel, base, arms, ee, ps, Rs, s, 0.05, p0, R0, core=core)
+        assert np.array_equal(a.q, b.q) and (a.iterations, a.converged, a.residual_m, a.residual_rad, a.at_limit) == \
+            (b.iterations, b.converged, b.residual_m, b.residual_rad, b.at_limit)
+    assert core.info["fallbacks"] == 0
+
+
+def test_without_numba_the_pure_path_runs(wmodel, monkeypatch):
+    """numba missing: the controller runs the pure path and says so (/state controller_info)."""
+    import sys
+    monkeypatch.setitem(sys.modules, "numba", None)          # import numba: ImportError
+    r = Rig(wmodel)
+    assert r.ctl.info["core"] == "numpy" and "no numba" in r.ctl.info["why"]
+    T0 = r.tcp("arm_right")
+    for _ in range(5):
+        r.step({"arm_right": (T0.translation + [0.05, 0, 0], T0.rotation), "arm_left": None})
+    assert np.any(r.outs[-1].dq["arm_right"])
+
+
+def test_a_core_that_differs_or_fails_is_turned_off(wmodel, monkeypatch):
+    """The construction's check: a core whose results differ in the last bit, or a kernel that raises (numba's linalg
+    without scipy), leaves the controller on the pure path with the reason."""
+    pytest.importorskip("numba")
+    from types import SimpleNamespace
+
+    from robot_utils.nodes.ik_teleop import control, nbcore
+    kern = {k: getattr(nbcore, k) for k in dir(nbcore) if not k.startswith("__")}
+
+    def boom(*a):
+        raise RuntimeError("scipy 0.16+ is required for linear algebra")
+    for name, fake, why in (("stepped", lambda *a: nbcore.stepped(*a) * (1 + 1e-15), "not bit-identical"),
+                            ("null_pull", boom, "a kernel failed: RuntimeError: scipy")):
+        k = SimpleNamespace(**{**kern, name: fake})
+        monkeypatch.setattr(control, "load_core", lambda k=k: control.Core(k, {"core": "numba", "fallbacks": 0}))
+        info = Rig(wmodel).ctl.info
+        assert info["core"] == "numpy" and why in info["why"], info
+
+
+def test_a_kernel_failing_in_a_tick_falls_back_to_the_same_result(wmodel, monkeypatch):
+    """A kernel raising in a tick (a type it was not compiled for): that step runs the pure path, the output is the
+    same, ``fallbacks`` counts it."""
+    pytest.importorskip("numba")
+    from types import SimpleNamespace
+    r = Rig(wmodel, q0=[0.1, 0.2, 0.0, 1.2, 0.1, 0.2, 0.0])
+    k = r.ctl.core.k
+
+    def boom(*a):
+        raise TypeError("No matching definition for argument type(s)")
+    r.ctl.core.k = SimpleNamespace(**{**{n: getattr(k, n) for n in dir(k) if not n.startswith("__")},
+                                      "step_tail": boom, "stepped": boom})
+    fast = _replay(wmodel, IkSettings(), 0.3, ticks=60, rig=r)
+    assert r.ctl.info["fallbacks"] >= 60 and "No matching definition" in r.ctl.info["last_fallback"]
+    _pure_path(monkeypatch)
+    assert np.array_equal(fast, _replay(wmodel, IkSettings(), 0.3, ticks=60))
