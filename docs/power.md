@@ -304,8 +304,8 @@ to be deliberate.
         shutdown), and the cut comes after the shutdown has finished. It acts only on `poweroff`: a **reboot**,
         `halt` or `kexec` never touches the UPS. It writes only when the HAT answers with its ID (0x00 = 0x0a).
       - **The node**, only while the hook is not installed: it writes the trigger before `systemctl poweroff`, as
-        it always did. The cut then can land in the middle of the shutdown: in all three node shutdowns of
-        2026-11-24, 11-28 and 12-01, the node was still logging 33-44 s after writing it.
+        it always did. A shutdown that takes longer than ~30 s is then cut short (the three node shutdowns of
+        2026-11-24, 11-28 and 12-01 finished ~5 s after the write: their journals end with "Journal stopped").
 
       The node decides at the power-off (it checks for the hook then), so installing the hook needs no restart.
       `/state` `shutdown.ups_cut` and the page's confirm step say which applies.
@@ -316,10 +316,21 @@ raises. Only `__main__` passes the real `system_power_off(ups)`, and only withou
 power off". Tests inject fakes and fail on any subprocess call.
 
 **After the cut.** Waveshare: after the trigger the HAT "detect[s] the charging port after 60s. If it is charged,
-it will automatically reboot". On this robot (the UPS log, 1 Hz, and the audit log), with the charging input
-present and unchanged throughout: 11-24 (pack 46 %, charging) it was back about 4 min after the cut; 11-28 and 12-01
-(pack full) it stayed off for 2.7 days and 27 h, until someone turned it on. So a restart is not simply "input
-present"; whether it needs the input to appear (an edge), or the pack to be charging, is not yet tested.
+it will automatically reboot". On this robot, the charging input present and unchanged each time (boot times are
+each boot's clock-sync time minus its uptime then: the Pi has no RTC, so a boot's early timestamps, journal and
+power log alike, carry the last shutdown's time until the clock syncs):
+
+| power-off | 0x55 written | halted | next boot | |
+|---|---|---|---|---|
+| 2026-11-24, node (low voltage, pack 46 %) | 20:14:42 | 20:14:46 | 20:18:55 | 4 min 13 s |
+| 2026-11-28, node (pack full) | 01:54:51 | 01:54:56 | 11-30 21:15:52 | 2.8 days |
+| 2026-12-01, node (pack full) | 02:47:33 | 02:47:38 | 12-02 05:21:18 | 26.5 h |
+| 2026-12-10, hook (pack full) | ~20:54:33 | 20:54:33 | 20:55:51 | 78 s |
+
+The hook's power-off cut at ~30 s and came back ~60 s after the write, as Waveshare describes. Why the node's
+didn't is open: the node went on polling the HAT (its block read covers 0x01) for the few seconds between its write
+and the halt, which may cancel the pending power-off (not documented); a halted Pi left on power stays off until its
+power button is pressed.
 
 **Identity.** Requests through nginx carry `X-Forwarded-For`. The node takes the **last** hop,
 which is the address nginx itself saw. Earlier hops come from the client and can be forged. The

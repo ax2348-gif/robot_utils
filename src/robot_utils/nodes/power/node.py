@@ -92,8 +92,8 @@ def estop_robot(config: Optional[str] = None, exclude: tuple = ()) -> list[dict]
 
 # The systemd-shutdown hook (deploy/power/robot-ups-poweroff, installed by deploy/power/install.sh): the last step of
 # every power-off arms the UPS HAT, after every service has stopped. Without it the node arms the HAT itself before
-# `systemctl poweroff`, and the cut ~30 s later can land mid-shutdown (it did in all three node shutdowns,
-# 2026-11-24..12-01: the node still logged 33-44 s after arming).
+# `systemctl poweroff`: the cut ~30 s later lands mid-shutdown if the shutdown takes longer than that (the three
+# node shutdowns of 2026-11-24..12-01 finished ~5 s after arming).
 UPS_HOOK = Path("/usr/lib/systemd/system-shutdown/robot-ups-poweroff")
 
 
@@ -126,7 +126,7 @@ def system_power_off(ups, hook: Path = UPS_HOOK) -> Callable[[], str]:
                                "systemctl poweroff failed: " + (done.stderr.strip() or f"exit {done.returncode}"))
         if by == "hook":
             return "systemctl poweroff; the shutdown hook arms the UPS at its end"
-        return ("UPS armed by the node (no shutdown hook: the cut may land mid-shutdown), systemctl poweroff"
+        return ("UPS armed by the node (no shutdown hook: a shutdown over ~30 s is cut short), systemctl poweroff"
                 if armed else "systemctl poweroff (the UPS could not be armed)")
     return power_off
 
