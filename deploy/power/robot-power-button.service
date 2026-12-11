@@ -1,0 +1,13 @@
+# The Pi 5's power button: a short press is a clean power-off (robot_utils deploy/power/robot-power-button; installed
+# by deploy/power/install.sh as /etc/systemd/system/robot-power-button.service; docs/power.md, "Shutdown").
+[Unit]
+Description=Pi 5 power button: a short press is a clean power-off
+After=systemd-udevd.service
+
+[Service]
+ExecStart=/usr/local/sbin/robot-power-button
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

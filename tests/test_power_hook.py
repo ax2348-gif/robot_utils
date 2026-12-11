@@ -48,18 +48,47 @@ def test_a_failed_write_never_fails_the_shutdown(tmp_path):
     assert code == 0 and calls[-1] == "i2cset -y 1 0x2d 0x01 0x55"
 
 
-def test_power_key_config_and_its_install():
-    """The Pi 5's power button: a short press powers off through logind even while GNOME holds the power key; the
-    installer puts the drop-in in place and reloads logind (no reboot), and --remove takes it out again."""
-    import configparser
+BUTTON = HOOK.parent / "robot-power-button"
+
+
+def press(f, t0, held, code=116):
+    """One key press as struct input_event records: down at t0, up at t0 + held (EV_KEY)."""
+    import struct
+    ev = struct.Struct("llHHi")
+    for t, value in ((t0, 1), (t0 + held, 0)):
+        f.write(ev.pack(int(t), int(round((t - int(t)) * 1e6)), 1, code, value))
+        f.write(ev.pack(int(t), int(round((t - int(t)) * 1e6)), 0, 0, 0))      # EV_SYN between, ignored
+
+
+def run_button(tmp_path, presses):
+    import sys
+    dev, ran = tmp_path / "events", tmp_path / "ran"
+    with open(dev, "wb") as f:
+        for args in presses:
+            press(f, *args)
+    r = subprocess.run([sys.executable, str(BUTTON), str(dev), sys.executable, "-c",
+                        f"open({str(ran)!r}, 'a').write('poweroff\\n')"], capture_output=True, text=True, timeout=20)
+    assert r.returncode == 0, r.stderr
+    return (ran.read_text().split() if ran.exists() else []), r.stdout
+
+
+def test_power_button_short_press_powers_off(tmp_path):
+    ran, out = run_button(tmp_path, [(100.0, 0.3)])
+    assert ran == ["poweroff"] and "pressed short" in out
+
+
+def test_power_button_long_press_and_other_keys_do_nothing(tmp_path):
+    ran, out = run_button(tmp_path, [(100.0, 3.0), (200.0, 0.2, 115)])          # held 3 s; KEY_VOLUMEUP
+    assert ran == [] and "held 3.00 s" in out
+
+
+def test_power_button_service_and_install():
     d = HOOK.parent
-    cfg = configparser.ConfigParser()
-    cfg.optionxform = str
-    cfg.read(d / "60-robot-power-key.conf")
-    assert dict(cfg["Login"]) == {"HandlePowerKey": "poweroff", "PowerKeyIgnoreInhibited": "yes"}
+    assert os.access(BUTTON, os.X_OK) and BUTTON.read_text().startswith("#!/usr/bin/python3")
+    unit = (d / "robot-power-button.service").read_text()
+    assert "ExecStart=/usr/local/sbin/robot-power-button" in unit and "WantedBy=multi-user.target" in unit
     inst = (d / "install.sh").read_text()
-    target = "/etc/systemd/logind.conf.d/60-robot-power-key.conf"
-    assert f'"$D/60-robot-power-key.conf" {target}' in inst
-    code = [ln.strip() for ln in inst.splitlines() if not ln.lstrip().startswith("#")]
-    assert code.count("systemctl reload systemd-logind") == 2          # install and --remove
-    assert target in inst.split('if [ "${1:-}" = "--remove" ]')[1].split("fi\n")[0]
+    assert '"$D/robot-power-button" /usr/local/sbin/robot-power-button' in inst
+    assert "systemctl enable --now robot-power-button.service" in inst
+    assert "rm -f /etc/systemd/logind.conf.d/60-robot-power-key.conf" in inst      # 13b2d00's drop-in is removed
+    assert not (d / "60-robot-power-key.conf").exists()
