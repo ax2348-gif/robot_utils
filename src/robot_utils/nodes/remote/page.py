@@ -57,7 +57,7 @@ canvas.view{width:180px;height:180px}
     <figure><canvas class="view" id="pad" width="360" height="360"></canvas>
       <figcaption>drive (up = forward, right = strafe right)</figcaption></figure>
     <figure><canvas id="yawbar" width="360" height="80" style="width:180px;height:40px"></canvas>
-      <figcaption>yaw rate (right = clockwise)</figcaption></figure>
+      <figcaption id="yawcap">yaw (right = clockwise)</figcaption></figure>
     <div class="kv" id="ckv"></div>
   </div>
 </div>
@@ -69,6 +69,7 @@ canvas.view{width:180px;height:180px}
     <label>controller <input id="dctl" size="12"></label>
     <label>max speed <input id="dspeed" type="number" step="0.05" min="0.05" max="1" style="width:5em"> m/s</label>
     <label>max turn <input id="domega" type="number" step="0.05" min="0.05" max="2" style="width:5em"> rad/s</label>
+    <label>yaw <select id="dyaw"><option value="angle">angle (1:1)</option><option value="rate">rate</option></select></label>
     <button class="ru" id="dsave">Save</button><span class="ru-muted" id="dmsg"></span>
   </div>
   <div class="kv" id="dkv" style="margin-top:8px"></div>
@@ -139,6 +140,7 @@ async function postDrive(body){
   catch(e){ $("#dmsg").textContent = e.message; }
 }
 $("#dauto").onchange = e => postDrive({auto_drive: e.target.checked});
+$("#dyaw").onchange = e => postDrive({yaw_mode: e.target.value});
 $("#dsave").onclick = () => postDrive({controller: $("#dctl").value.trim(), max_speed: +$("#dspeed").value,
                                        max_omega: +$("#domega").value});
 function render(st){
@@ -172,7 +174,7 @@ function render(st){
     ["write → lit (echo)", st.latency.n ? `last ${st.latency.last_ms} ms · p50 ${st.latency.p50_ms} · p95 ${st.latency.p95_ms} · max ${st.latency.max_ms} ms (${st.latency.n})` : "–"],
     ["in flight", `${st.latency.in_flight} now · ${st.latency.in_flight_max} max`]]);
   drawOrientation(st.orientation);
-  drawClutch(st.clutch);
+  drawClutch(st.clutch, st.drive);
   drawDrive(st.drive);
   $("#log").replaceChildren(...st.events.slice().reverse().map(e => el("div", {className: e.level,
     textContent: tod(e.wall) + "  " + e.msg})));
@@ -209,7 +211,8 @@ function drawOrientation(o){
     ["face", g[2] >= 0 ? "up" : "down"], ["yaw (raw)", deg(o.yaw)],
     ["gravity (body)", o.gravity.map(v => v.toFixed(2)).join(", ")], ["updates", o.updates]]);
 }
-function drawClutch(cl){
+function drawClutch(cl, dv){
+  const angle = !dv || dv.config.yaw_mode === "angle";
   const cmd = cl.command, on = cl.engaged && cmd, rule = css("--rule"), live = css("--live"), muted = css("--muted");
   $("#clutch").className = "ru-card" + (on ? "" : " off");
   $("#cstat").textContent = on ? "engaged" : "not engaged — no command";
@@ -233,10 +236,14 @@ function drawClutch(cl){
   c.clearRect(0, 0, BW, BH);
   c.strokeStyle = rule; c.lineWidth = 2; c.strokeRect(10, 20, BW - 20, BH - 40);
   c.beginPath(); c.moveTo(bm, 10); c.lineTo(bm, BH - 10); c.stroke();
-  if (on && cmd.wz){ c.fillStyle = live; const w = -cmd.wz * (bm - 10); c.fillRect(Math.min(bm, bm + w), 22, Math.abs(w), BH - 44); }
+  // angle: the turn since the press, full bar = half a turn; rate: the yaw-rate command
+  const yv = !on ? 0 : angle ? Math.max(-1, Math.min(1, cmd.angles.yaw / Math.PI)) : cmd.wz;
+  if (yv){ c.fillStyle = live; const w = -yv * (bm - 10); c.fillRect(Math.min(bm, bm + w), 22, Math.abs(w), BH - 44); }
+  $("#yawcap").textContent = angle ? "yaw angle: the turn since the press, 1:1 (right = clockwise)"
+                                   : "yaw rate (right = clockwise)";
   const pct = v => on ? (v * 100).toFixed(0) + " %" : "–";
   kv($("#ckv"), [["forward (vx)", pct(on && cmd.vx)], ["left (vy)", pct(on && cmd.vy)],
-    ["yaw rate (wz, ccw)", pct(on && cmd.wz)],
+    angle ? ["yaw (turn, ccw)", on ? deg(cmd.angles.yaw) : "–"] : ["yaw rate (wz, ccw)", pct(on && cmd.wz)],
     ["tilt fwd / right", on ? deg(cmd.angles.tilt_fwd) + " / " + deg(cmd.angles.tilt_right) : "–"],
     ["turned", on ? deg(cmd.angles.yaw) : "–"]]);
 }
@@ -246,12 +253,15 @@ function drawDrive(dv){
   $("#dstat").textContent = dv.status + (dv.reason ? ": " + dv.reason : "");
   $("#dstat").className = "ru-pill " + (dv.status === "driving" ? "ru-ok" : dv.status === "refused" ? "ru-warn" : "");
   $("#dauto").checked = c.auto_drive;
-  if (!dEdited && document.activeElement.tagName !== "INPUT"){
+  if (!dEdited && !["INPUT", "SELECT"].includes(document.activeElement.tagName)){
     $("#dctl").value = c.controller; $("#dspeed").value = c.max_speed; $("#domega").value = c.max_omega;
+    $("#dyaw").value = c.yaw_mode;
   }
   kv($("#dkv"), [["config file", dv.config_file + (dv.config_error ? " (" + dv.config_error + ")" : "")],
     ["controller", k ? `${k.state}${k.parts ? " · " + k.parts.join(", ") : ""} · ${k.armed ? "armed" : "disarmed: " + (k.disarm_reason || "–")}${k.fault ? " · fault: " + k.fault : ""}` : "–"],
-    ["sent", s ? `vx ${s.vx.toFixed(2)} · vy ${s.vy.toFixed(2)} m/s · ω ${s.omega.toFixed(2)} rad/s (arm_seq ${dv.arm_seq}, ${dv.datagrams} datagrams)` : "nothing (not driving)"],
+    ["sent", s ? `vx ${s.vx.toFixed(2)} · vy ${s.vy.toFixed(2)} m/s · ` + (s.yaw_target !== undefined
+      ? `heading turned ${deg(s.turn)} of the remote's ${deg(s.turn_remote)} (ω ff ${s.omega_ff.toFixed(2)} rad/s)`
+      : `ω ${s.omega.toFixed(2)} rad/s`) + ` (arm_seq ${dv.arm_seq}, ${dv.datagrams} datagrams)` : "nothing (not driving)"],
     ["drives / refusals", dv.drives + " / " + dv.refusals]]);
 }
 RU.sse("events", render);

@@ -20,7 +20,8 @@ class DriveIn(BaseModel):
     auto_drive: Optional[bool] = Field(None, description="the clutch leases and enables the controller (base only)")
     controller: Optional[str] = Field(None, description="the controller node: an instance name or URL")
     max_speed: Optional[float] = Field(None, description="m/s at full tilt (body frame)")
-    max_omega: Optional[float] = Field(None, description="rad/s at a full turn")
+    max_omega: Optional[float] = Field(None, description="rad/s: a full turn (rate mode); the heading's top rate (angle)")
+    yaw_mode: Optional[str] = Field(None, description="angle (default: the remote's turn 1:1 onto the robot's) or rate")
 
 
 class GridIn(BaseModel):

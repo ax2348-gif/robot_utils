@@ -336,24 +336,27 @@ class QPController(Controller):
         x, y, yaw = snap.base
         p_ref = yaw_ref = v_ref = None
         tol_p = tol_y = 0.0
+        a = snap.hint_age
+        kff = 1.0 if a <= cfg.ff_timeout else max(0.0, 1.0 - (a - cfg.ff_timeout) / cfg.ff_timeout)
+
+        def heading():
+            hh = h.target_heading
+            yt = hh.yaw
+            if hh.face is not None:
+                tgt = snap.ees[hh.face].target if hh.face in snap.ees else None
+                yt = None if tgt is None else math.atan2(tgt.p[1] - y, tgt.p[0] - x) - m.mount_yaw.get(hh.face, 0.0)
+            elif hh.point is not None:
+                yt = math.atan2(hh.point[1] - y, hh.point[0] - x) - next(iter(m.mount_yaw.values()), 0.0)
+            return yt, hh.tol, kff * hh.omega
+
         if h.mode == "hint":
-            a = snap.hint_age
-            kff = 1.0 if a <= cfg.ff_timeout else max(0.0, 1.0 - (a - cfg.ff_timeout) / cfg.ff_timeout)
             v_ref = np.zeros(3)
             if h.target_pose is not None:
                 tp = h.target_pose
                 p_ref, tol_p = np.array([tp.x, tp.y]), tp.tol
                 v_ref[:2] = kff * np.array([tp.vx, tp.vy])
             if h.target_heading is not None:
-                hh = h.target_heading
-                yt = hh.yaw
-                if hh.face is not None:
-                    tgt = snap.ees[hh.face].target if hh.face in snap.ees else None
-                    yt = None if tgt is None else math.atan2(tgt.p[1] - y, tgt.p[0] - x) - m.mount_yaw.get(hh.face, 0.0)
-                elif hh.point is not None:
-                    yt = math.atan2(hh.point[1] - y, hh.point[0] - x) - next(iter(m.mount_yaw.values()), 0.0)
-                yaw_ref, tol_y = yt, hh.tol
-                v_ref[2] = kff * hh.omega
+                yaw_ref, tol_y, v_ref[2] = heading()
         elif h.mode == "commanded":
             if h.velocity is not None:
                 v_ref = np.zeros(3)
@@ -363,6 +366,8 @@ class QPController(Controller):
                     if v.frame != "world":
                         c, s_ = math.cos(yaw), math.sin(yaw)
                         v_ref[:2] = [c * v.vx - s_ * v.vy, s_ * v.vx + c * v.vy]
+                    if h.target_heading is not None:   # a heading with the velocity: the yaw by angle, not rate
+                        yaw_ref, tol_y, v_ref[2] = heading()
             elif h.pose is not None:
                 p_ref, yaw_ref, v_ref = np.array([h.pose.x, h.pose.y]), h.pose.yaw, np.zeros(3)
         return p_ref, yaw_ref, v_ref, tol_p, tol_y

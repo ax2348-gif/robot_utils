@@ -192,6 +192,28 @@ def test_base_only_enable_drives_the_swerve_alone(world, kind, tmp_path):
         dx, dy = b1["xyz"][0] - b0["xyz"][0], b1["xyz"][1] - b0["xyz"][1]
         fwd, side = c * dx + s_ * dy, -s_ * dx + c * dy
         assert fwd > 0.15 and abs(side) < 0.05, (fwd, side)       # forward, in the base frame
+        # a commanded velocity with a heading: the yaw by angle (the remote's angle mode): turn 0.5 rad, hold it
+        yaw_est = httpx.get(url + "/state").json()["latest"]["base_yaw"]
+        w1 = world.world.base_state()["rpy"][2]
+        t_end = time.monotonic() + 3.0
+        while time.monotonic() < t_end:
+            seq += 1
+            udp.sendto(json.dumps({"type": "target", "session": s["session"], "seq": seq, "t": None,
+                                   "armed": True, "arm_seq": aseq, "ees": {},
+                                   "base": {"mode": "commanded",
+                                            "velocity": {"vx": 0.0, "vy": 0.0, "omega": 0.0, "frame": "base",
+                                                         "ttl": 0.3},
+                                            "target": {"heading": {"yaw": yaw_est + 0.5, "frame": "world",
+                                                                   "tol": 0.02}}}}).encode(),
+                       ("127.0.0.1", s["udp_port"]))
+            time.sleep(0.02)
+        turned = (world.world.base_state()["rpy"][2] - w1 + math.pi) % (2 * math.pi) - math.pi
+        est_turned = httpx.get(url + "/state").json()["latest"]["base_yaw"] - yaw_est
+        # to the heading, and held there; measured (4 runs): the estimator's yaw settles 0.044 rad short with the QP,
+        # 0.025 with ik_wbc (the heading's tol plus the base's smallest turn), the world 0.01-0.02 rad further
+        assert 0.40 < turned < 0.52 and 0.42 < est_turned < 0.52, (turned, est_turned)
+        st = httpx.get(url + "/state").json()
+        assert st["fault"] is None and st["armed"], st["disarm_reason"]
         assert httpx.post(url + "/disable", headers=h).status_code == 200
         wait_for(lambda: not sw.enabled and sw.lease.info is None)   # disable: the swerve released (it coasts)
     finally:
@@ -273,6 +295,15 @@ def test_the_remote_drives_the_base_through_ik_wbc(world, tmp_path):
         dx, dy = b2["xyz"][0] - b1["xyz"][0], b2["xyz"][1] - b1["xyz"][1]
         fwd, side = c * dx + s_ * dy, -s_ * dx + c * dy
         assert fwd > 0.15 and abs(side) < 0.05, (fwd, side, remote.state()["drive"])
+        dyaw = (b2["rpy"][2] - b1["rpy"][2] + math.pi) % (2 * math.pi) - math.pi
+        assert abs(dyaw) < 0.03, dyaw                            # angle mode: the heading held while driving
+        a30 = math.radians(30) / 2                               # level again, turned 30 deg counter-clockwise
+        os.write(w, quat(cl.qmul((math.cos(a30), 0.0, 0.0, math.sin(a30)), q0)) + syn)
+        time.sleep(3.0)                                          # held still: the robot follows to 30 deg, stops
+        b3 = world.world.base_state()
+        dyaw = (b3["rpy"][2] - b2["rpy"][2] + math.pi) % (2 * math.pi) - math.pi
+        assert abs(dyaw - math.radians(30)) < math.radians(4), (math.degrees(dyaw), remote.state()["drive"]["sent"])
+        assert math.hypot(b3["xyz"][0] - b2["xyz"][0], b3["xyz"][1] - b2["xyz"][1]) < 0.1   # level: little drift
         os.write(w, EV.pack(1, 0, rn.EV_KEY, 304, 0) + syn)                           # release: disable, coast
         wait_for(lambda: remote.state()["drive"]["status"] == "idle")
         assert interiors()[-1] == "off" and "refused" not in interiors()

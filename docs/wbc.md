@@ -310,7 +310,10 @@ with; the base 250 mm behind its hint without the velocity, 18 mm with.
 
 `locked` (and a hold, or no base) brakes the base to zero within its rate limit and holds it there: the only modes
 that fix the base velocity. `hint` and `commanded` give the base a **reference** in the same QP as the EE tasks
-("The controller" below): `commanded` a velocity (zero after `ttl`) or a pose (P, capped), `hint` the pose / heading
+("The controller" below): `commanded` a velocity (zero after `ttl`) or a pose (P, capped); a
+commanded velocity with a `target.heading` too takes the yaw by angle: the heading's yaw (P, its `tol`) and its
+`omega` feedforward replace the velocity's `omega` while the velocity is fresh (a remote's yaw angle mode,
+docs/remote_node.md "Driving"), `hint` the pose / heading
 targets with their feedforward; `free` none (the base is regularised toward zero, weakly). A reference is a cost
 weighed against EE tracking, not a priority level: there is **one QP, no second stage**. What keeps the base with
 its reference is the weighting (`w_base_ref` × `arm_vs_base`) and the **bands** (hard, with a penalised slack): the

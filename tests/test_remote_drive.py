@@ -35,9 +35,15 @@ class FakeLink:
             raise RuntimeError(FakeLink.refuse)
         FakeLink.log.append(("start", self.target))
 
-    def send(self, base, armed, arm_seq):
+    yaw = 1.0
+
+    def send(self, base, armed, arm_seq, heading=None):
         self.sent += 1
-        FakeLink.log.append(("send", None if base is None else dict(base), armed, arm_seq))
+        FakeLink.log.append(("send", None if base is None else dict(base), armed, arm_seq,
+                             None if heading is None else dict(heading)))
+
+    def base_yaw(self):
+        return FakeLink.yaw
 
     def state(self):
         return {"enabled": True, "armed": True, "parts": ["base"]}
@@ -51,9 +57,9 @@ class FakeLink:
 
 @pytest.fixture
 def drive(tmp_path):
-    FakeLink.log, FakeLink.refuse = [], None
+    FakeLink.log, FakeLink.refuse, FakeLink.yaw = [], None, 1.0
     p = tmp_path / "remote.yaml"
-    dr.save_config(p, dr.DriveConfig(auto_drive=True, controller="ctl"))
+    dr.save_config(p, dr.DriveConfig(auto_drive=True, controller="ctl", yaw_mode="rate"))
     d = dr.Drive(p, link_factory=FakeLink)
     d.start()
     yield d
@@ -123,8 +129,10 @@ def test_config_is_durable_and_checked(tmp_path):
     assert d.doc()["config"]["auto_drive"] is False          # no file: defaults, auto-drive off
     d.set_config({"auto_drive": True, "max_speed": 0.5, "controller": "ik_wbc"})
     d2 = dr.Drive(p, link_factory=FakeLink)
-    assert d2.doc()["config"] == {"auto_drive": True, "controller": "ik_wbc", "max_speed": 0.5, "max_omega": 0.5}
-    for bad in ({"max_speed": 5}, {"max_omega": 0}, {"auto_drive": "yes"}, {"nope": 1}, {"controller": " "}):
+    assert d2.doc()["config"] == {"auto_drive": True, "controller": "ik_wbc", "yaw_mode": "angle", "max_speed": 0.5,
+                                  "max_omega": 0.5}                  # angle: the default
+    for bad in ({"max_speed": 5}, {"max_omega": 0}, {"auto_drive": "yes"}, {"nope": 1}, {"controller": " "},
+                {"yaw_mode": "spin"}):
         with pytest.raises(ValueError):
             d2.set_config(bad)
     assert dr.Drive(p, link_factory=FakeLink).doc()["config"]["max_speed"] == 0.5   # unchanged by the refusals
@@ -142,7 +150,66 @@ def test_a_config_from_before_the_rename_reads_the_new_names(tmp_path):
 
 
 def test_velocity_caps_the_translation_norm():
-    cfg = dr.DriveConfig(max_speed=0.3, max_omega=0.5)
+    cfg = dr.DriveConfig(max_speed=0.3, max_omega=0.5, yaw_mode="rate")
     v = dr.velocity({"vx": 1.0, "vy": -1.0, "wz": 1.0}, cfg)
     assert math.hypot(v["vx"], v["vy"]) == pytest.approx(0.3) and v["vx"] == pytest.approx(-v["vy"])
     assert v["omega"] == 0.5 and v["ttl"] == dr.TTL_S and v["ttl"] > dr.REPEAT_S
+    assert dr.velocity({"vx": 0, "vy": 0, "wz": 1.0}, dr.DriveConfig())["omega"] == 0.0   # angle: the heading's
+
+
+def turn(yaw):
+    return {"vx": 0.0, "vy": 0.0, "wz": 0.0, "angles": {"yaw": dr.wrap(yaw), "tilt_fwd": 0.0, "tilt_right": 0.0}}
+
+
+@pytest.fixture
+def angle(drive):
+    drive.set_config({"yaw_mode": "angle", "max_omega": 0.5})
+    return drive
+
+
+def headings():
+    return [e[4] for e in sends() if e[2] and e[4] is not None]
+
+
+def test_angle_mode_starts_at_the_robots_yaw_and_follows_the_turn(angle):
+    FakeLink.yaw = 1.0
+    angle.update(turn(0.0), press=1)
+    wait_for(lambda: headings())
+    h = headings()[0]
+    assert h["yaw"] == 1.0 and h["omega"] == 0.0 and h["frame"] == "world"      # exactly the robot's yaw: no motion
+    assert sends()[0][1]["omega"] == 0.0                                        # the velocity carries no yaw rate
+    angle.update(turn(0.3), press=1)                                            # the remote turned 0.3 rad
+    wait_for(lambda: abs(headings()[-1]["yaw"] - 1.3) < 1e-9, 3)                # reached, 1:1
+    ys = [h["yaw"] for h in headings()]
+    assert all(b >= a - 1e-12 for a, b in zip(ys, ys[1:]))                       # monotonic: no overshoot
+    assert max(h["omega"] for h in headings()) <= 0.5 + 1e-9                     # never faster than max_omega
+    t0 = len(headings())
+    time.sleep(0.3)
+    assert headings()[-1]["yaw"] == pytest.approx(1.3) and headings()[-1]["omega"] == 0.0 and len(headings()) > t0
+
+
+def test_angle_mode_unwraps_a_turn_past_half_a_circle(angle):
+    angle.update(turn(0.0), press=1)
+    wait_for(lambda: headings())
+    for k in range(1, 9):                                                       # 0.5 rad steps to 4 rad (> pi)
+        angle.update(turn(0.5 * k), press=1)
+        time.sleep(0.02)
+    wait_for(lambda: abs(headings()[-1]["yaw"] - (1.0 + 4.0)) < 1e-6, 15)       # counted past +pi, never flipped
+    assert angle.doc()["sent"]["turn_remote"] == pytest.approx(4.0)
+
+
+def test_angle_mode_without_a_base_yaw_refuses_the_press(angle):
+    FakeLink.yaw = None
+    angle.update(turn(0.0), press=1)
+    wait_for(lambda: ("stop",) in FakeLink.log)
+    assert not headings() and angle.press_outcome(1) == "refused"
+    FakeLink.yaw = 0.2
+    angle.update(None, press=1)
+    angle.update(turn(0.0), press=2)                                            # the next press tries again
+    wait_for(lambda: headings() and headings()[-1]["yaw"] == 0.2)
+
+
+def test_rate_mode_sends_no_heading(drive):
+    drive.update({"vx": 0.0, "vy": 0.0, "wz": 1.0, "angles": {"yaw": 0.9}}, press=1)
+    wait_for(lambda: sends())
+    assert sends()[-1][4] is None and sends()[-1][1]["omega"] == pytest.approx(0.5)

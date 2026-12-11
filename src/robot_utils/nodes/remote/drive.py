@@ -4,12 +4,16 @@
 With ``auto_drive`` on, a clutch engagement leases the controller, enables it for the base alone
 (``POST /enable {"parts": ["base"]}``: the swerve lease only, no arm), opens a session and arms it with a new
 ``arm_seq``; while engaged every clutch command goes out as a target datagram with no EE targets and a commanded
-base velocity (the unitless command times ``max_speed`` / ``max_omega``, body frame), repeated every REPEAT_S so the
-controller's input never goes stale while the remote is still (its input is event-driven). A release or a link loss
+base velocity (the unitless command times ``max_speed``, body frame), repeated every REPEAT_S so the controller's
+input never goes stale while the remote is still (its input is event-driven). The yaw, by ``yaw_mode``:
+**angle** (default; the Quest's body hint in 1D): a world heading target, the robot's yaw at arming plus the remote's
+turn since the press (unwrapped, 1:1), followed at most at ``max_omega`` (so it never leads the base by more than it
+can turn, and an error never wraps past 180°), its rate as the feedforward: exactly the robot's own yaw at
+engagement; **rate**: the clutch's yaw command times ``max_omega``. A release or a link loss
 is the Quest's X: ``armed: false``, ``POST /disable`` (the base coasts), the lease released. A failed start refuses
 that press only (the page says why); the next press tries again.
 
-The config (``auto_drive``, ``controller``, ``max_speed``, ``max_omega``) is durable: CONFIG_FILE, read at start,
+The config (``auto_drive``, ``controller``, ``yaw_mode``, ``max_speed``, ``max_omega``) is durable: CONFIG_FILE, read at start,
 written on every change; a controller named before the rename (``ik_teleop``, ``wbc``) reads as its new name. The
 node's device thread only calls ``update`` (non-blocking); every request runs on this module's thread.
 """
@@ -36,12 +40,15 @@ REPEAT_S = 0.1              # the latest command again while engaged (the contro
 TTL_S = 0.3                 # the commanded velocity's own expiry in the controller (> REPEAT_S, < its hold_timeout)
 POLL_S = 0.5                # the controller's /state while driving (the page; an enable lost on its side)
 MAX_SPEED_CAP, MAX_OMEGA_CAP = 1.0, 2.0
+YAW_MODES = ("angle", "rate")
+HEADING_TOL, HEADING_WEIGHT = 0.05, 0.5    # the Quest's body hint's (tools/quest_teleop body_frozen Config)
 
 
 @dataclass
 class DriveConfig:
     auto_drive: bool = False
     controller: str = "ik_wbc"             # the controller node's instance name (or URL)
+    yaw_mode: str = "angle"                # angle: the remote's turn mapped 1:1 onto the robot's | rate
     max_speed: float = 0.3                 # m/s at full tilt (body frame; the translation's norm)
     max_omega: float = 0.5                 # rad/s at full turn
 
@@ -50,6 +57,8 @@ class DriveConfig:
             raise ValueError("auto_drive: true or false")
         if not isinstance(self.controller, str) or not self.controller.strip():
             raise ValueError("controller: an instance name or URL")
+        if self.yaw_mode not in YAW_MODES:
+            raise ValueError(f"yaw_mode: one of {', '.join(YAW_MODES)}")
         for k, cap in (("max_speed", MAX_SPEED_CAP), ("max_omega", MAX_OMEGA_CAP)):
             v = getattr(self, k)
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= cap:
@@ -85,7 +94,12 @@ def velocity(cmd: dict, cfg: DriveConfig) -> dict:
     n = math.hypot(vx, vy)
     if n > cfg.max_speed:                      # full tilt on both axes: the norm, not each axis, is the cap
         vx, vy = vx * cfg.max_speed / n, vy * cfg.max_speed / n
-    return {"vx": vx, "vy": vy, "omega": cmd["wz"] * cfg.max_omega, "frame": "base", "ttl": TTL_S}
+    omega = cmd["wz"] * cfg.max_omega if cfg.yaw_mode == "rate" else 0.0   # angle: the heading target's
+    return {"vx": vx, "vy": vy, "omega": omega, "frame": "base", "ttl": TTL_S}
+
+
+def wrap(a: float) -> float:
+    return (a + math.pi) % (2 * math.pi) - math.pi
 
 
 class ControllerLink:
@@ -123,17 +137,24 @@ class ControllerLink:
                                                                                           int(s["udp_port"]))
         return s
 
-    def send(self, base: Optional[dict], armed: bool, arm_seq: int) -> None:
+    def send(self, base: Optional[dict], armed: bool, arm_seq: int, heading: Optional[dict] = None) -> None:
         self.seq += 1
         msg = {"type": "target", "session": self.session, "seq": self.seq, "t": None, "ees": {},
                "armed": bool(armed), "arm_seq": int(arm_seq)}
         if base is not None:
             msg["base"] = {"mode": "commanded", "velocity": base}
+            if heading is not None:                     # the yaw by angle (docs/wbc.md "Hints")
+                msg["base"]["target"] = {"heading": heading}
         self._sock.sendto(json.dumps(msg, separators=(",", ":")).encode(), self._addr)
         self.sent += 1
 
     def state(self) -> dict:
         return self.http.get("/state") or {}
+
+    def base_yaw(self) -> Optional[float]:
+        """The robot's yaw (world, rad) in the controller's latest row; None without one."""
+        v = ((self.state() or {}).get("latest") or {}).get("base_yaw")
+        return float(v) if isinstance(v, (int, float)) and math.isfinite(v) else None
 
     def stop(self) -> None:
         """Disable (the base coasts) and release the lease; best effort, every step tried."""
@@ -184,6 +205,9 @@ class Drive:
         self.outcome: tuple = (None, None)      # (press, starting | driving | refused | dropped): the remote's LEDs
         self.on_change: Optional[Callable[[], None]] = None
         self._armed_at = -math.inf
+        self._u_press, self._yaw_w, self._yaw_c = None, 0.0, 0.0   # the remote's turn since the press, unwrapped
+        self._yaw0: Optional[float] = None                         # the robot's yaw at arming (angle mode)
+        self._tgt, self._tgt_t = 0.0, -math.inf                    # the heading target's offset, rate-limited
 
     # -- any thread ----------------------------------------------------------------------------------
 
@@ -200,6 +224,12 @@ class Drive:
     def update(self, cmd: Optional[dict], press: int) -> None:
         with self._lock:
             self._cmd, self._press = (None if cmd is None else dict(cmd)), press
+            if press != self._u_press:                  # engagement: exactly zero turn
+                self._u_press, self._yaw_w, self._yaw_c = press, 0.0, 0.0
+            if cmd is not None:
+                y = float(cmd.get("angles", {}).get("yaw", 0.0))
+                self._yaw_c += wrap(y - self._yaw_w)    # a turn past 180 deg keeps counting
+                self._yaw_w = y
         self._wake.set()
 
     def set_config(self, changes: dict) -> dict:
@@ -278,11 +308,38 @@ class Drive:
             self.armed_press = press
             self._armed_at = now
             self._last_poll = now - POLL_S + 0.1            # confirm the arming soon, not in POLL_S
+            self._yaw0, self._tgt, self._tgt_t = None, 0.0, now
+            if cfg.yaw_mode == "angle":
+                try:
+                    self._yaw0 = self.link.base_yaw()
+                except Exception:  # noqa: BLE001
+                    self._yaw0 = None
+                if self._yaw0 is None:                      # no heading to start from: this press drives nothing
+                    self._end("angle mode: no base yaw from the controller", "warn")
+                    with self._lock:
+                        self.refused_press = press
+                        self.reason = "angle mode: no base yaw from the controller"
+                    self._outcome(press, "refused")
+                    return
         v = velocity(cmd, cfg)
-        self.link.send(v, armed=True, arm_seq=self.arm_seq)
+        heading = None
+        if cfg.yaw_mode == "angle" and self._yaw0 is not None:
+            with self._lock:
+                want = self._yaw_c
+            dt = max(0.0, now - self._tgt_t)
+            step = max(-cfg.max_omega * dt, min(cfg.max_omega * dt, want - self._tgt))
+            self._tgt += step
+            ff = step / dt if 1e-3 < dt < 0.25 else 0.0     # the target's own rate (a long gap: none)
+            self._tgt_t = now
+            heading = {"yaw": self._yaw0 + self._tgt, "omega": max(-cfg.max_omega, min(cfg.max_omega, ff)),
+                       "frame": "world", "tol": HEADING_TOL, "weight": HEADING_WEIGHT}
+        self.link.send(v, armed=True, arm_seq=self.arm_seq, heading=heading)
         self._last_send = now
         with self._lock:
             self.sent = {k: round(v[k], 4) for k in ("vx", "vy", "omega")}
+            if heading is not None:
+                self.sent.update(yaw_target=round(heading["yaw"], 4), turn=round(self._tgt, 4),
+                                 turn_remote=round(self._yaw_c, 4), omega_ff=round(heading["omega"], 4))
         if now - self._last_poll >= POLL_S:
             self._last_poll = now
             try:

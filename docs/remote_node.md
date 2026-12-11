@@ -68,15 +68,23 @@ rename, reads as `ik_wbc` / `qp_wbc`), on its own (no Quest, no page):
   page and the event log say why; the next press tries again. A press is never resumed: each is a new session and
   arming.
 - **Engaged:** each clutch command goes out as a target datagram with no EE targets and
-  `base: {mode: commanded, velocity: {vx, vy, omega, frame: base, ttl: 0.3}}`: the command times `max_speed` (the
-  translation's norm capped at it) and `max_omega`. The input is event-driven (a still remote sends nothing), so the
+  `base: {mode: commanded, velocity: {vx, vy, omega, frame: base, ttl: 0.3}}`: the tilt times `max_speed` (the
+  translation's norm capped at it). The yaw, by `yaw_mode`:
+  - **angle** (default): the Quest's body hint in one dimension. The datagram adds
+    `target: {heading: {yaw, omega, frame: world, tol: 0.05, weight: 0.5}}` (the body hint's values) and `omega: 0`:
+    the heading is the robot's yaw at arming (the controller's latest `base_yaw`; none: that press is refused) plus
+    the remote's turn since the press, 1:1, unwrapped (a turn past 180° keeps counting). The heading follows the
+    remote at most at `max_omega`, its rate the feedforward, so it never leads the base by more than the base can turn
+    and an error never wraps the short way round. At engagement it is exactly the robot's yaw: no motion. The
+    controller holds it within its `tol` (sim, ik_wbc: ~0.025 rad short of a 0.5 rad turn; docs/wbc.md "Hints").
+  - **rate:** the clutch's yaw command times `max_omega` (deadband 5°, full at 45°). The input is event-driven (a still remote sends nothing), so the
   latest command is repeated every 0.1 s (the controller disarms after 0.25 s without a datagram). The firmware's
   250 ms watchdog bounds the one case events cannot show: a hung remote with its radio up.
 - **Release or link loss:** as the Quest's X: `armed: false`, `POST /disable` (the base coasts), the lease released.
   If the controller is disabled on its side meanwhile, the drive ends (until the next press). If the remote node
   itself dies, the controller's lease lapse disarms it (its hold: the base brakes) until a disable.
 - **Config (durable):** `~/.config/robot_utils/remote.yaml` (`--drive-config`): `auto_drive` (default off),
-  `controller` (an instance name or URL; changes only while not driving), `max_speed` (0.3 m/s, ≤ 1), `max_omega`
+  `controller` (an instance name or URL; changes only while not driving), `yaw_mode` (`angle`, default, or `rate`), `max_speed` (0.3 m/s, ≤ 1), `max_omega`
   (0.5 rad/s, ≤ 2). Read at start, written on every change (`POST /drive`, the page). A bad file: defaults with
   auto-drive off, and `config_error` says why.
 
@@ -85,7 +93,7 @@ rename, reads as `ik_wbc` / `qp_wbc`), on its own (no Quest, no page):
 | `GET /state` | `state`, `error`, `device` (event, hidraw, address, writable, since_s), `link` (connected, connects, losses, last_loss_ago_s), `button` (pressed, presses, releases), `grid` (display: status | pixels, status: {border, interior: off / ack / driving / refused}, mask, pixels, cursor, echo, writes, write_errors, last_write_ago_s), `orientation` (quaternion, roll, pitch, yaw, gravity, updates), `drive` (as `GET /drive`), `clutch` (engaged, command: null or {vx, vy, wz, angles: yaw, tilt_fwd, tilt_right}), `latency` (the grid writes' echo), `keys` (the last 40 key events: t, wall, code, value, dt_ms), `events` |
 | `GET /events` | SSE: `/state` on every change and every second |
 | `GET /drive` | `config`, `config_file`, `config_error`, `status` (off / idle / starting / driving / refused), `reason`, `sent` (the velocity in the last datagram), `arm_seq`, `datagrams`, `drives`, `refusals`, `controller` (its state, parts, armed, disarm_reason, fault; polled at 2 Hz while driving) |
-| `POST /drive` | `{auto_drive?, controller?, max_speed?, max_omega?}`; written to the config file; 422 when invalid |
+| `POST /drive` | `{auto_drive?, controller?, yaw_mode?, max_speed?, max_omega?}`; written to the config file; 422 when invalid |
 | `POST /grid` | `{display?, mask?, toggle?, clear?, echo?}` (a pixel edit or echo: the pixels mode); 422 for a pixel outside 0..24, a mask over 25 bits or another display |
 
 The page: the orientation (gravity across the face, the raw heading dial), the clutch (a joystick pad for drive and
