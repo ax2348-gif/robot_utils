@@ -131,14 +131,14 @@ def test_whole_body_reach_in_the_sim_world(world, arm_control):
         stop_world_sim(sims, iface, coupler)
 
 
-@pytest.mark.parametrize("kind", ["wbc", "ik_teleop"])
+@pytest.mark.parametrize("kind", ["qp_wbc", "ik_wbc"])
 def test_base_only_enable_drives_the_swerve_alone(world, kind, tmp_path):
     """``POST /enable {"parts": ["base"]}``: the swerve lease alone (the arm node is not even reachable), EE targets
     ignored, a commanded base velocity drives the world's base; a full enable is refused without the arm; ``parts``
     other than every part or the base alone: 422."""
     from robot_utils.nodes.estimator.node import EstimatorNode
     from robot_utils.nodes.estimator.server import create_app as estimator_app
-    from robot_utils.nodes.ik_teleop.node import IkProcNode
+    from robot_utils.nodes.ik_wbc.node import IkProcNode
     from robot_utils.nodes.sim.backends.swerve import start_world_sim, stop_world_sim
     from robot_utils.nodes.swerve.node import SwerveNode
     from robot_utils.nodes.swerve.server import create_app as swerve_app
@@ -155,7 +155,7 @@ def test_base_only_enable_drives_the_swerve_alone(world, kind, tmp_path):
     kw = dict(arm="http://127.0.0.1:9", swerve=sw_url, estimator=est_url, udp_host="127.0.0.1", udp_port=0,
               unix_socket=d + "/t.sock", arm_socket=d + "/arm.joint.sock")
     model = WbcModel(urdf, (EESpec(arm_limits=arm_config_limits()),))
-    node = (IkProcNode(model=model, data_dir=str(tmp_path / "data"), **kw) if kind == "ik_teleop"
+    node = (IkProcNode(model=model, data_dir=str(tmp_path / "data"), **kw) if kind == "ik_wbc"
             else ProcNode(model, **kw))
     url, srv, t = serve(wbc_app(node))
     try:
@@ -201,14 +201,14 @@ def test_base_only_enable_drives_the_swerve_alone(world, kind, tmp_path):
         stop_world_sim(sims, iface, coupler)
 
 
-def test_the_remote_drives_the_base_through_ik_teleop(world, tmp_path):
+def test_the_remote_drives_the_base_through_ik_wbc(world, tmp_path):
     """End to end: the remote node (a fake device: a pipe of input events) with auto-drive on; a press with the
-    remote still leases and enables ik_teleop for the base alone and arms with a zero command (the base stays); a
+    remote still leases and enables ik_wbc for the base alone and arms with a zero command (the base stays); a
     forward tilt drives the world's base forward; the release disables (the swerve released) and frees the lease."""
     import struct
     from robot_utils.nodes.estimator.node import EstimatorNode
     from robot_utils.nodes.estimator.server import create_app as estimator_app
-    from robot_utils.nodes.ik_teleop.node import IkProcNode
+    from robot_utils.nodes.ik_wbc.node import IkProcNode
     from robot_utils.nodes.remote import clutch as cl
     from robot_utils.nodes.remote import drive as dr
     from robot_utils.nodes.remote import node as rn

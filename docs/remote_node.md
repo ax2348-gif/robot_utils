@@ -39,7 +39,8 @@ for all three axes. Nothing drives from it yet: the state shows the command it w
 ## Driving
 
 `nodes/remote/drive.py`. With **auto-drive** on, the clutch drives the base through a whole-body controller
-(default `ik_teleop`: its base follows only its reference), on its own (no Quest, no page):
+(default `ik_wbc`: its base follows only its reference; a config naming `ik_teleop` or `wbc`, from before the
+rename, reads as `ik_wbc` / `qp_wbc`), on its own (no Quest, no page):
 
 - **Press:** lease the controller (client `remote`), `POST /enable {"parts": ["base"]}` (the swerve lease only,
   docs/wbc.md "Using it"), open a session, arm with a new `arm_seq` (above the session's floor, rising). A refusal
@@ -75,4 +76,4 @@ grid (click a pixel to toggle it; the echo dot outlined), the event log.
 Permissions: the input node gets seat access (`uaccess`) as a joystick; the hidraw node needs
 `tools/atom_remote/70-atom-remote.rules` (sudo, once). Tests: `tests/test_remote_node.py` (a fake device: a pipe and a
 file), `tests/test_remote_drive.py` (the drive against a fake controller), `tests/test_wbc_sim.py` (the base-only enable
-on both controllers, and the remote driving the sim world's base through ik_teleop).
+on both controllers, and the remote driving the sim world's base through ik_wbc).

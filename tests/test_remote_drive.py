@@ -128,6 +128,14 @@ def test_config_is_durable_and_checked(tmp_path):
         with pytest.raises(ValueError):
             d2.set_config(bad)
     assert dr.Drive(p, link_factory=FakeLink).doc()["config"]["max_speed"] == 0.5   # unchanged by the refusals
+
+
+def test_a_config_from_before_the_rename_reads_the_new_names(tmp_path):
+    """A remote.yaml written before the controllers' rename (ik_teleop, wbc) drives ik_wbc / qp_wbc."""
+    p = tmp_path / "remote.yaml"
+    for old, new in (("ik_teleop", "ik_wbc"), ("wbc", "qp_wbc"), ("http://bot/nodes/x", "http://bot/nodes/x")):
+        p.write_text(f"auto_drive: true\ncontroller: {old}\n")
+        assert dr.load_config(p).controller == new
     p.write_text("max_speed: 99\n")
     d3 = dr.Drive(p, link_factory=FakeLink)
     assert d3.doc()["config_error"] and d3.doc()["config"]["auto_drive"] is False    # a bad file: off, says why

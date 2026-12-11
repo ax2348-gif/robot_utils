@@ -1,4 +1,5 @@
-"""The remote's auto-drive (docs/remote_node.md "Driving"): the clutch drives the base through a whole-body controller.
+"""The remote's auto-drive (docs/remote_node.md "Driving"): the clutch drives the base through a whole-body controller
+(``ik_wbc`` by default).
 
 With ``auto_drive`` on, a clutch engagement leases the controller, enables it for the base alone
 (``POST /enable {"parts": ["base"]}``: the swerve lease only, no arm), opens a session and arms it with a new
@@ -9,8 +10,8 @@ is the Quest's X: ``armed: false``, ``POST /disable`` (the base coasts), the lea
 that press only (the page says why); the next press tries again.
 
 The config (``auto_drive``, ``controller``, ``max_speed``, ``max_omega``) is durable: CONFIG_FILE, read at start,
-written on every change. The node's device thread only calls ``update`` (non-blocking); every request runs on this
-module's thread.
+written on every change; a controller named before the rename (``ik_teleop``, ``wbc``) reads as its new name. The
+node's device thread only calls ``update`` (non-blocking); every request runs on this module's thread.
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
+from ...collect.episodes import controller_name
+
 log = logging.getLogger(__name__)
 
 CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))) / "robot_utils" / "remote.yaml"
@@ -38,7 +41,7 @@ MAX_SPEED_CAP, MAX_OMEGA_CAP = 1.0, 2.0
 @dataclass
 class DriveConfig:
     auto_drive: bool = False
-    controller: str = "ik_teleop"          # the controller node's instance name (or URL)
+    controller: str = "ik_wbc"             # the controller node's instance name (or URL)
     max_speed: float = 0.3                 # m/s at full tilt (body frame; the translation's norm)
     max_omega: float = 0.5                 # rad/s at full turn
 
@@ -62,6 +65,8 @@ def load_config(path: Path) -> DriveConfig:
     except FileNotFoundError:
         return DriveConfig()
     known = {k: v for k, v in raw.items() if k in DriveConfig.__dataclass_fields__}
+    if "controller" in known:                          # a file written before the rename: ik_teleop -> ik_wbc
+        known["controller"] = controller_name(known["controller"])
     return DriveConfig(**known).check()
 
 
