@@ -1,4 +1,6 @@
-"""The remote node's page (relative URLs only): the link (device, connects, losses), the button (a lamp lit while
+"""The remote node's page (relative URLs only): the orientation (a gravity view: the matrix face from above, X to the
+left and Y to the back edge as on M5Stack's diagram, a dot where gravity points across the face; a heading dial: yaw
+since the last press, no absolute origin), the grid writes' echo latency, the link (device, connects, losses), the button (a lamp lit while
 pressed, the recent key events with the time between them), and the 5x5 grid as the node has it (click a pixel to
 toggle it; the press echo moves a single dot row-major; the dot's pixel is outlined), plus the event log."""
 
@@ -22,6 +24,10 @@ PAGE = r"""<!doctype html>
 .px.cur{outline:2px solid var(--ink);outline-offset:1px}
 .px:disabled{cursor:not-allowed;opacity:.5}
 .log{font-size:12px;max-height:200px;overflow:auto}
+.orient{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
+.orient figure{margin:0;text-align:center}
+.orient figcaption{font-size:12px;color:var(--muted);margin-top:4px}
+canvas.view{width:180px;height:180px}
 .log .warn{color:var(--caution)} .log .error{color:var(--stop)}
 </style><script src="../../themes/theme.js"></script>
 </head><body data-page="remote"><div id="band"></div><div class="ru-wrap">
@@ -30,6 +36,15 @@ PAGE = r"""<!doctype html>
   <a class="ru-muted" href="docs">API docs</a>
 </div>
 <div id="err" class="ru-err"></div>
+<div class="ru-card"><b>Orientation</b> <span class="ru-muted" style="font-size:12px" id="ostat"></span>
+  <div class="orient">
+    <figure><canvas class="view" id="grav" width="360" height="360"></canvas>
+      <figcaption>gravity across the face (seen from above; back edge up)</figcaption></figure>
+    <figure><canvas class="view" id="dial" width="360" height="360"></canvas>
+      <figcaption>heading since the last press (no absolute origin)</figcaption></figure>
+    <div class="kv" id="okv"></div>
+  </div>
+</div>
 <div class="layout ru-body">
   <div>
     <div class="ru-card"><b>Link</b><div class="kv" id="link" style="margin-top:6px"></div></div>
@@ -96,9 +111,41 @@ function render(st){
   });                                          // editable while away too: the node writes the grid on reconnect
   $("#echo").checked = st.grid.echo;
   kv($("#gstat"), [["writes", st.grid.writes + (st.grid.write_errors ? ` (${st.grid.write_errors} failed)` : "")],
-    ["last write", ago(st.grid.last_write_ago_s)]]);
+    ["last write", ago(st.grid.last_write_ago_s)],
+    ["write → lit (echo)", st.latency.n ? `last ${st.latency.last_ms} ms · p50 ${st.latency.p50_ms} · p95 ${st.latency.p95_ms} · max ${st.latency.max_ms} ms (${st.latency.n})` : "–"],
+    ["in flight", `${st.latency.in_flight} now · ${st.latency.in_flight_max} max`]]);
+  drawOrientation(st.orientation);
   $("#log").replaceChildren(...st.events.slice().reverse().map(e => el("div", {className: e.level,
     textContent: tod(e.wall) + "  " + e.msg})));
+}
+const css = v => getComputedStyle(document.body).getPropertyValue(v).trim();
+const deg = r => (r * 180 / Math.PI).toFixed(1) + "°";
+function drawOrientation(o){
+  const g = o.gravity, ink = css("--ink"), rule = css("--rule"), live = css("--live"), muted = css("--muted");
+  // gravity view: screen right = -X (X points left), screen up = +Y (the back edge); the dot = gravity's in-face part
+  let c = $("#grav").getContext("2d"), W = 360, m = W / 2, R = 150;
+  c.clearRect(0, 0, W, W);
+  c.strokeStyle = rule; c.lineWidth = 2; c.strokeRect(m - R, m - R, 2 * R, 2 * R);
+  c.beginPath(); c.arc(m, m, R, 0, 2 * Math.PI); c.stroke();
+  c.beginPath(); c.moveTo(m - R, m); c.lineTo(m + R, m); c.moveTo(m, m - R); c.lineTo(m, m + R); c.stroke();
+  const px = m + (-g[0]) * R, py = m - g[1] * R, faceDown = g[2] < 0;
+  c.strokeStyle = live; c.lineWidth = 3; c.beginPath(); c.moveTo(m, m); c.lineTo(px, py); c.stroke();
+  c.beginPath(); c.arc(px, py, 14, 0, 2 * Math.PI);
+  if (faceDown){ c.stroke(); } else { c.fillStyle = live; c.fill(); }
+  c.fillStyle = muted; c.font = "22px system-ui"; c.textAlign = "center";
+  c.fillText("back (+Y)", m, 26); c.fillText("−X", W - 26, m - 8); c.fillText("+X", 26, m - 8);
+  // heading dial: yaw about the world vertical since the last press; counter-clockwise positive (right-handed, z up)
+  c = $("#dial").getContext("2d"); c.clearRect(0, 0, W, W);
+  c.strokeStyle = rule; c.lineWidth = 2; c.beginPath(); c.arc(m, m, R, 0, 2 * Math.PI); c.stroke();
+  for (let k = 0; k < 36; k++){ const a = k * Math.PI / 18, r0 = k % 9 === 0 ? R - 22 : R - 10;
+    c.beginPath(); c.moveTo(m + r0 * Math.sin(a), m - r0 * Math.cos(a)); c.lineTo(m + R * Math.sin(a), m - R * Math.cos(a)); c.stroke(); }
+  const a = -o.yaw_rel;                                   // screen clockwise = negative yaw
+  c.strokeStyle = ink; c.lineWidth = 5; c.beginPath(); c.moveTo(m, m);
+  c.lineTo(m + (R - 30) * Math.sin(a), m - (R - 30) * Math.cos(a)); c.stroke();
+  c.fillStyle = ink; c.beginPath(); c.arc(m, m, 6, 0, 2 * Math.PI); c.fill();
+  c.fillStyle = muted; c.font = "28px system-ui"; c.textAlign = "center"; c.fillText(deg(o.yaw_rel), m, m + 60);
+  kv($("#okv"), [["roll", deg(o.roll)], ["pitch", deg(o.pitch)], ["yaw since press", deg(o.yaw_rel)],
+    ["gravity (body)", o.gravity.map(v => v.toFixed(2)).join(", ")], ["updates", o.updates]]);
 }
 RU.sse("events", render);
 </script></body></html>

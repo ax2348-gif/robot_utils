@@ -1,19 +1,30 @@
 # AtomRemote: an M5Stack Atom Matrix (ESP32-PICO-D4) as a BLE HID device (HID over GATT), MicroPython.
-#   input  report 1: 8 buttons (bit 0 = the Atom's button, GPIO39), sent on change
-#   output report 2: 4 bytes from the host: a 25-bit pixel mask, little-endian (bit i = pixel i, row-major from the
-#                    top-left), lit in one fixed colour; until the host's first write the matrix shows the link state
+#   input  report 1: 8 buttons (bit 0 = the Atom's button, GPIO39); the orientation quaternion (w, x, y, z) as 4 int16
+#                    (x 32767; the Mahony filter on the BMI270, 100 Hz; body = the chip frame, world z up); the last
+#                    output sequence number applied (0..127). Sent at once on a button edge or a new echo, else at
+#                    most every SEND_MS while the orientation moves past a deadband (the latest state only)
+#   output report 2: 4 bytes from the host, little-endian: bits 0-24 a pixel mask (bit i = pixel i, row-major from
+#                    the top-left), lit in one fixed colour; bits 25-31 a sequence number, echoed back in report 1 once
+#                    applied (the host measures the latency and the backlog). Until the host's first write the matrix
+#                    shows the link state
 # Just Works bonding (Linux HOGP needs an encrypted link); bond keys kept in /bonds.json.
 # The hardware watchdog resets the chip if the main loop stalls (the link drops: the host's dead-man event).
 import bluetooth, json, struct, time
 from machine import Pin, WDT
 from micropython import const
 import neopixel
+import gc
+from bmi270 import BMI270
+from mahony import Mahony
 
 NAME = "AtomRemote"
 BTN = Pin(39, Pin.IN)                   # active low (external pull-up on the Atom)
 NP = neopixel.NeoPixel(Pin(27), 25)
 MAX_LEVEL = 40                          # the matrix gets hot at full brightness
 PIXEL = (0, 30, 12)                     # the host's pixels: one fixed colour
+SEND_MS = 40                            # orientation at most every 40 ms (25 Hz: half the 20 ms link's events)
+DEADBAND = 30                           # quaternion counts (~0.1 deg) before an orientation change is sent
+IN_FMT = "<BhhhhB"                      # report 1: buttons, w, x, y, z, echo
 
 _IRQ_CENTRAL_CONNECT = const(1)
 _IRQ_CENTRAL_DISCONNECT = const(2)
@@ -35,6 +46,11 @@ REPORT_MAP = bytes([
     0x85, 0x01, 0x05, 0x09, 0x19, 0x01, 0x29, 0x08,  # Report ID 1, Button page, usages 1..8
     0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08,  # 0..1, 8 x 1 bit
     0x81, 0x02,                                      # Input (Data, Var, Abs)
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x33,   # X, Y, Z, Rx: the quaternion w, x, y, z
+    0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x04,   # -32767..32767, 4 x 16 bit
+    0x81, 0x02,
+    0x09, 0x34, 0x15, 0x00, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01,   # Ry: the output sequence number applied, 0..127
+    0x81, 0x02,
     0x85, 0x02, 0x06, 0x00, 0xFF, 0x09, 0x01,        # Report ID 2, vendor page 0xFF00, usage 1
     0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x04,   # 0..255, 4 x 8 bit
     0x91, 0x02,                                      # Output (Data, Var, Abs)
@@ -115,7 +131,9 @@ class Remote:
         self.ble.gatts_set_buffer(self.h_map, len(REPORT_MAP))
         self.ble.gatts_write(self.h_map, REPORT_MAP)
         self.ble.gatts_write(self.h_proto, b"\x01")
-        self.ble.gatts_write(self.h_in, b"\x00")
+        self.ble.gatts_set_buffer(self.h_in, struct.calcsize(IN_FMT))
+        self.ble.gatts_write(self.h_in, struct.pack(IN_FMT, 0, 32767, 0, 0, 0, 0))
+        self.seq = 0                                                       # the last output sequence applied
         self.ble.gatts_write(self.h_in_ref, bytes([1, 1]))                 # report id 1, input
         self.ble.gatts_set_buffer(self.h_out, 8)
         self.ble.gatts_write(self.h_out, bytes(4))
@@ -148,7 +166,9 @@ class Remote:
             if handle == self.h_out:
                 v = self.ble.gatts_read(self.h_out)
                 if len(v) >= 4:
-                    self.mask(struct.unpack("<I", bytes(v[:4]))[0])
+                    w = struct.unpack("<I", bytes(v[:4]))[0]
+                    self.mask(w & 0x1FFFFFF)
+                    self.seq = (w >> 25) & 0x7F
         elif event == _IRQ_GET_SECRET:
             return self.bonds.get(*data)
         elif event == _IRQ_SET_SECRET:
@@ -169,10 +189,10 @@ class Remote:
             NP[i] = PIXEL if (m >> i) & 1 else (0, 0, 0)
         NP.write()
 
-    def send(self, buttons):
+    def send(self, buttons, q=(32767, 0, 0, 0)):
         if self.conn is None:
             return
-        self.ble.gatts_write(self.h_in, bytes([buttons]))
+        self.ble.gatts_write(self.h_in, struct.pack(IN_FMT, buttons, q[0], q[1], q[2], q[3], self.seq))
         if self.secure:
             try:
                 self.ble.gatts_notify(self.conn, self.h_in)
@@ -180,20 +200,39 @@ class Remote:
                 pass
 
 
+def q16(f):
+    w, x, y, z = f.quaternion()
+    return (int(w * 32767), int(x * 32767), int(y * 32767), int(z * 32767))
+
+
 def main():
     if not BTN.value():                 # safe mode: button held at power-up -> stay in the REPL, no app
         NP.fill((MAX_LEVEL, 0, 0)); NP.write()
         return
     r = Remote()
+    imu = BMI270()
+    time.sleep_ms(20)
+    imu.calibrate_gyro()                # ~1 s: keep it still at power-up
+    f = Mahony()
+    a = imu.read()
+    f.reset(a[0], a[1], a[2])
     wdt = WDT(timeout=3000)             # after a good start: a stalled loop resets the chip (the link drops)
-    last = None
+    last_b, last_q, last_seq, last_send = None, None, None, 0
+    t = time.ticks_us()
     while True:
+        ax, ay, az, gx, gy, gz = imu.read()
+        now = time.ticks_us()
+        f.update(gx, gy, gz, ax, ay, az, time.ticks_diff(now, t) * 1e-6)
+        t = now
         b = 0 if BTN.value() else 1     # pressed = low
-        if b != last:
-            r.send(b)
-            last = b
+        q = q16(f)
+        ms = time.ticks_ms()
+        moved = last_q is None or max(abs(q[i] - last_q[i]) for i in range(4)) > DEADBAND
+        if b != last_b or r.seq != last_seq or (moved and time.ticks_diff(ms, last_send) >= SEND_MS):
+            r.send(b, q)
+            last_b, last_q, last_seq, last_send = b, q, r.seq, ms
         wdt.feed()
-        time.sleep_ms(10)
-
+        gc.collect()
+        time.sleep_ms(max(0, 10 - time.ticks_diff(time.ticks_us(), now) // 1000))
 
 main()

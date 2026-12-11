@@ -63,7 +63,11 @@ def remote(tmp_path):
 
 
 def masks(fake):
-    return [struct.unpack("<I", r[1:5])[0] for r in fake.reports() if r[0] == rn.OUT_REPORT]
+    return [struct.unpack("<I", r[1:5])[0] & 0x1FFFFFF for r in fake.reports() if r[0] == rn.OUT_REPORT]
+
+
+def seqs(fake):
+    return [struct.unpack("<I", r[1:5])[0] >> 25 for r in fake.reports() if r[0] == rn.OUT_REPORT]
 
 
 def test_connects_grabs_and_writes_the_grid(remote):
@@ -169,3 +173,39 @@ def test_api(tmp_path):
         assert c.post("/grid", json={"mask": 3, "echo": False}).json()["grid"]["mask"] == 3
         assert c.post("/grid", json={"toggle": 99}).status_code == 422
         assert "LED grid" in c.get("/").text
+
+
+def abs_ev(code, value):
+    return EV.pack(1, 0, rn.EV_ABS, code, value) + EV.pack(1, 0, 0, 0, 0)
+
+
+def test_writes_are_numbered_and_the_echo_times_them(remote):
+    node, fake = remote
+    wait_for(lambda: node.state()["link"]["connected"])
+    for _ in range(3):
+        fake.press(1)
+        fake.press(0)
+    wait_for(lambda: len(seqs(fake)) == 4)
+    assert seqs(fake) == [1, 2, 3, 4]                              # the connect write, then one per press
+    assert node.state()["latency"]["in_flight"] == 4
+    os.write(fake.w, abs_ev(rn.ABS_ECHO, 2))                       # the remote applied write 2 (1 is superseded)
+    wait_for(lambda: node.state()["latency"]["echo_seq"] == 2)
+    lat = node.state()["latency"]
+    assert lat["n"] == 1 and lat["in_flight"] == 2 and lat["in_flight_max"] == 4 and lat["last_ms"] >= 0
+
+
+def test_orientation_from_the_quaternion_and_the_clutch(remote):
+    import math
+    node, fake = remote
+    wait_for(lambda: node.state()["link"]["connected"])
+    o = rn.orientation((1, 0, 0, 0))
+    assert o["gravity"] == (0, 0, -1)                              # level: down along -z (world z up)
+    h = math.sqrt(0.5)
+    yaw90 = [round(v * 32767) for v in (h, 0, 0, h)]               # 90 deg about z
+    for code, v in zip(rn.ABS_QUAT, yaw90):
+        os.write(fake.w, abs_ev(code, v))
+    wait_for(lambda: abs(node.state()["orientation"]["yaw"] - math.pi / 2) < 1e-3)
+    assert abs(node.state()["orientation"]["yaw_rel"] - math.pi / 2) < 1e-3
+    fake.press(1)                                                  # the clutch: yaw relative to here
+    wait_for(lambda: node.state()["button"]["presses"] == 1)
+    assert abs(node.state()["orientation"]["yaw_rel"]) < 1e-3

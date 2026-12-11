@@ -1,8 +1,13 @@
 """The remote node's device side (docs/remote_node.md): one owner thread for one BLE HID remote (the AtomRemote: an
 M5Stack Atom Matrix with tools/atom_remote firmware). Prototype.
 
-The remote is a HID gamepad with one button (input report 1) and a 25-pixel LED grid it lights from a 4-byte output
-report (report 2: a 25-bit mask, little-endian, bit i = pixel i, row-major from the top-left; one fixed colour). The
+The remote is a HID gamepad: one button and its orientation (input report 1: the quaternion w, x, y, z as the axes X, Y,
+Z, Rx, x 32767, body = its IMU's frame, world z up; and on Ry the last output sequence number it applied), and a
+25-pixel LED grid it lights from a 4-byte output report (report 2, little-endian: bits 0-24 a mask, bit i = pixel i,
+row-major from the top-left, one fixed colour; bits 25-31 a sequence number 1..127). The node numbers every grid
+write and times its echo: the latency from the write to the pixels being lit, and how many writes are in flight.
+A press is also the clutch: yaw is shown relative to the orientation at the last press (no magnetometer: yaw has
+no absolute origin). The
 thread finds it by name in sysfs, **grabs its input device** (EVIOCGRAB: no other reader, the desktop included, gets
 its events), reads key events, and writes the grid through its hidraw node. A link loss is one event: the input
 device disappears (ENODEV); the thread then looks for it again every POLL_S until it is back (bonded: it reconnects
@@ -14,6 +19,7 @@ wrapping), so a skipped press or a late reply shows on the device at once.
 from __future__ import annotations
 
 import errno
+import math
 import fcntl
 import glob
 import os
@@ -31,8 +37,14 @@ DEVICE_NAME = "AtomRemote"
 PIXELS = 25
 OUT_REPORT = 2
 EVENT = struct.Struct("llHHi")             # struct input_event: timeval, type, code, value
-EV_KEY = 1
+EV_KEY, EV_ABS = 1, 3
+ABS_QUAT = (0, 1, 2, 3)                    # ABS_X, Y, Z, RX: w, x, y, z
+ABS_ECHO = 4                               # ABS_RY: the last output sequence number applied
 EVIOCGRAB = 0x40044590
+EVIOCGABS = 0x80184540                     # + axis: struct input_absinfo (6 x int32)
+EVIOCSABS = 0x401845C0
+SEQ_MOD = 128                              # 7-bit sequence numbers 1..127 (0: none yet)
+LAT_KEPT = 50
 POLL_S = 0.5                               # looking for the remote while it is away
 KEYS_KEPT = 40
 
@@ -60,16 +72,42 @@ def grab(fd: int) -> None:
     fcntl.ioctl(fd, EVIOCGRAB, 1)
 
 
-def out_report(mask: int) -> bytes:
-    return bytes([OUT_REPORT]) + struct.pack("<I", mask & ((1 << PIXELS) - 1))
+def out_report(mask: int, seq: int = 0) -> bytes:
+    return bytes([OUT_REPORT]) + struct.pack("<I", (mask & ((1 << PIXELS) - 1)) | ((seq & 0x7F) << 25))
+
+
+def no_fuzz(fd: int) -> None:
+    """The kernel smooths joystick axes (fuzz: changes under ~range/256 dropped or averaged): off for the quaternion."""
+    for code in ABS_QUAT + (ABS_ECHO,):
+        try:
+            buf = bytearray(24)
+            fcntl.ioctl(fd, EVIOCGABS + code, buf)
+            v = list(struct.unpack("6i", buf))
+            v[3] = v[4] = 0                                  # fuzz, flat
+            fcntl.ioctl(fd, EVIOCSABS + code, struct.pack("6i", *v))
+        except OSError:
+            pass
+
+
+def orientation(q) -> dict:
+    """Roll, pitch, yaw (ZYX) and the gravity direction in the remote's body frame, from a quaternion body -> world."""
+    w, x, y, z = q
+    n = math.sqrt(w * w + x * x + y * y + z * z) or 1.0
+    w, x, y, z = w / n, x / n, y / n, z / n
+    roll = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+    pitch = math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x))))
+    yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    g = (-2 * (x * z - w * y), -2 * (y * z + w * x), -(1 - 2 * (x * x + y * y)))   # R^T (0, 0, -1): down, in the body
+    return {"roll": roll, "pitch": pitch, "yaw": yaw, "gravity": g}
 
 
 class RemoteNode:
     def __init__(self, name: str = "remote", device: str = DEVICE_NAME,
                  find: Callable[[str], Optional[dict]] = find_device, grab: Callable[[int], None] = grab,
+                 setup: Callable[[int], None] = no_fuzz,
                  clock: Callable[[], float] = time.monotonic):
         self.name, self.device_name = name, device
-        self._find, self._grab, self.clock = find, grab, clock
+        self._find, self._grab, self._setup, self.clock = find, grab, setup, clock
         self.hub = RowHub(1)                                    # state changes only
         self.events = EventLog(50, on_add=self.hub.state_changed)
         self.keys: deque = deque(maxlen=KEYS_KEPT)
@@ -91,6 +129,14 @@ class RemoteNode:
         self.dirty = False
         self.writes = self.write_errors = 0
         self.last_write: Optional[float] = None
+        self.quat = [32767, 0, 0, 0]
+        self.quat_updates = 0
+        self.clutch_yaw = 0.0
+        self.seq = 0                                            # the last sequence number written
+        self.sent: dict = {}                                    # seq -> write time, until echoed
+        self.echo_seq = 0
+        self.latencies: deque = deque(maxlen=LAT_KEPT)          # ms, write -> echo
+        self.backlog_max = 0
 
     # -- lifecycle ---------------------------------------------------------------------------------
 
@@ -150,7 +196,20 @@ class RemoteNode:
                          "cursor": self.cursor, "echo": self.echo, "writes": self.writes,
                          "write_errors": self.write_errors,
                          "last_write_ago_s": round(now - self.last_write, 2) if self.last_write else None},
+                "orientation": self._orientation(),
+                "latency": {"last_ms": self.latencies[-1] if self.latencies else None,
+                            "p50_ms": _pct(self.latencies, 50), "p95_ms": _pct(self.latencies, 95),
+                            "max_ms": max(self.latencies) if self.latencies else None, "n": len(self.latencies),
+                            "in_flight": len(self.sent), "in_flight_max": self.backlog_max,
+                            "echo_seq": self.echo_seq, "seq": self.seq},
                 "keys": list(self.keys), "events": self.events.list(), "t": now}
+
+    def _orientation(self) -> dict:
+        o = orientation([v / 32767.0 for v in self.quat])
+        rel = (o["yaw"] - self.clutch_yaw + math.pi) % (2 * math.pi) - math.pi
+        return {"quaternion": [round(v / 32767.0, 5) for v in self.quat], "roll": round(o["roll"], 4),
+                "pitch": round(o["pitch"], 4), "yaw": round(o["yaw"], 4), "yaw_rel": round(rel, 4),
+                "gravity": [round(v, 4) for v in o["gravity"]], "updates": self.quat_updates}
 
     # -- owner thread -------------------------------------------------------------------------------
 
@@ -174,6 +233,7 @@ class RemoteNode:
         hr = None
         try:
             self._grab(ev)
+            self._setup(ev)
             try:
                 hr = os.open(dev["hidraw"], os.O_WRONLY) if dev.get("hidraw") else None
             except OSError as e:
@@ -181,6 +241,7 @@ class RemoteNode:
             with self._lock:
                 self.dev, self.writable, self.since, self.error = dict(dev), hr is not None, self.clock(), None
                 self.connects += 1
+                self.sent.clear()
                 self.dirty = True                                   # the grid as the node has it
             self.events.add(f"connected: {dev['event']} (grabbed)" + (f" + {dev['hidraw']}" if hr is not None else "")
                             + (f", {dev['address']}" if dev.get("address") else ""))
@@ -215,8 +276,17 @@ class RemoteNode:
 
     def _keys(self, data: bytes, hr: Optional[int]) -> None:
         now, wall = self.clock(), time.time()
+        moved = False
         for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
             sec, usec, typ, code, value = EVENT.unpack(data[i:i + EVENT.size])
+            if typ == EV_ABS:
+                with self._lock:
+                    if code in ABS_QUAT:
+                        self.quat[code] = value
+                        moved = True
+                    elif code == ABS_ECHO:
+                        self._echo(value, now)
+                continue
             if typ != EV_KEY:
                 continue
             with self._lock:
@@ -226,6 +296,7 @@ class RemoteNode:
                 if value == 1:
                     self.pressed = True
                     self.presses += 1
+                    self.clutch_yaw = orientation([v / 32767.0 for v in self.quat])["yaw"]   # the clutch
                     if self.echo:
                         self.cursor = (self.cursor + 1) % PIXELS
                         self.mask = 1 << self.cursor
@@ -234,7 +305,19 @@ class RemoteNode:
                     self.pressed = False
                     self.releases += 1
             self._flush(hr)            # per press: bunched presses still light every pixel in turn (no fake skips)
+        if moved:
+            with self._lock:
+                self.quat_updates += 1
         self.hub.state_changed()
+
+    def _echo(self, seq: int, now: float) -> None:
+        """The remote applied write ``seq`` (lock held): its latency; every earlier write in flight is done too."""
+        self.echo_seq = seq
+        t = self.sent.pop(seq, None)
+        if t is not None:
+            self.latencies.append(round((now - t) * 1e3, 1))
+        for s_ in [k for k in self.sent if (seq - k) % SEQ_MOD < SEQ_MOD // 2]:
+            del self.sent[s_]                                   # superseded: applied before or never echoed alone
 
     def _flush(self, hr: Optional[int]) -> None:
         """Write the grid if it changed (owner thread only)."""
@@ -242,14 +325,25 @@ class RemoteNode:
             if not self.dirty or hr is None:
                 return
             mask, self.dirty = self.mask, False
+            self.seq = self.seq % (SEQ_MOD - 1) + 1             # 1..127
+            seq = self.seq
         try:
-            os.write(hr, out_report(mask))
+            os.write(hr, out_report(mask, seq))
             with self._lock:
                 self.writes += 1
                 self.last_write = self.clock()
+                self.sent[seq] = self.last_write
+                self.backlog_max = max(self.backlog_max, len(self.sent))
         except OSError as e:
             with self._lock:
                 self.write_errors += 1
             if e.errno in (errno.ENODEV, errno.EIO):
                 raise
             self.events.add(f"LED write failed: {e.strerror}", "warn")
+
+
+def _pct(vals, p: float) -> Optional[float]:
+    if not vals:
+        return None
+    v = sorted(vals)
+    return v[min(len(v) - 1, int(p / 100 * len(v)))]
