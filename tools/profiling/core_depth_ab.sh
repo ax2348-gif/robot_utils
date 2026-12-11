@@ -31,9 +31,9 @@ for name in ("reduced_depth_off", "full_depth_on"):
     except (OSError, ValueError) as e:
         print(f"{name}: no report ({e})"); continue
     pi, lp, c = d.get("pi") or {}, d.get("loops") or {}, (d.get("consumer") or {}).get("streams") or {}
-    ik = lp.get("ik_teleop") or {}
+    ik = lp.get("ik_wbc") or {}
     print(f"{name:18s} armed {d['teleop']['start'].get('armed')}->{d['teleop']['end'].get('armed')} | Pi busy "
-          f"{(pi.get('core_busy_pct') or {}).get('cpu')}% psi {pi.get('psi_cpu_some_pct')} | ik_teleop overruns "
+          f"{(pi.get('core_busy_pct') or {}).get('cpu')}% psi {pi.get('psi_cpu_some_pct')} | ik_wbc overruns "
           f"{ik.get('new_overruns')} compute {ik.get('compute_ms')} ms | swerve {(lp.get('swerve') or {}).get('rate_hz')} Hz | "
           f"camera fps {(c.get('camera') or {}).get('fps')}")
     print(f"{'':18s} node CPU {pi.get('node_cpu_pct')}")

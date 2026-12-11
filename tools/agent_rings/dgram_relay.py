@@ -2,7 +2,7 @@
 send to, forwarding every datagram unchanged to the WBC's own target socket (in the stack's runtime dir, out of the
 agent's reach). The WBC runs with UDP off, so this is its only target input.
 
-    python dgram_relay.py --listen /tmp/ara/wbc.target.sock --to unix:/tmp/ar/robot/wbc.target.sock --log LOG.jsonl
+    python dgram_relay.py --listen /tmp/ara/qp_wbc.target.sock --to unix:/tmp/ar/robot/qp_wbc.target.sock --log LOG.jsonl
 
 The log has one JSON line per second with datagrams: count, bytes, the type counts and the first datagram of that
 second (truncated), enough to audit what was sent without logging 50 Hz streams in full.

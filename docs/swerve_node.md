@@ -97,7 +97,7 @@ On the node's own page, `common/ui.js` provides all of this (`RU.leaseWidget`, `
 
 ## Twist channel (the commands' fast path; robot-local)
 
-`POST /command` costs a request per tick. A controller on the robot that commands every tick (the WBC / ik_teleop
+`POST /command` costs a request per tick. A controller on the robot that commands every tick (the WBC / ik_wbc
 base link, docs/wbc.md) sends its twists as datagrams instead; lease, limits, enable, e-stop stay HTTP. Same
 semantics: it writes the same command slot through the same checks (`SwerveNode.write_command`), so the tick, the
 0.25 s timeout, the clamp and the telemetry cannot tell the paths apart except by `cmd_source` (2 = fast).
@@ -228,7 +228,7 @@ commit b3c256c; JSON in [swerve_node_profile/](swerve_node_profile/). Clocks syn
 - Per command, HTTP vs the twist channel (`tools/profiling/swerve_command_bench.py`, Mac M-series, simulated SPARKs,
   the WBC's `SwerveBase` at 100 Hz, two runs): node (its uvicorn thread / the channel's receiver) 235–305 vs 16–22 µs;
   client (the sender thread / one `sendto`) 435–540 vs 15–27 µs; back to back 250–270 vs 10–13 µs and 450–475 vs
-  12–15 µs. On the Pi (measured before the channel, 2026-12): ik_teleop's sender ~9% of a core, the swerve's
+  12–15 µs. On the Pi (measured before the channel, 2026-12): ik_wbc's sender ~9% of a core, the swerve's
   uvicorn thread 3% → 15% armed. Not yet re-measured on the Pi with the channel.
 
 ## Notes

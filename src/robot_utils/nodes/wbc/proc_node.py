@@ -76,7 +76,7 @@ class ProcNode:
     def __init__(self, model: Optional[WbcModel] = None, *, model_source: str = "description",
                  arm: Optional[str] = "arm", swerve: Optional[str] = "swerve", estimator: Optional[str] = "estimator",
                  config: Optional[dict] = None, udp_host: Optional[str] = "127.0.0.1", udp_port: int = 9410,
-                 unix_socket: Optional[str] = None, arm_socket: Optional[str] = None, name: str = "wbc",
+                 unix_socket: Optional[str] = None, arm_socket: Optional[str] = None, name: str = "qp_wbc",
                  log_level: int = logging.INFO, arms: Optional[dict] = None, arm_sockets: Optional[dict] = None,
                  robot: Optional[str] = None, empty=(), profile_specs: Optional[tuple] = None,
                  controller: Optional[str] = None, ctl_settings: Optional[dict] = None):

@@ -1,4 +1,4 @@
-"""python -m robot_utils.nodes.wbc [--name wbc] [--model description|local|FILE.urdf] [--arm NAME] [--swerve NAME|URL]
+"""python -m robot_utils.nodes.wbc [--name qp_wbc] [--model description|local|FILE.urdf] [--arm NAME] [--swerve NAME|URL]
 [--estimator NAME|URL] [--empty SLOT,...] [--udp-host ADDR] [--udp-port N] [--config FILE.yaml]
 [--control process|thread] [--switch-interval S]
 
@@ -49,7 +49,7 @@ def main() -> None:
                         "(arm_stale and ctl_heartbeat LENIENT_TIMING, never below what the arm node forgives); auto: "
                         "lenient on macOS (never the robot, a Pi)")
     p.add_argument("-v", "--verbose", action="store_true")
-    add_serve_args(p, "wbc")
+    add_serve_args(p, "qp_wbc")
     a = p.parse_args()
     if not 0 < a.switch_interval <= 0.1:
         p.error("--switch-interval must be within (0, 0.1] s")

@@ -41,7 +41,7 @@ def main(argv=None) -> int:
                    help="the quest_teleop node instance (its /task, /start, /stop, /eventlog; the default streams' "
                         "operator stream becomes <teleop>/oplog/stream)")
     r.add_argument("--batch-ms", type=float, default=50.0,
-                   help="the row streams (<node>/stream: arm, swerve, estimator, wbc) in batches this long: the same "
+                   help="the row streams (<node>/stream: arm, swerve, estimator, qp_wbc) in batches this long: the same "
                         "rows and timestamps, far fewer records and packets on the robot (0 = every row on its own, "
                         "e.g. for a policy run that consumes them live)")
     r.add_argument("--start-teleop", action="store_true", help="POST quest_teleop/start after the task")

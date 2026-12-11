@@ -1,7 +1,7 @@
 """A fake robot frontend for the collect script's tests: the node <-> script contract of
 docs/plans/data_collection_v1.md on the paths the script uses (``/nodes/<node>/...``).
 
-- ``/nodes/<arm|swerve|wbc>/stream``: a schema record, then rows (``t_tick``, ``seq``, ``x``) at ``rows_hz``,
+- ``/nodes/<arm|swerve|qp_wbc>/stream``: a schema record, then rows (``t_tick``, ``seq``, ``x``) at ``rows_hz``,
   every pending tick in one record (so a record can carry several rows); ``/nodes/estimator/stream`` the same
   with ``t`` (the estimator's time column).
 - ``/nodes/<camera|wrist_camera>/stream?streams=color``: ``frame`` records (MJPG-looking payloads, ``t_sensor``,
@@ -34,7 +34,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response, Streami
 from robot_utils.nodes.common.protocol import pack_record, rows_record, schema_record
 from robot_utils.scene3d.format import Frame, SceneBuilder, encode_frame
 
-ROW_NODES = ("arm", "swerve", "wbc", "estimator")
+ROW_NODES = ("arm", "swerve", "qp_wbc", "estimator")
 CAM_NODES = ("camera", "wrist_camera")
 
 

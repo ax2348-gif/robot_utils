@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Quest whole-body teleop through the WBC node (runs on the Mac or erid, never the Pi).
 
-    python tools/quest_teleop/teleop.py --quest 100.72.77.83 --wbc http://botcore-desktop.local/nodes/wbc
+    python tools/quest_teleop/teleop.py --quest 100.72.77.83 --wbc http://botcore-desktop.local/nodes/qp_wbc
     python tools/quest_teleop/teleop.py --quest 127.0.0.1 --wbc http://127.0.0.1:8150   # fake headset + sim
 
 Reads the headset's ``teleop.quest_state.v1`` stream (TCP 9391), applies the remote-consumer rules and the
@@ -478,7 +478,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--quest", default="100.72.77.83", help="headset address (default %(default)s)")
     ap.add_argument("--quest-port", type=int, default=DEFAULT_PORT)
-    ap.add_argument("--wbc", default="http://botcore-desktop.local/nodes/wbc",
+    ap.add_argument("--wbc", default="http://botcore-desktop.local/nodes/qp_wbc",
                     help="WBC node base URL: robot LAN (default), the erid proxy, or the local sim stack")
     ap.add_argument("--udp-host", default=None, help="datagram destination host (default: the --wbc host)")
     ap.add_argument("--hand", choices=("left", "right"), default=None,

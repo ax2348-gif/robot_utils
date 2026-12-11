@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Slow constant-speed sweeps of single arm joints, through the arm node (its joint channel, as the WBC and ik_teleop
+"""Slow constant-speed sweeps of single arm joints, through the arm node (its joint channel, as the WBC and ik_wbc
 command it), to measure the angle-locked torque ripple (nodes/arm/ripple.py) and calibrate its compensation.
 
 RUN ON THE PI (the joint channel is the arm node's local unix socket), one arm per run, the arm floating (enabled, no

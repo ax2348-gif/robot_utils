@@ -1,12 +1,12 @@
-"""python -m robot_utils.nodes.ik_teleop [--name ik_teleop] [--model description|local|FILE.urdf] [--robot NAME]
+"""python -m robot_utils.nodes.ik_wbc [--name ik_wbc] [--model description|local|FILE.urdf] [--robot NAME]
 [--arm NAME] [--swerve NAME|URL] [--estimator NAME|URL] [--empty SLOT,...] [--udp-host ADDR] [--udp-port N]
 [--control process|thread]
 
-Runs the split IK teleop node (docs/ik_teleop.md): the WBC's node and client contract with the IK controller in its
+Runs the split IK teleop node (docs/ik_wbc.md): the WBC's node and client contract with the IK controller in its
 control loop. Serves on <runtime dir>/robot/<name>.sock = http://<robot>/nodes/<name>/; target datagrams on UDP
 --udp-host:--udp-port (default 127.0.0.1:9411; the robot's LAN address on the robot, never 0.0.0.0) and
 <runtime dir>/robot/<name>.target.sock. No tuning flags: the IK settings are `GET` / `POST /ik/settings` (the page),
-persisted in ~/.local/share/robot_utils/ik_teleop/; the WBC's config keys are `/config`. On macOS the sim's lenient
+persisted in ~/.local/share/robot_utils/ik_wbc/; the WBC's config keys are `/config`. On macOS the sim's lenient
 stall limits apply (as the WBC's --timing auto).
 """
 import argparse
@@ -32,7 +32,7 @@ def main() -> None:
     p.add_argument("--control", choices=("process", "thread"), default="process",
                    help="where the control loop runs: its own process (default) or a thread of the server process")
     p.add_argument("-v", "--verbose", action="store_true")
-    add_serve_args(p, "ik_teleop")
+    add_serve_args(p, "ik_wbc")
     a = p.parse_args()
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
@@ -49,7 +49,7 @@ def main() -> None:
     else:
         from .node import IkThreadNode
         node = IkThreadNode(**kw)
-    serve(create_app(node), a, banner=f"ik_teleop node {a.name!r} (arm {a.arm}, swerve {a.swerve}, estimator "
+    serve(create_app(node), a, banner=f"ik_wbc node {a.name!r} (arm {a.arm}, swerve {a.swerve}, estimator "
                                       f"{a.estimator}, targets udp {a.udp_host}:{a.udp_port}; control loop: {a.control})")
 
 

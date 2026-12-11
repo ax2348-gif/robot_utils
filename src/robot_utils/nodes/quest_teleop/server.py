@@ -32,7 +32,8 @@ class TaskIn(BaseModel):
 
 
 class ControllerIn(BaseModel):
-    use: str = Field(description="auto (the one running; both: the last explicit choice, else wbc) | wbc | ik_teleop")
+    use: str = Field(description="auto (the one running; both: the last explicit choice, else qp_wbc) | qp_wbc | ik_wbc "
+                                 "(the old names wbc / ik_teleop map to them)")
 
 
 class TopSpeedIn(BaseModel):
@@ -254,7 +255,7 @@ def create_app(node: QuestTeleopNode, start: bool = True) -> FastAPI:
     async def get_controller():
         return node.controller_info()
 
-    @app.post("/controller", tags=["control"], summary="The selector {\"use\": \"auto\" | \"wbc\" | \"ik_teleop\"}: "
+    @app.post("/controller", tags=["control"], summary="The selector {\"use\": \"auto\" | \"qp_wbc\" | \"ik_wbc\"}: "
               "stopped, the next Start uses it; running, a switch to the other only while disarmed and outside an "
               "episode (409 with the reason), staying disarmed (Y arms)")
     async def set_controller(body: ControllerIn):

@@ -317,12 +317,12 @@ def test_stack_registry_for_the_bimanual_robot(tmp_path):
     path, arms = robot_registry(registry_path(), prof, tmp_path, port=8095, wbc_udp_port=9495, quest="127.0.0.1:9396")
     assert arms == ["arm_left", "arm_right"]
     nodes = {n.name: n for n in load_config(path)}            # a valid registry for the landing page
-    assert "arm" not in nodes and {"arm_left", "arm_right", "wbc", "quest_teleop", "agent_interface"} <= set(nodes)
+    assert "arm" not in nodes and {"arm_left", "arm_right", "qp_wbc", "ik_wbc", "quest_teleop", "agent_interface"} <= set(nodes)
     assert list(nodes["arm_left"].start.args) == ["--sim", "world", "--robot", "rebot_bimanual"]
     for k in ("description", "sim", "agent_interface"):
         assert nodes[k].start.args[-2:] == ("--robot", "rebot_bimanual"), k
-    w = list(nodes["wbc"].start.args)
-    assert w[w.index("--udp-port") + 1] == "9495" and "--robot" in w
+    w, ik = list(nodes["qp_wbc"].start.args), list(nodes["ik_wbc"].start.args)
+    assert w[w.index("--udp-port") + 1] == "9495" and "--robot" in w and ik[ik.index("--udp-port") + 1] == "9496"
     q = list(nodes["quest_teleop"].start.args)
     assert q[q.index("--ar") + 1] == ":8095" and q[q.index("--quest") + 1] == "127.0.0.1"
     assert q[q.index("--quest-port") + 1] == "9396"
@@ -330,7 +330,7 @@ def test_stack_registry_for_the_bimanual_robot(tmp_path):
     assert yaml.safe_load(open(registry_path()))["nodes"][2]["name"] == "arm"     # the packaged one untouched
     assert start_list(DEFAULT_NODES, arms, set()).split(",") == \
         ["description", "sim", "arm_left", "arm_right", "swerve", "camera", "wrist_camera", "power", "estimator",
-         "pose_servo", "wbc"]
+         "pose_servo", "qp_wbc", "ik_wbc"]
 
 
 def test_arm_node_cli_refuses_hardware_for_a_sim_only_robot(monkeypatch, capsys):

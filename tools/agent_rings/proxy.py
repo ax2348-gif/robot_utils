@@ -36,7 +36,7 @@ BLOCKED = [
     re.compile(r"^/api/frontend/restart$"),
     re.compile(r"^/api/observe"),
 ]
-SESSION = re.compile(r"^/nodes/wbc/session/?$")
+SESSION = re.compile(r"^/nodes/qp_wbc/session/?$")
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
        "transfer-encoding", "upgrade", "host", "content-length"}
 

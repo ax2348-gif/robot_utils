@@ -21,9 +21,9 @@ CLAUDE="${CLAUDE_BIN:-$(ls -d "$HOME/Library/Application Support/Claude/claude-c
 RT="${AGENT_RT:-/tmp/ar}"                # the agent stack's runtime dir (short: unix socket paths); agent can't read it
 SOCK_DIR="${AGENT_SOCK_DIR:-/tmp/ara}"      # the proxy's socket: the one thing the agent's sandbox may connect to
 SOCK="$SOCK_DIR/robot.sock"
-WBC_SOCK="$SOCK_DIR/wbc.target.sock"       # dgram_relay.py: the WBC's target datagrams
+WBC_SOCK="$SOCK_DIR/qp_wbc.target.sock"    # dgram_relay.py: the WBC's target datagrams
 SIM_CONFIG="${AGENT_SIM_CONFIG:-$REPO/deploy/sim/sim_rings_dynamic.yaml}"
-NODES=description,sim,arm,swerve,camera,wrist_camera,power,estimator,pose_servo,wbc,3d_perception,agent_interface
+NODES=description,sim,arm,swerve,camera,wrist_camera,power,estimator,pose_servo,qp_wbc,3d_perception,agent_interface
 AGENT=1
 INHERIT=""
 while [[ $# -gt 0 ]]; do
@@ -106,14 +106,14 @@ tmux new-window -t "$NAME" -n proxy -c "$REPO"
 tmux send-keys -t "$NAME:proxy" "$ENVS && '$PY' '$HERE/proxy.py' --upstream 'unix:$RT/robot/frontend.sock' \
 --uds '$SOCK' --wbc-socket '$WBC_SOCK' --log '$H/requests.jsonl'" Enter
 tmux new-window -t "$NAME" -n relay -c "$REPO"
-tmux send-keys -t "$NAME:relay" "$ENVS && '$PY' '$HERE/dgram_relay.py' --listen '$WBC_SOCK' --to 'unix:$RT/robot/wbc.target.sock' \
+tmux send-keys -t "$NAME:relay" "$ENVS && '$PY' '$HERE/dgram_relay.py' --listen '$WBC_SOCK' --to 'unix:$RT/robot/qp_wbc.target.sock' \
 --log '$H/wbc_datagrams.jsonl'" Enter
 tmux new-window -t "$NAME" -n score -c "$REPO"
 tmux send-keys -t "$NAME:score" "$ENVS && '$PY' '$HERE/score.py' --sim 'unix:$RT/robot/sim.sock' --every 10 \
 --out '$H/scores.jsonl'" Enter
 tmux new-window -t "$NAME" -n record -c "$REPO"
 tmux send-keys -t "$NAME:record" "$ENVS && '$PY' -m robot_utils.collect run --robot local --out '$H/recording' \
---task 'rings (coding agent $NAME)' --no-set-task --streams arm/stream,swerve/stream,estimator/stream,wbc/stream --scene3d sim \
+--task 'rings (coding agent $NAME)' --no-set-task --streams arm/stream,swerve/stream,estimator/stream,qp_wbc/stream --scene3d sim \
 --rotate 500M" Enter
 
 if [[ $AGENT == 1 ]]; then

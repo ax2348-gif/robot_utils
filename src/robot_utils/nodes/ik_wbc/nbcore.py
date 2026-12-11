@@ -1,4 +1,4 @@
-"""The IK controller's compiled numeric core (docs/ik_teleop.md "The compiled core"): numba versions of control.py's
+"""The IK controller's compiled numeric core (docs/ik_wbc.md "The compiled core"): numba versions of control.py's
 per-tick numerics, each the numpy code's operations in its order (and numpy's array layouts before each BLAS call), so
 the results are the pure path's bit for bit. BLAS / LAPACK calls (np.dot, @, solve, svd, lstsq) go to the same
 routines through scipy's bindings; J^T J and J J^T, which numpy computes by syrk (numba has only gemm: other
@@ -13,7 +13,7 @@ import math
 import numba
 import numpy as np
 
-FASTMATH = False            # off: no gain, not bit-identical (docs/ik_teleop.md "The compiled core")
+FASTMATH = False            # off: no gain, not bit-identical (docs/ik_wbc.md "The compiled core")
 MAX_STEP = math.pi / 4      # control.MAX_STEP
 FAR = 10.0                  # control.FAR
 LIMIT_GAIN = 0.5            # control.LIMIT_GAIN

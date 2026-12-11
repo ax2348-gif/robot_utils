@@ -4,8 +4,8 @@
 # node-to-node links work unchanged. Format: frontend/nodes.yaml. Development machines, erid or Docker only.
 #
 # The stack launcher starts (in this order) the instances listed in its --nodes (default: description, sim, arm,
-# swerve, camera, wrist_camera, power, estimator, pose_servo, wbc, ik_teleop); the rest have a Start button on the landing
-# page.
+# swerve, camera, wrist_camera, power, estimator, pose_servo, qp_wbc, ik_wbc); the rest have a Start button on the
+# landing page.
 
 nodes:
   # the robot model (GET /model*); its own data dir, so a sim never touches a real robot's calibrations
@@ -21,13 +21,14 @@ nodes:
   - {name: power, kind: power, start: {module: robot_utils.nodes.power, args: [--fake]}}
   - {name: estimator, kind: estimator, start: {module: robot_utils.nodes.estimator}}
   - {name: pose_servo, kind: pose_servo, start: {module: robot_utils.nodes.pose_servo}}
-  # whole-body control (docs/wbc.md); target datagrams on UDP 127.0.0.1:9410 and <runtime>/robot/wbc.target.sock
+  # whole-body control (docs/wbc.md); target datagrams on UDP 127.0.0.1:9410 and <runtime>/robot/qp_wbc.target.sock
   # (a teleop client on this machine). It and pose_servo hold the same leases while enabled: one at a time.
-  - {name: wbc, kind: wbc, start: {module: robot_utils.nodes.wbc}}
-  # the split IK teleop beside it (docs/ik_teleop.md): the same client contract, UDP 127.0.0.1:9411 and
-  # <runtime>/robot/ik_teleop.target.sock; quest_teleop picks one (its page: controller)
-  - {name: ik_teleop, kind: ik_teleop, start: {module: robot_utils.nodes.ik_teleop}}
-  # Quest whole-body teleop through the wbc above (docs/quest_teleop_node.md; Start button, not started by default).
+  - {name: qp_wbc, kind: qp_wbc, start: {module: robot_utils.nodes.wbc}}
+  # the split IK teleop beside it (docs/ik_wbc.md): the same client contract, UDP 127.0.0.1:9411 and
+  # <runtime>/robot/ik_wbc.target.sock; quest_teleop picks one (its page: controller)
+  - {name: ik_wbc, kind: ik_wbc, start: {module: robot_utils.nodes.ik_wbc}}
+  # Quest whole-body teleop through qp_wbc or ik_wbc above (docs/quest_teleop_node.md; Start button, not started by
+  # default).
   # The headset by `ssh quest` (this machine's ~/.ssh/config); --ar :8080 = the robot AR view at this stack's landing
   # page, at this machine's address toward the headset (start the stack with --host 0.0.0.0 so the headset reaches it).
   # --sim sim: Start and the A button reset this sim (and the estimator) first (docs/quest_teleop_node.md, "Episodes");

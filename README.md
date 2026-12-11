@@ -50,7 +50,8 @@ landing page that indexes them. Start each on the robot from this checkout, with
 | camera (Orbbec Gemini 336L: color, depth, IR, IMU) | `python -m robot_utils.nodes.orbbec` | `/nodes/camera/` | [docs/orbbec_node.md](docs/orbbec_node.md) |
 | swerve base | `python -m robot_utils.nodes.swerve` | `/nodes/swerve/` | [docs/swerve_node.md](docs/swerve_node.md) |
 | arm (reBot Arm B601-DM: gravity-compensated Cartesian control, gripper) | `python -m robot_utils.nodes.arm` | `/nodes/arm/` | [docs/arm.md](docs/arm.md) |
-| wbc (whole-body control: the arm and the base together so the end effector follows world targets) | `python -m robot_utils.nodes.wbc` | `/nodes/wbc/` | [docs/wbc.md](docs/wbc.md) |
+| qp_wbc (whole-body control by a QP: the arm and the base together so the end effector follows world targets) | `python -m robot_utils.nodes.wbc` | `/nodes/qp_wbc/` | [docs/wbc.md](docs/wbc.md) |
+| ik_wbc (whole-body control split: the base by its reference, each arm by IK; the same client contract) | `python -m robot_utils.nodes.ik_wbc` | `/nodes/ik_wbc/` | [docs/ik_wbc.md](docs/ik_wbc.md) |
 | quest_teleop (Meta Quest whole-body teleop through the WBC; see [Teleoperation](#teleoperation-meta-quest)) | `python -m robot_utils.nodes.quest_teleop` | `/nodes/quest_teleop/` | [docs/quest_teleop_node.md](docs/quest_teleop_node.md) |
 | estimator (pose from swerve odometry + camera IMU) | `python -m robot_utils.nodes.estimator` | `/nodes/estimator/` | [docs/estimator_node.md](docs/estimator_node.md) |
 | pose servo (drive the base to a pose: jerk-limited, uses the estimator) | `python -m robot_utils.nodes.pose_servo` | `/nodes/pose_servo/` | [docs/pose_servo_node.md](docs/pose_servo_node.md) |
@@ -94,7 +95,7 @@ robot (or the simulator), and the headset is only an input device.
 
 ```
 Quest headset                         this repo (the robot's Pi, or a Mac running the sim)
-quest_env native app  --TCP 9391-->   quest_teleop node  --datagrams-->  wbc node  -->  arm node + swerve node
+quest_env native app  --TCP 9391-->   quest_teleop node  --datagrams-->  qp_wbc node  -->  arm node + swerve node
 (poses, buttons, sticks,              (arming, clutch,                    (QP: arm and base       (or the sim world)
  control_intent)                       body-frozen mapping, episodes)     together)
 ```
@@ -149,7 +150,7 @@ python -m robot_utils.nodes.sim.stack --no-pull --host 0.0.0.0   # reachable fro
 ```
 
 The stack starts the landing page and the nodes in order (description, sim, arm, swerve, cameras, power,
-estimator, pose servo, wbc); the sim page is `/nodes/sim/`. Ctrl-C stops everything. `--no-pull` skips copying
+estimator, pose servo, qp_wbc, ik_wbc); the sim page is `/nodes/sim/`. Ctrl-C stops everything. `--no-pull` skips copying
 the robot's camera calibrations over ssh (only possible with access to the robot); without them the camera
 mounts are nominal.
 

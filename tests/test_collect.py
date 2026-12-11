@@ -120,10 +120,10 @@ def test_index_orders_and_skips(tmp_path):
 # -- recording -----------------------------------------------------------------------------------
 
 def test_batching_only_the_row_streams(tmp_path):
-    s = Session("http://bot", tmp_path, "t", ["camera/color", "arm/stream", "wbc/stream", "quest_teleop/oplog/stream",
+    s = Session("http://bot", tmp_path, "t", ["camera/color", "arm/stream", "qp_wbc/stream", "quest_teleop/oplog/stream",
                                               "camera/stream?streams=depth&mode=raw"], batch_ms=50)
     params = {sp.name: sp.params for sp in s.specs}
-    assert params["arm"] == {"batch_ms": "50"} and params["wbc"] == {"batch_ms": "50"}
+    assert params["arm"] == {"batch_ms": "50"} and params["qp_wbc"] == {"batch_ms": "50"}
     assert "batch_ms" not in params["camera.color"] and params["quest_teleop.oplog"] == {}
     assert "batch_ms" not in params["camera.stream.streams.depth.mode.raw"]
     s = Session("http://bot", tmp_path, "t", ["arm/stream"], session_name="b")       # the default: every row alone

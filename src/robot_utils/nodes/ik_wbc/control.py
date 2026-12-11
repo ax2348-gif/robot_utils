@@ -27,7 +27,7 @@ targets never move the base.
    per 2 ms (theirs),
    scaled so every joint origin moves ≤ ``floor`` dt; ``humanlike``: the WBC's human-like attractors
    (``wbc/humanlike.py``: the swivel model + the operator's elbow hint), in the damped null space.
-3. The command follows. ``walk`` ``step`` (the default; docs/ik_teleop.md "The step limiter"): the pose gap
+3. The command follows. ``walk`` ``step`` (the default; docs/ik_wbc.md "The step limiter"): the pose gap
    ``e = target ⊖ FK(q_cmd)`` in the same metric, ``λ = clip(⟨v_hand, e⟩/⟨e,e⟩ dt + c + min(1, floor dt/‖e‖), ±1)``
    (c: the gap halves every ``gap_half_life``); the hand's step is ``solve_step``: the IK solve to the stepped pose
    ``FK(q_cmd) ⊕ λe`` seeded at the command (no restart, no lean, ≤ ``step_ik_iters`` steps, a joint on its limit
@@ -43,7 +43,7 @@ constant; the floor caps scale with dt), the hand speed's source, the joint spee
 (the node's hold).
 
 The numerics run compiled (nbcore.py, numba) when numba imports and the construction finds them bit for bit the pure
-path's here (``IkController._check_core``; docs/ik_teleop.md "The compiled core").
+path's here (``IkController._check_core``; docs/ik_wbc.md "The compiled core").
 """
 from __future__ import annotations
 
@@ -259,7 +259,7 @@ class IkResult:
 
 # Bit-identical, cheaper stand-ins for numpy calls made thousands of times a tick (the IK is mostly small-array call
 # overhead: ~2.8k calls a tick; on the Pi the controller took 6-9 ms of the 10 ms tick, 2026-12-07). Each computes
-# exactly what the numpy call does (tests/test_ik_teleop_control.py replays the controller against them).
+# exactly what the numpy call does (tests/test_ik_wbc_control.py replays the controller against them).
 def _clip(x, lo, hi):
     """np.clip(x, lo, hi): numpy's own definition, minimum(maximum(x, lo), hi), without its dispatch."""
     return _minimum(_maximum(x, lo), hi)

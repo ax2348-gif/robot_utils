@@ -108,8 +108,8 @@ def create_app(node: WbcNode, start: bool = True) -> FastAPI:
     async def _value_error(request: Request, exc: ValueError):
         return JSONResponse(status_code=422, content={"detail": str(exc)})
 
-    add_base_routes(app, lambda: {"node": "wbc", "state": node.state})
-    add_page_routes(app, node_meta(node.name, "Whole-body control", __version__, "wbc", actuated=True,
+    add_base_routes(app, lambda: {"node": "qp_wbc", "state": node.state})
+    add_page_routes(app, node_meta(node.name, "Whole-body control", __version__, "qp_wbc", actuated=True,
                                    rate_hz=round(node.cfg.rate_hz)))
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -137,7 +137,7 @@ def create_app(node: WbcNode, start: bool = True) -> FastAPI:
                      max_backlog_s: float = Query(20.0, gt=0, le=600)):
         gen = rows_stream(node.hub, node.fields, node.units, channel="tick", kind="tick", batch_ms=batch_ms,
                           max_hz=max_hz, max_rows=int(max_backlog_s * node.cfg.rate_hz),
-                          schema_extra={"node": "wbc", "rate_hz": node.cfg.rate_hz})
+                          schema_extra={"node": "qp_wbc", "rate_hz": node.cfg.rate_hz})
         return StreamingResponse(gen, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
     # -- lease ---------------------------------------------------------------------------------------------

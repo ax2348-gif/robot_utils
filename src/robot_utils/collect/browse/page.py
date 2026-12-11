@@ -199,6 +199,9 @@ class Rows {
 const R = {};
 const rows = name => R[name] || (R[name] = new Rows(name));
 const have = name => S.rec && S.rec.streams[name];
+// the QP WBC's tick rows: qp_wbc/stream, wbc/stream before the rename (2026-12)
+const WB_NAMES = ["qp_wbc", "wbc"];
+let WB = "qp_wbc";
 
 // ---- camera frames ------------------------------------------------------------------------------
 class Frames {
@@ -414,7 +417,7 @@ function pose(st, prefix, t){ if (!have(st)) return null; const r = rows(st), v 
   if (v.some(x => !fin(x))) return null; const q = nq(v.slice(3)); return q ? {p: v.slice(0, 3), q, R: qToR(q)} : null; }
 function needs3D(){
   const ee = S.ee;
-  if (have("wbc")) rows("wbc").need(["base_x", "base_y", "base_yaw", "armed", "state", "limited_by", "base_mode", `${ee}_err_pos`, `${ee}_err_meas_pos`, `${ee}_gripper`]
+  if (have(WB)) rows(WB).need(["base_x", "base_y", "base_yaw", "armed", "state", "limited_by", "base_mode", `${ee}_err_pos`, `${ee}_err_meas_pos`, `${ee}_gripper`]
     .concat(...["tgt", "cmd", "meas"].map(k => POSE.map(p => `${ee}_${k}_${p}`))).concat([1, 2, 3, 4, 5, 6].map(i => `${ee}_q_cmd${i}`)));
   if (have("arm")) rows("arm").need([1, 2, 3, 4, 5, 6].map(i => `j${i}_q`).concat(["g_gap"]));
   if (have("estimator")) rows("estimator").need(["x", "y", "theta"]);
@@ -428,7 +431,7 @@ const LIMITS = ["", "reach", "manipulability", "fence", "joint limit", "base lim
 let trail = null;      // the base path over the whole recording (decimated)
 
 function basePose(t){
-  if (have("wbc")){ const w = rows("wbc"), x = w.at("base_x", t), y = w.at("base_y", t), th = w.at("base_yaw", t); if (fin(x) && fin(y) && fin(th)) return [x, y, th, "wbc"]; }
+  if (have(WB)){ const w = rows(WB), x = w.at("base_x", t), y = w.at("base_y", t), th = w.at("base_yaw", t); if (fin(x) && fin(y) && fin(th)) return [x, y, th, WB]; }
   if (have("estimator")){ const e = rows("estimator"), x = e.at("x", t), y = e.at("y", t), th = e.at("theta", t); if (fin(x) && fin(y)) return [x, y, fin(th) ? th : 0, "estimator"]; }
   return null;
 }
@@ -456,14 +459,14 @@ function drawRobot(g, W, H, t, view, follow, compact){
   grid(D0, Math.round(focus[0]), Math.round(focus[1]), 0, R0, step);
   for (let k = 0; k < 3; k++){ const d = [0, 0, 0]; d[k] = 0.2; D0.line([0, 0, 0], d, AX[k], 1.2); }
   // the robot from the scene when it has the robot's bodies (the sim's own geometry: exact); else from the description
-  const W8a = have("wbc") ? rows("wbc") : null, armedA = W8a ? W8a.at("armed", t, true) > 0.5 : false;
+  const W8a = have(WB) ? rows(WB) : null, armedA = W8a ? W8a.at("armed", t, true) > 0.5 : false;
   const sceneRobot = !!(sc && sc.G && sc.G.hasRobot);
   if (sc && sc.G) drawScene(g, P0, sc.f, sc.G, {robot: true, armCol: armedA ? C.live : null});
   // the base path: the whole recording faint, the last 5 s solid
   if (trail) D.path(trail.map(p => p ? [p[1], p[2], 0] : null), C.rule, 1.5);
-  if (bp){ const w = have("wbc") ? rows("wbc") : rows("estimator"), fx = have("wbc") ? "base_x" : "x", fy = have("wbc") ? "base_y" : "y";
+  if (bp){ const w = have(WB) ? rows(WB) : rows("estimator"), fx = have(WB) ? "base_x" : "x", fy = have(WB) ? "base_y" : "y";
     const [ts, xs] = w.series(fx, t - 5, t, 2), [, ys] = w.series(fy, t - 5, t, 2); D.path(ts.map((_, i) => [xs[i], ys[i], 0]), C.muted, 1.5); }
-  const ee = S.ee, W8 = have("wbc") ? rows("wbc") : null;
+  const ee = S.ee, W8 = have(WB) ? rows(WB) : null;
   // the base hint target (body-frozen, engaged): a dashed footprint
   if (have("oplog.sent")){ const o = rows("oplog.sent"); if (o.at("base_mode", t, true) === 3){ const hx = o.at("hint_x", t, true), hy = o.at("hint_y", t, true), hth = o.at("hint_yaw", t, true);
     if (fin(hx) && fin(hy) && fin(hth)){ const c = Math.cos(hth), sn = Math.sin(hth), h = rb.frame_size / 2, B = q => [hx + c * q[0] - sn * q[1], hy + sn * q[0] + c * q[1], 0.005];
@@ -473,7 +476,7 @@ function drawRobot(g, W, H, t, view, follow, compact){
   if (an && an.robot_frame){ const [ax, ay, ath] = an.robot_frame, c = Math.cos(ath), sn = Math.sin(ath);
     D.line([ax, ay, 0.01], [ax + 0.3 * c, ay + 0.3 * sn, 0.01], C.muted, 1.2, [3, 3]); D.line([ax, ay, 0.01], [ax - 0.3 * sn, ay + 0.3 * c, 0.01], C.muted, 1.2, [3, 3]);
     if (an.ee_anchor){ const p = an.ee_anchor.slice(0, 3); triad(D, p, qToR(an.ee_anchor.slice(3)), 0.05, 1, C.muted, [2, 2]); D.text(p, "anchor", C.muted, 6, 12); } }
-  if (!bp){ g.fillStyle = C.muted; g.fillText(sceneRobot ? "sim scene · no wbc / estimator pose at this time" : "no base pose (wbc / estimator) at this time", 10, H - 10); return; }
+  if (!bp){ g.fillStyle = C.muted; g.fillText(sceneRobot ? "sim scene · no WBC / estimator pose at this time" : "no base pose (WBC / estimator) at this time", 10, H - 10); return; }
   const [px, py, th] = bp, ct = Math.cos(th), st = Math.sin(th), Bw = q => [px + ct * q[0] - st * q[1], py + st * q[0] + ct * q[1], q[2] || 0];
   const armed = W8 ? W8.at("armed", t, true) > 0.5 : false, wstate = W8 ? W8.at("state", t, true) : NaN;
   const ink = C.ink, h = rb.frame_size / 2;
@@ -501,7 +504,7 @@ function drawRobot(g, W, H, t, view, follow, compact){
   const roles = [["tgt", C.signal, "target"], ["cmd", C.p[1], "command"], ["meas", ink, "measured"]];
   if (W8) for (const [k, col] of roles){ const [ts, xs] = W8.series(`${ee}_${k}_x`, t - 2, t, 2), [, ys] = W8.series(`${ee}_${k}_y`, t - 2, t, 2), [, zs] = W8.series(`${ee}_${k}_z`, t - 2, t, 2);
     g.globalAlpha = 0.55; D.path(ts.map((_, i) => fin(xs[i]) ? [xs[i], ys[i], zs[i]] : null), col, 1); g.globalAlpha = 1; }
-  for (const [k, col] of roles){ const P7 = pose("wbc", `${ee}_${k}_`, t); if (!P7) continue;
+  for (const [k, col] of roles){ const P7 = pose(WB, `${ee}_${k}_`, t); if (!P7) continue;
     triad(D, P7.p, P7.R, k === "tgt" ? 0.07 : 0.045, k === "tgt" ? 1.6 : 1.1, col); if (k === "tgt") D.ring(P7.p, col, 6, 1.4); else D.dot(P7.p, col, k === "meas" ? 2.5 : 2); }
   // labels
   g.setLineDash([]); g.font = "11px " + C.font; let y = H - 10;
@@ -572,9 +575,9 @@ const plots = [];      // {el, cv, series: [{stream, field, unit}], win}
 let plotWin = 10;
 function defaultPlots(){
   const ee = S.ee, out = [];
-  if (have("wbc")) out.push([["wbc", `${ee}_err_pos`], ["wbc", `${ee}_err_meas_pos`]]);
-  if (have("wbc")) out.push([["wbc", `${ee}_tgt_z`], ["wbc", `${ee}_cmd_z`], ["wbc", `${ee}_meas_z`]]);
-  if (have("wbc")) out.push([["wbc", "base_vx"], ["wbc", "base_vy"], ["wbc", "base_w"]]);
+  if (have(WB)) out.push([[WB, `${ee}_err_pos`], [WB, `${ee}_err_meas_pos`]]);
+  if (have(WB)) out.push([[WB, `${ee}_tgt_z`], [WB, `${ee}_cmd_z`], [WB, `${ee}_meas_z`]]);
+  if (have(WB)) out.push([[WB, "base_vx"], [WB, "base_vy"], [WB, "base_w"]]);
   if (have("arm")) out.push([1, 2, 3, 4, 5, 6].map(i => ["arm", `j${i}_q`]));
   if (have("arm")) out.push([["arm", "g_gap"], ["arm", "g_gap_cmd"]]);
   if (have("oplog.headset")) out.push([["oplog.headset", "right_grip"], ["oplog.headset", "right_trigger"], ["oplog.headset", "right_engaged"]]);
@@ -582,6 +585,7 @@ function defaultPlots(){
 }
 function unitOf(st, f){ const s = S.rec.streams[st]; const u = s && s.fields ? (s.fields.find(x => x[0] === f) || [])[1] : ""; return u || ""; }
 function addPlot(series){
+  series = series.map(([st, f]) => [WB_NAMES.includes(st) ? WB : st, f]);   // a saved plot of either name
   series = series.filter(([st, f]) => have(st) && (S.rec.streams[st].fields || []).some(x => x[0] === f));
   if (!series.length) return;
   const el = document.createElement("div"); el.className = "panel plot"; el.dataset.panel = "plot";
@@ -606,7 +610,7 @@ function drawPlot(g, W, H, t, p, win, opts){
   if (!fin(lo)){ lo = 0; hi = 1; } if (hi - lo < 1e-9){ hi += 0.5; lo -= 0.5; } const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
   const Y = v => top + (1 - (v - lo) / (hi - lo)) * (H - top - bot);
   // armed (from the WBC) as a faint band along the bottom; events as ticks
-  if (have("wbc") && rows("wbc").has("armed")){ const [ts, vs] = rows("wbc").series("armed", a, b, 5); g.fillStyle = C.sigbg;
+  if (have(WB) && rows(WB).has("armed")){ const [ts, vs] = rows(WB).series("armed", a, b, 5); g.fillStyle = C.sigbg;
     for (let i = 0; i + 1 < ts.length; i++) if (vs[i] > 0.5) g.fillRect(X(ts[i]), H - bot + 3, Math.max(1, X(ts[i + 1]) - X(ts[i]) + 0.5), 4); }
   g.strokeStyle = C.rule; g.lineWidth = 1; g.setLineDash([]);
   for (const e of (S.rec.events || [])) if (e.t >= a && e.t <= b && /episode|estop|fault/.test(e.kind)){ g.beginPath(); g.moveTo(X(e.t), top); g.lineTo(X(e.t), H - bot); g.stroke(); }
@@ -755,8 +759,8 @@ async function openRec(key, ep){
     for (const k in R) delete R[k]; sceneReset(); for (const k in F){ for (const b of F[k].img.values()) if (b && b.close) b.close(); delete F[k]; }
     S.key = key; S.rec = null;
     const [rec, model] = await Promise.all([api("api/recording?" + qs({key})).then(r => r.json()), api("api/model?" + qs({key})).then(r => r.json())]);
-    S.rec = rec; S.model = model;
-    const wbc = rec.streams.wbc; const m = wbc && (wbc.fields || []).map(f => f[0].match(/^(.+)_tgt_x$/)).find(Boolean); S.ee = m ? m[1] : "arm";
+    S.rec = rec; S.model = model; WB = WB_NAMES.find(n => rec.streams[n]) || WB_NAMES[0];
+    const wbc = rec.streams[WB]; const m = wbc && (wbc.fields || []).map(f => f[0].match(/^(.+)_tgt_x$/)).find(Boolean); S.ee = m ? m[1] : "arm";
     S.modules = (model.description && model.description.robot && model.description.robot.modules) || [{name: "FL", x: 0.1656, y: 0.1656}, {name: "FR", x: 0.1656, y: -0.1656}, {name: "RR", x: -0.1656, y: -0.1656}, {name: "RL", x: -0.1656, y: 0.1656}];
     $("#src").textContent = `${rec.path} · model ${model.model_version || "version not recorded"}: ${model.description_source}${model.chain ? "" : " · " + model.chain_source}`;
     $("#src").title = $("#src").textContent;
@@ -772,9 +776,9 @@ async function openRec(key, ep){
     // the base path and the armed track over the whole recording (decimated)
     trail = null; armedTrack = null;
     const span = rec.t1 - rec.t0, stride = Math.max(1, Math.round(span * 100 / 3000));
-    const bs = have("wbc") ? ["wbc", "base_x", "base_y"] : have("estimator") ? ["estimator", "x", "y"] : null;
+    const bs = have(WB) ? [WB, "base_x", "base_y"] : have("estimator") ? ["estimator", "x", "y"] : null;
     if (bs) rowsOnce(bs[0], [bs[1], bs[2]], rec.t0, rec.t1, stride).then(([t, v]) => { trail = []; for (let i = 0; i < t.length; i++){ const x = v[i * 2], y = v[i * 2 + 1]; trail.push(fin(x) && fin(y) ? [t[i], x, y] : null); } S.dirty = true; });
-    if (have("wbc")) rowsOnce("wbc", ["armed"], rec.t0, rec.t1, stride).then(([t, v]) => { armedTrack = [t, v]; S.dirty = true; });
+    if (have(WB)) rowsOnce(WB, ["armed"], rec.t0, rec.t1, stride).then(([t, v]) => { armedTrack = [t, v]; S.dirty = true; });
     $("#title").textContent = rec.kind === "episode" ? `Episode ${rec.meta.id || ""}` : `Session ${rec.path.split("/").pop()}`;
   }
   const rec = S.rec;

@@ -13,7 +13,7 @@ nodes:
   - {name: estimator, kind: estimator, start: {module: robot_utils.nodes.estimator}}
   - {name: pose_servo, kind: pose_servo, start: {module: robot_utils.nodes.pose_servo}}
   # whole-body control (docs/wbc.md): it and pose_servo hold the same leases while enabled, one at a time
-  - {name: wbc, kind: wbc, start: {module: robot_utils.nodes.wbc, args: [--udp-host, none, --timing, lenient]}}
+  - {name: qp_wbc, kind: qp_wbc, start: {module: robot_utils.nodes.wbc, args: [--udp-host, none, --timing, lenient]}}
   - {name: 3d_perception, kind: 3d_perception, start: {module: robot_utils.nodes.perception3d, args: [--allow-nominal]}}
   - {name: agent_interface, kind: agent_interface, start: {module: robot_utils.nodes.agent_interface,
                                                            args: [--no-require-imu]}}

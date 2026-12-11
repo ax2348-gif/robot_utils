@@ -486,7 +486,7 @@ def test_load_the_control_tick_stays_on_time_while_the_server_is_hammered(capsys
 
 def test_profile_reload_refreshes_the_servers_gains(rig, monkeypatch):
     """POST /profile re-reads the gain file in the control process; GET /gains (the server process) must show the
-    reloaded gains too, not its cache from start (2026-12-05: a reloaded kp 50 / kd 5 showed as 40 / 3, and ik_teleop
+    reloaded gains too, not its cache from start (2026-12-05: a reloaded kp 50 / kd 5 showed as 40 / 3, and ik_wbc
     sized its lead bound from the stale kp)."""
     import dataclasses
     from robot_utils.nodes.arm import config as C

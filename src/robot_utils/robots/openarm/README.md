@@ -9,10 +9,10 @@ Enactic's window (the one deliberate change). The arm node also drives the real 
 - **The 2026-12-05 tuning is EXPERIMENTAL** (tag `openarm-tuning-2026-12-05-experimental`): the best so far in use
   (no tactile buzz, almost no sticking: slow-move hand error p90 under 0.7 mm at the encoders), with loose limits to
   revisit. Risks: (1) the arm's acceleration caps are a TEMPORARY 10000 rad/s² (arm_type.yaml, f06f6cf), so the arm
-  node does not limit acceleration; (2) ik_teleop's speed-up limit is off on every joint (`walk_acc_free` 1–7), so
+  node does not limit acceleration; (2) ik_wbc's speed-up limit is off on every joint (`walk_acc_free` 1–7), so
   only the joint speed caps and the lead bound (lead_torque / kp) bound a commanded step; (3) the stiction boost sits
   at ~0.95 × the measured static friction, above Anvil's figure: a joint whose friction drops (warm, worn) can be
-  driven by it alone (none seen in five scans), plus up to 0.3 × from the integral; (4) ik_teleop's full IK runs at
+  driven by it alone (none seen in five scans), plus up to 0.3 × from the integral; (4) ik_wbc's full IK runs at
   most 10 iterations a tick (out of reach it is the tick's cost; not timed on the Pi); (5) the open review findings
   (docs/plans/ik_teleop_review_2026-12-05.md): the velocity feedforward ignores the limiter, step mode has no
   Cartesian speed cap, the target extrapolation reverses after a datagram gap; (6) all of it measured on the motor
@@ -24,7 +24,7 @@ Enactic's window (the one deliberate change). The arm node also drives the real 
   `position_source: feedback` (3d2e464, 2026-11-27, the day the arms arrived: "OpenArm's own driver uses it", register
   81 "not yet checked on these motors"); it was never tried. So `q == q_mot`: gravity compensation
   (`kin.gravity(r.q)`), the IK / track seed, FK, the joint stream's lead check and the state sent to the WBC /
-  ik_teleop all see the motor encoder, gearbox backlash invisible. Every OpenArm tuning since (gains, the gravity
+  ik_wbc all see the motor encoder, gearbox backlash invisible. Every OpenArm tuning since (gains, the gravity
   `tau_scale` fit, the stiction boost and its integral term, the 2026-12-05 step scans) was measured on it.
   **Unknown:** whether these DM8009 / DM4340 / DM4310 joints are 2EC (dual encoder) variants (the gripper's
   DM-J4310-2EC is), whether their firmware answers register 81, whether `xout` is a real second encoder, and whether

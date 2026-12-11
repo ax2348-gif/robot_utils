@@ -10,7 +10,7 @@ the time base of the whole collection. The field per record type:
 ==============  ======================================================================
 record          time field
 ==============  ======================================================================
-``rows``        per row: ``t_tick`` (arm, swerve, wbc), else ``t`` (estimator), else
+``rows``        per row: ``t_tick`` (arm, swerve, qp_wbc), else ``t`` (estimator), else
                 ``t_sensor`` / ``t_end`` / ``t_capture`` (camera IMU); NaN falls back to
                 the next present column
 ``imu``         the same, from the fields carried inline

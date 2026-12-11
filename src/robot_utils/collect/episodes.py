@@ -6,7 +6,8 @@ and ``add``s what it returns); the Pi log is authoritative, and a ``seq`` the lo
 have either is skipped (``skip_missing``) and noted in ``events.jsonl``.
 
 Episode boundaries (the contract's event line, docs/plans/data_collection_v1.md):
-``episode_start`` opens ``episode`` with ``detail.task`` (and ``detail.controller``: wbc | ik_teleop); ``episode_stop`` closes it ``kept``;
+``episode_start`` opens ``episode`` with ``detail.task`` (and ``detail.controller``: qp_wbc | ik_wbc;
+recorded before the rename: wbc | ik_teleop, read as the new names, ``controller_name``); ``episode_stop`` closes it ``kept``;
 ``episode_abort`` closes it ``aborted`` with ``detail.reason``. Every event while it is open is
 listed in its ``events`` (seqs). An episode still open when the session ends is closed
 ``aborted`` / ``session ended`` (``close_open``).
@@ -20,6 +21,13 @@ from pathlib import Path
 from typing import Callable, Optional
 
 log = logging.getLogger("collect")
+
+CONTROLLERS_RENAMED = {"wbc": "qp_wbc", "ik_teleop": "ik_wbc"}     # the controllers' names before 2026-12
+
+
+def controller_name(name: Optional[str]) -> Optional[str]:
+    """A ``controller`` under its current name (a recording or a client from before the rename: the old one)."""
+    return CONTROLLERS_RENAMED.get(name, name)
 
 
 class EpisodeIndex:
@@ -92,7 +100,7 @@ class EpisodeIndex:
         if kind == "episode_start":
             if self.open is not None:
                 self._close("aborted", "no stop event before the next episode_start", ev, include=False)
-            self.open = {"id": ev.get("episode"), "task": detail.get("task"), "controller": detail.get("controller"),
+            self.open = {"id": ev.get("episode"), "task": detail.get("task"), "controller": controller_name(detail.get("controller")),
                          "t_start": ev.get("t"),
                          "wall_start": ev.get("wall"), "seq_start": ev["seq"], "events": [ev["seq"]],
                          "via": [via]}
@@ -139,7 +147,7 @@ class EpisodeIndex:
     def open_from_state(self, ep: dict):
         """Open an episode from the node's ``/state`` (``{id, task, t_start, start_seq}``) when its start
         event is not available."""
-        self.open = {"id": ep["id"], "task": ep.get("task"), "controller": ep.get("controller"),
+        self.open = {"id": ep["id"], "task": ep.get("task"), "controller": controller_name(ep.get("controller")),
                      "t_start": ep.get("t_start"), "wall_start": None,
                      "seq_start": ep.get("start_seq"), "events": [], "via": ["state"]}
 
@@ -153,4 +161,8 @@ def read_episodes(path: Path) -> list[dict]:
     if not Path(path).exists():
         return []
     with open(path) as f:
-        return [json.loads(line) for line in f if line.strip()]
+        eps = [json.loads(line) for line in f if line.strip()]
+    for e in eps:
+        if e.get("controller") is not None:
+            e["controller"] = controller_name(e["controller"])
+    return eps

@@ -89,14 +89,14 @@ def make_session(out: Path, seconds: float = 60.0, cam_fps: float = 30.0, cam_si
     rng = np.random.default_rng(seed)
     WB_F, WB_U, _ = stream_fields(["arm"])
     names = {"camera.color": "camera/color", "wrist_camera.color": "wrist_camera/color", "arm": "arm/stream",
-             "swerve": "swerve/stream", "estimator": "estimator/stream", "wbc": "wbc/stream",
+             "swerve": "swerve/stream", "estimator": "estimator/stream", "qp_wbc": "qp_wbc/stream",
              "quest_teleop.oplog": "quest_teleop/oplog/stream"}
     W = {n: _Writer(out, n, rotate) for n in names}
     for n, (f, u) in {"arm": (ARM_F, ARM_U), "swerve": (SW_F, SW_U), "estimator": (EST_F, EST_U),
-                      "wbc": (WB_F, WB_U)}.items():
+                      "qp_wbc": (WB_F, WB_U)}.items():
         W[n].schema(schema_record(1, f, u))
     col = {n: {k: i for i, k in enumerate(f)} for n, f in (("arm", ARM_F), ("swerve", SW_F), ("estimator", EST_F),
-                                                            ("wbc", WB_F))}
+                                                            ("qp_wbc", WB_F))}
 
     # -- the operator: the fake headset's episodes scenario, looped -------------------------------
     keys = FH.episodes_scenario()
@@ -162,7 +162,7 @@ def make_session(out: Path, seconds: float = 60.0, cam_fps: float = 30.0, cam_si
                 s[col["swerve"][f"{m}_drive_vel"]] = 0.2
         W["swerve"].write(rows_record(s[None, :], 1))
         w = np.full(len(WB_F), np.nan)
-        c = col["wbc"]
+        c = col["qp_wbc"]
         w[[c["t_tick"], c["base_x"], c["base_y"], c["base_yaw"], c["state"], c["armed"]]] = [t, bx, by, byaw, 3, 1]
         pm, qm = ee_world(t, q)
         pc, qc = ee_world(t, q + 0.01)
@@ -175,7 +175,7 @@ def make_session(out: Path, seconds: float = 60.0, cam_fps: float = 30.0, cam_si
         w[c["arm_err_pos"]] = float(np.linalg.norm(pt - pc))
         w[c["arm_err_meas_pos"]] = float(np.linalg.norm(pt - pm))
         w[c["base_vx"]] = 0.05
-        W["wbc"].write(rows_record(w[None, :], 1))
+        W["qp_wbc"].write(rows_record(w[None, :], 1))
 
     # -- cameras -----------------------------------------------------------------------------------
     cw, ch = cam_size

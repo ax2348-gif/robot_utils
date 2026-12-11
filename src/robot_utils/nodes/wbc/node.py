@@ -260,7 +260,7 @@ class WbcNode:
                  estimator: Optional[str] = "estimator", config: Optional[dict] = None,
                  clock: Callable[[], float] = time.monotonic, udp_host: Optional[str] = "127.0.0.1",
                  udp_port: int = 9410, unix_socket: Optional[str] = None, arm_socket: Optional[str] = None,
-                 name: str = "wbc", arms: Optional[dict] = None, arm_sockets: Optional[dict] = None,
+                 name: str = "qp_wbc", arms: Optional[dict] = None, arm_sockets: Optional[dict] = None,
                  robot: Optional[str] = None, empty=(), profile_specs: Optional[tuple] = None,
                  slots: Optional[Slots] = None, controller=None, ctl_settings: Optional[dict] = None):
         """``arm`` / ``arm_socket``: the one arm (one-EE model); ``arms`` / ``arm_sockets``: EE -> arm node target /
@@ -1841,7 +1841,7 @@ def state_document(sn: dict, now: float, srv: dict) -> dict:
         "solve_failures": sn["solve_fail"],
         "loop_hz": None if sn["loop_hz"] is None else round(sn["loop_hz"], 1),
         "realtime": sn["realtime"],
-        # the controller's own status (its ``info``; the IK teleop's: which numeric path runs, docs/ik_teleop.md)
+        # the controller's own status (its ``info``; the IK teleop's: which numeric path runs, docs/ik_wbc.md)
         "controller_info": sn.get("ctl_info"),
         "latest": srv["latest"],
         "events": srv["events"],
