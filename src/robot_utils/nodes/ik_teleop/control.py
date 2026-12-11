@@ -691,36 +691,58 @@ class IkController(QPController):
         lo = np.minimum(np.minimum(qm - lead - q_cmd, vm * dt), hi)
         return lo, hi, {"lead": lead, "dev": q_cmd - qm}
 
-    def _uniform_scale(self, name: str, e: EEState, q_cmd: np.ndarray, dq: np.ndarray, dt: float) -> float:
-        """The largest s in [0, 1] keeping s dq within every joint's speed cap, speed-up limit (walk_acc_scale x the
-        arm's acceleration cap, from its measured velocity: at most (|qd| + a dt) dt in the direction it already
-        moves, a dt^2 against it; slowing down never limited), the lead bound on the latest reading (``_lead_window``)
-        and range (``limit_mode``
-        hold; smooth leaves the range to the solve's cost and the per-joint damper, so a joint near its range never
-        freezes the whole step)."""
-        s_, n = 1.0, len(dq)
+    def _step_limits(self, name: str, e: EEState, q_cmd: np.ndarray, dt: float) -> tuple[np.ndarray, np.ndarray]:
+        """(up, down): every joint's largest step up and down (>= 0) within its speed cap, speed-up limit
+        (walk_acc_scale x the arm's acceleration cap, from its measured velocity: at most (|qd| + a dt) dt in the
+        direction it already moves, a dt^2 against it; slowing down never limited), the lead bound on the latest
+        reading (``_lead_window``) and range (``limit_mode`` hold; smooth leaves the range to the solve's cost and the
+        per-joint damper, so a joint near its range never freezes the whole step)."""
+        n = len(q_cmd)
         vm, acc = self.caps[name]
-        lo, hi = self.m.arm_limits(name)
-        qd_m = np.zeros(n) if e.qd_meas is None else np.nan_to_num(np.asarray(e.qd_meas, float))
+        up, down = np.full(n, vm * dt), np.full(n, vm * dt)
+        if self.ik.walk_acc_scale > 0:
+            qd_m = np.zeros(n) if e.qd_meas is None else np.nan_to_num(np.asarray(e.qd_meas, float))
+            a = acc * self.ik.walk_acc_scale
+            free = np.zeros(n, bool)
+            free[[j - 1 for j in self.ik.walk_acc_free if j <= n]] = True
+            up = np.where(free, up, np.minimum(up, (np.maximum(qd_m, 0.0) + a * dt) * dt))
+            down = np.where(free, down, np.minimum(down, (np.maximum(-qd_m, 0.0) + a * dt) * dt))
+        lw = self._lead_window(name, e, dt)
+        if lw is not None:
+            up = np.minimum(up, np.maximum(lw[1], 0.0))
+            down = np.minimum(down, np.maximum(-lw[0], 0.0))
+        if self.ik.limit_mode != "smooth":                               # smooth: the solve's cost and the damper
+            lo, hi = self.m.arm_limits(name)
+            up = np.minimum(up, np.maximum(hi - q_cmd, 0.0))
+            down = np.minimum(down, np.maximum(q_cmd - lo, 0.0))
+        return up, down
+
+    def _uniform_scale(self, name: str, e: EEState, q_cmd: np.ndarray, dq: np.ndarray, dt: float,
+                       lims=None) -> float:
+        """The largest s in [0, 1] keeping s dq within every joint's ``_step_limits`` in its direction (a joint
+        stepping <= 1e-15 unconstrained)."""
         mag = np.abs(dq)
         nz = mag > 1e-15
         if not nz.any():
             return 1.0
-        lim = vm * dt
-        if self.ik.walk_acc_scale > 0:
-            a = acc * self.ik.walk_acc_scale
-            acc_lim = (np.where(np.sign(dq) == np.sign(qd_m), np.abs(qd_m), 0.0) + a * dt) * dt
-            free = np.zeros(n, bool)
-            free[[j - 1 for j in self.ik.walk_acc_free if j <= n]] = True
-            lim = np.where(free, lim, np.minimum(lim, acc_lim))
-        lw = self._lead_window(name, e, dt)
-        if lw is not None:
-            lim = np.minimum(lim, np.maximum(np.where(dq > 0, lw[1], -lw[0]), 0.0))
-        if self.ik.limit_mode != "smooth":                               # smooth: the solve's cost and the damper
-            room = np.where(dq > 0, hi - q_cmd, q_cmd - lo)             # to the range in the step's direction
-            lim = np.minimum(lim, np.maximum(room, 0.0))
-        s_ = min(s_, float(np.min(lim[nz] / mag[nz])))
-        return max(0.0, s_)
+        up, down = lims if lims is not None else self._step_limits(name, e, q_cmd, dt)
+        lim = np.where(dq > 0, up, down)
+        return max(0.0, min(1.0, float(np.min(lim[nz] / mag[nz]))))
+
+    @staticmethod
+    def _headroom(dq: np.ndarray, dqn: np.ndarray, lims) -> float:
+        """The largest k in [0, 1] keeping dq + k dqn within ``lims`` = (up, down) (``_uniform_scale`` >= 1),
+        exact: per joint the step must stay in [-down, up] (or within 1e-15 of zero: unconstrained; aimed at half
+        that, clear of rounding), an interval in k around 0 (dq fits), so k is the least upper end. (Was a 12-step bisection on ``_uniform_scale``: 13 calls
+        an arm a tick, 13 % of the Pi's control thread on 2026-12-10, and up to 2^-12 short.)"""
+        up, down = lims
+        pos, neg = dqn > 0, dqn < 0
+        k = 1.0
+        if pos.any():
+            k = min(k, float(np.min((np.maximum(up[pos], 5e-16) - dq[pos]) / dqn[pos])))
+        if neg.any():
+            k = min(k, float(np.min((np.maximum(down[neg], 5e-16) + dq[neg]) / -dqn[neg])))
+        return max(0.0, k)
 
     def _posture_step(self, snap, name, e, q_full, qa, diag, dt) -> np.ndarray:
         """One posture step on the solution, in the tip's null space (module docstring, 2)."""
@@ -866,19 +888,11 @@ class IkController(QPController):
                 "residual": math.hypot(st.residual_m, w * st.residual_rad) if st else 0.0,
                 "dq": float(np.max(np.abs(dqh)))}
             # the hand first (its own uniform scale), the elbow's pull only in the headroom left (never slows the hand)
-            scale = self._uniform_scale(name, e, q_cmd, dqh, dt)
+            lims = self._step_limits(name, e, q_cmd, dt)
+            scale = self._uniform_scale(name, e, q_cmd, dqh, dt, lims)
             dq = scale * dqh
             if np.any(dqn):
-                kn, kl, kh = 1.0, 0.0, 1.0
-                if self._uniform_scale(name, e, q_cmd, dq + dqn, dt) < 1.0:
-                    for _ in range(12):
-                        kn = 0.5 * (kl + kh)
-                        if self._uniform_scale(name, e, q_cmd, dq + kn * dqn, dt) >= 1.0:
-                            kl = kn
-                        else:
-                            kh = kn
-                    kn = kl
-                dq = dq + kn * dqn
+                dq = dq + self._headroom(dq, dqn, lims) * dqn
         limited = "none"
         lw = self._lead_window(name, e, dt)                            # the backstop (the scale already keeps
         if lw is not None:                                             # the hand's step and the pull inside it)
