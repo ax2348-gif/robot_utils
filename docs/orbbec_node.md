@@ -269,8 +269,7 @@ overrides it per stream: `streams=color,depth:raw` = color as MJPEG, depth lossl
 
 RVL (A. D. Wilson, "Fast Lossless Depth Image Compression", 2017; `rvl.py`) codes zero runs and the zigzag
 delta to the previous valid pixel in 3-bit nibbles: holes and smooth surfaces are cheap, noise is not.
-It is compiled with numba and warmed at node start (`--no-rvl-warm-up` defers it, and numba's
-~80 MB, to the first `rvl` client); the machine code is cached next to `rvl.py` (or in
+It is compiled with numba and loaded at node start (numba adds ~80 MB to the process); the machine code is cached next to `rvl.py` (or in
 `~/.cache/numba` when that is read-only), so a restart loads it in ~0.2 s. Without numba a numpy
 fallback sends the same bytes ~10× slower. On sim depth (noise-free) zlib wins on size (25× vs 3.8×).
 `decode_payload` decodes all three; `tools/profiling/rvl_bench.py` measures them on any machine.

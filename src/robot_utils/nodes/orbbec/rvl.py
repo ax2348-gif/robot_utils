@@ -14,12 +14,12 @@ the machine code is kept next to this file in ``__pycache__``, or in numba's use
 when that is read-only, or ``NUMBA_CACHE_DIR``; rebuilt once when this file changes; ``warm_up`` at node start
 loads or builds it, so no frame waits on the JIT). The kernels release the GIL (the encode pool runs them in
 parallel). Without numba, a numpy fallback gives the same bytes, ~10x slower (10-30 ms a frame on the Mac).
-``ROBOT_UTILS_RVL_NUMBA=0`` forces the fallback.
+``force_backend`` (tests, benchmarks) picks one.
 """
 from __future__ import annotations
 
-import os
 import threading
+from typing import Optional
 import time
 
 import numpy as np
@@ -214,12 +214,22 @@ def _decode_numpy(words: np.ndarray, n: int) -> np.ndarray:
 
 # -- API ---------------------------------------------------------------------------------------------------------------
 
+_force: Optional[str] = None    # force_backend: "numpy" skips numba (tests, benchmarks); None: numba when importable
+
+
+def force_backend(name: Optional[str]) -> None:
+    """Tests and benchmarks: "numpy" (the fallback), "numba", or None (numba when importable); the next call loads it."""
+    global _impl, _force
+    with _lock:
+        _force, _impl = name, None
+
+
 def _load():
     global _impl
     with _lock:
         if _impl is not None:
             return _impl
-        if os.environ.get("ROBOT_UTILS_RVL_NUMBA", "1") != "0":
+        if _force != "numpy":
             try:
                 import numba
             except ImportError:

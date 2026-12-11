@@ -103,11 +103,8 @@ def bench(name: str, frames: list, n: int):
     d_ms, back = ms(lambda: zlib.decompress(z), n)
     assert back == raw
     rows.append(("zlib-1", e_ms, d_ms, len(raw) / len(z)))
-    os.environ.pop("ROBOT_UTILS_RVL_NUMBA", None)
-    for label, force in (("rvl numba", None), ("rvl numpy", "0")):
-        rvl._impl = None
-        if force:
-            os.environ["ROBOT_UTILS_RVL_NUMBA"] = force
+    for label, force in (("rvl numba", None), ("rvl numpy", "numpy")):
+        rvl.force_backend(force)
         if label == "rvl numba" and rvl.backend() != "numba":
             print("  (no numba: skipping the numba row)")
             continue
@@ -119,8 +116,7 @@ def bench(name: str, frames: list, n: int):
         for fr in frames[1:]:
             assert np.array_equal(rvl.decode(rvl.encode(fr), fr.size).reshape(fr.shape), fr)
         rows.append((label, e_ms, d_ms, len(raw) / len(r)))
-    os.environ.pop("ROBOT_UTILS_RVL_NUMBA", None)
-    rvl._impl = None
+    rvl.force_backend(None)
     valid = float((a > 0).mean())
     print(f"\n{name}: {a.shape[1]}x{a.shape[0]}, {100 * valid:.0f}% valid, {len(frames)} frame(s)")
     print(f"  {'codec':10s} {'encode ms':>10s} {'decode ms':>10s} {'ratio':>6s} {'kB/frame':>9s}")

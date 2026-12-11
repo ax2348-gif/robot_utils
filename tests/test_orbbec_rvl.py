@@ -1,7 +1,6 @@
 """RVL depth codec (nodes/orbbec/rvl.py) and compress=rvl on the camera stream.
 
     PYTHONPATH=src python -m pytest tests/test_orbbec_rvl.py -q
-    ROBOT_UTILS_RVL_NUMBA=0 PYTHONPATH=src python -m pytest tests/test_orbbec_rvl.py -q   # the fallback as default
 
 Both backends are tested in one run when numba is installed (the numba one is skipped without it).
 """
@@ -65,11 +64,10 @@ def _backends():
 
 @pytest.fixture(params=_backends())
 def backend(request, monkeypatch):
-    monkeypatch.setattr(rvl, "_impl", None)
-    monkeypatch.setenv("ROBOT_UTILS_RVL_NUMBA", "1" if request.param == "numba" else "0")
+    rvl.force_backend(request.param)
     assert rvl.backend() == request.param
     yield request.param
-    rvl._impl = None
+    rvl.force_backend(None)
 
 
 def depth_like(h=480, w=848, seed=0, noise=2.0, holes=0.08):
@@ -118,11 +116,9 @@ def test_bytes_match_the_reference(backend, name):
 
 def test_backends_agree_on_depth_and_bytes_like_input(monkeypatch):
     a = depth_like(seed=5)
-    monkeypatch.setenv("ROBOT_UTILS_RVL_NUMBA", "0")
-    monkeypatch.setattr(rvl, "_impl", None)
+    rvl.force_backend("numpy")
     fallback = rvl.encode(a)
-    monkeypatch.delenv("ROBOT_UTILS_RVL_NUMBA")
-    monkeypatch.setattr(rvl, "_impl", None)
+    rvl.force_backend(None)
     assert rvl.encode(a) == fallback == rvl.encode(a.tobytes()) == rvl.encode(memoryview(a).cast("B"))
 
 
