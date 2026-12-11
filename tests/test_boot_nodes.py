@@ -250,6 +250,36 @@ def test_cli_applies_the_overlay(xdg, tmp_path, monkeypatch, capsys):
     assert not (xdg / "systemd").exists()                                         # dry run wrote nothing
 
 
+
+def test_a_boot_ik_teleop_becomes_ik_wbc(xdg):
+    """The robot before the controllers' rename: boot.yaml says ik_teleop: true and boot.py wrote
+    robot-node-ik_teleop.service. The bench registry (deploy/openarm_bench/nodes.yaml) now names it ik_wbc: the sync
+    (install.sh's, as main runs it) removes the old unit and writes, enables and starts robot-node-ik_wbc.service."""
+    from pathlib import Path
+    from robot_utils.frontend.config import NodeEntry, StartRecipe
+    reg = load_config(Path(__file__).resolve().parents[1] / "deploy" / "openarm_bench" / "nodes.yaml")
+    bootmod.overlay_path().parent.mkdir(parents=True, exist_ok=True)
+    bootmod.overlay_path().write_text("boot: {ik_teleop: true}\n")
+    udir = xdg / "systemd" / "user"
+    udir.mkdir(parents=True)
+    old = NodeEntry(name="ik_teleop", kind="ik_teleop", start=StartRecipe(module="robot_utils.nodes.ik_teleop"),
+                    boot=True)
+    (udir / "robot-node-ik_teleop.service").write_text(unit_text(old, "/py", "/r"))  # written by boot.py
+    eff = bootmod.apply_overlay(reg, bootmod.load_overlay())
+    assert next(n for n in eff if n.name == "ik_wbc").boot
+    run = FakeSystemctl()
+    did = sync(eff, unit_dir=udir, python="/py", cwd="/r", run=run, env={})
+    flat = [" ".join(c) for c in run.calls]
+    assert not (udir / "robot-node-ik_teleop.service").exists()
+    assert "systemctl --user disable --now robot-node-ik_teleop.service" in flat
+    assert "robot_utils.nodes.ik_wbc" in (udir / "robot-node-ik_wbc.service").read_text()
+    assert "systemctl --user enable --now robot-node-ik_wbc.service" in flat and not any("FAILED" in d for d in did)
+    # the landing page's next change to boot.yaml writes the new name
+    bootmod.save_overlay(bootmod.set_boot(eff, bootmod.load_overlay(), "remote", True))
+    assert bootmod.load_overlay() == {"ik_wbc": True, "remote": True}
+    assert "ik_teleop" not in bootmod.overlay_path().read_text()
+
+
 class _Runner:
     def __init__(self, kind):
         self.kind = kind
