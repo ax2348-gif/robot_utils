@@ -18,6 +18,7 @@ origin: `http://<robot>/nodes/<instance>/` (Routing, below).
 | quest_teleop (Quest whole-body teleop through the WBC: the tools/quest_teleop client run as a node; headset up / down over ssh) | `robot_utils.nodes.quest_teleop` | `quest_teleop` → `/nodes/quest_teleop/` | yes (via the WBC lease) | [quest_teleop_node.md](quest_teleop_node.md) |
 | ik_teleop (split IK teleop: the WBC's client contract, the base by its reference alone, each arm by IK; quest_teleop drives it or the WBC) | `robot_utils.nodes.ik_teleop` | `ik_teleop` → `/nodes/ik_teleop/` | yes (via the arm and swerve leases) | [ik_teleop.md](ik_teleop.md) |
 | agent_interface (Agent MoMa: the agent ↔ robot boundary for mobile manipulation; agents read `/nodes/agent_interface/guide.md`) | `robot_utils.nodes.agent_interface` | `agent_interface` → `/nodes/agent_interface/` | yes (via pose_servo and the arm lease) | [agent_interface.md](agent_interface.md) |
+| remote (prototype: a BLE HID remote held exclusively; link, key events, its 5x5 LED grid) | `robot_utils.nodes.remote` | `remote` → `/nodes/remote/` | no | [remote_node.md](remote_node.md) |
 
 ## Routing: one origin on port 80
 

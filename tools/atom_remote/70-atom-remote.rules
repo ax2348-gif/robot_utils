@@ -1,0 +1,3 @@
+# AtomRemote (M5Stack Atom Matrix, BLE HID, VID 0x303A PID 0x4154): the active seat user may write its hidraw node
+# (HID output reports: the Pi -> Atom path). Its input node already gets uaccess as a joystick.
+SUBSYSTEM=="hidraw", KERNELS=="0005:303A:4154.*", TAG+="uaccess"
