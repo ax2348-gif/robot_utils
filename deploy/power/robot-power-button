@@ -1,0 +1,57 @@
+#!/usr/bin/python3
+"""The Pi 5's power button as a clean power-off (installed as /usr/local/sbin/robot-power-button, run as root by
+robot-power-button.service; docs/power.md, "Shutdown").
+
+logind never acts on the button here: GNOME's gsd-media-keys (a required component of the desktop session) holds the
+low-level ``handle-power-key`` inhibitor, which logind always honours (``PowerKeyIgnoreInhibited`` covers only the
+high-level ones), and GNOME answers with a dialog no one sees on the robot. So this reads the button's input device
+itself: a short press (released within ``LONG_S``) runs ``systemctl poweroff``, which runs the UPS shutdown hook
+(robot-ups-poweroff) like any other power-off. A long press is the Pi 5 PMIC's own hard power-off; nothing here sees
+it end. System python only, no dependencies.
+
+    robot-power-button [DEVICE [COMMAND ...]]       (tests: a file of events and a fake command)
+"""
+import os
+import struct
+import subprocess
+import sys
+import time
+
+DEVICE = "/dev/input/by-path/platform-pwr_button-event"
+COMMAND = ["systemctl", "poweroff"]
+EVENT = struct.Struct("llHHi")          # struct input_event: timeval (2 x long), type, code, value
+EV_KEY, KEY_POWER = 1, 116
+LONG_S = 2.0                            # held longer: not a short press (the PMIC's long press cuts power itself)
+
+
+def log(msg):
+    print(f"robot-power-button: {msg}", flush=True)     # the journal (the unit's stdout)
+
+
+def main(argv):
+    dev = argv[1] if len(argv) > 1 else DEVICE
+    cmd = argv[2:] or COMMAND
+    log(f"watching {dev}; a short press (< {LONG_S:g} s) runs {' '.join(cmd)}")
+    down = None
+    with open(dev, "rb", buffering=0) as f:
+        while True:
+            data = f.read(EVENT.size)
+            if len(data) < EVENT.size:                    # end of a test file (a device never ends)
+                return 0
+            sec, usec, typ, code, value = EVENT.unpack(data)
+            if typ != EV_KEY or code != KEY_POWER:
+                continue
+            t = sec + usec / 1e6
+            if value == 1:                                # pressed
+                down = t
+            elif value == 0 and down is not None:         # released
+                held, down = t - down, None
+                if held < LONG_S:
+                    log(f"power key pressed short ({held:.2f} s): {' '.join(cmd)}")
+                    subprocess.run(cmd, check=False)
+                else:
+                    log(f"power key held {held:.2f} s: not a short press, ignored")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
