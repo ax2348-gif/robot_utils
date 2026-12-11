@@ -1,7 +1,7 @@
 # AtomRemote: an M5Stack Atom Matrix (ESP32-PICO-D4) as a BLE HID device (HID over GATT), MicroPython.
 #   input  report 1: 8 buttons (bit 0 = the Atom's button, GPIO39); the orientation quaternion (w, x, y, z) as 4 int16
 #                    (x 32767; the Mahony filter on the BMI270, 100 Hz; body = the chip frame, world z up); the last
-#                    output sequence number applied (0..127). Sent at once on a button edge or a new echo, else at
+#                    output sequence number applied (0..63). Sent at once on a button edge or a new echo, else at
 #                    most every SEND_MS while the orientation moves past a deadband (the latest state only)
 #   output report 2: 4 bytes from the host, little-endian: bits 26-31 a sequence number (1..63), echoed back in
 #                    report 1 once applied (the host measures the latency and the backlog); bit 25 the mode:
@@ -17,7 +17,8 @@
 # The hardware watchdog (WDT_MS) resets the chip if the main loop stalls: the link drops, the host's dead-man event.
 # A hang with the radio still up sends nothing, which the host cannot tell from a still remote; the watchdog bounds it
 # to about the link's supervision timeout.
-import bluetooth, json, struct, time
+import bluetooth, json, os, struct, time
+import machine
 from machine import Pin, WDT
 from micropython import const
 import neopixel
@@ -26,8 +27,9 @@ from bmi270 import BMI270
 from mahony import Mahony
 
 NAME = "AtomRemote"
-FW_VERSION = 4                          # the PnP ID's product version: the host reads it (the kernel's input id
-                                        # version) and refuses to drive with another. 4: the status LEDs, 6-bit seq
+FW_VERSION = 5                          # the PnP ID's product version: the host reads it (the kernel's input id
+                                        # version) and refuses to drive with another. 4: the status LEDs, 6-bit
+                                        # seq; 5: a button held through a reconnect is not reported, sends retried
 BTN = Pin(39, Pin.IN)                   # active low (external pull-up on the Atom)
 NP = neopixel.NeoPixel(Pin(27), 25)
 MAX_LEVEL = 40                          # the matrix gets hot at full brightness
@@ -42,6 +44,10 @@ FLASH_MS = 1000
 CHASE_MS = 70
 SEND_MS = 40                            # orientation at most every 40 ms (25 Hz: half the 20 ms link's events)
 DEADBAND = 30                           # quaternion counts (~0.1 deg) before an orientation change is sent
+STILL_RAD_S = 0.02                      # gyro calibration accepted below this spread (else the last good one)
+BIAS_PATH = "/gyro_bias.json"
+IMU_RETRIES = 5                         # consecutive failed IMU reads (10 ms apart) before giving up: a reset
+DEBOUNCE = 2                            # loops (10 ms) a button level must hold before it counts
 WDT_MS = 250                            # the loop runs every 10 ms; set once, after a good start (ESP32: final)
 WDOG = None
 IN_FMT = "<BhhhhB"                      # report 1: buttons, w, x, y, z, echo
@@ -134,8 +140,9 @@ class Bonds:
             self.d[k] = bytes(value).hex()
         if WDOG is not None:                    # a flash write (at pairing) can take tens of ms: fed around it
             WDOG.feed()
-        with open(self.PATH, "w") as f:
+        with open(self.PATH + ".new", "w") as f:  # aside, then renamed: a reset mid-write keeps the old bonds
             json.dump(self.d, f)
+        os.rename(self.PATH + ".new", self.PATH)
         if WDOG is not None:
             WDOG.feed()
         return True
@@ -196,14 +203,16 @@ class Remote:
             pass                                                           # Just Works: nothing to show
 
     def send(self, buttons, q=(32767, 0, 0, 0)):
-        if self.conn is None:
-            return
-        self.ble.gatts_write(self.h_in, struct.pack(IN_FMT, buttons, q[0], q[1], q[2], q[3], self.seq))
-        if self.secure:
-            try:
-                self.ble.gatts_notify(self.conn, self.h_in)
-            except OSError:
-                pass
+        """Notify report 1; True once sent (the caller retries a False: a release must never be lost)."""
+        conn = self.conn                        # once: a disconnect IRQ may clear it meanwhile
+        if conn is None or not self.secure:
+            return False
+        try:
+            self.ble.gatts_write(self.h_in, struct.pack(IN_FMT, buttons, q[0], q[1], q[2], q[3], self.seq))
+            self.ble.gatts_notify(conn, self.h_in)
+            return True
+        except Exception:                       # TX buffers full, the link gone: try again next loop
+            return False
 
 
 class Display:
@@ -213,7 +222,7 @@ class Display:
         self.host = None                    # None (no node), ("status", border, interior) or ("pixels", mask)
         self.ack_due = None                 # ms: a press waiting for a host write
         self.ack_seq = 0
-        self.flash_until = 0
+        self.flash_until = None
         self.last = None
 
     def apply(self, r, ms):
@@ -256,8 +265,11 @@ class Display:
         for i in BORDER:
             px[i] = b
         inner = h[2] if h is not None else 0
-        if time.ticks_diff(self.flash_until, ms) > 0:
-            inner = 3
+        if self.flash_until is not None:
+            if time.ticks_diff(self.flash_until, ms) > 0:
+                inner = 3
+            else:
+                self.flash_until = None
         if inner == 1 or inner == 2:
             for i in INNER:
                 px[i] = WHITE if inner == 1 else GREEN
@@ -280,41 +292,115 @@ def q16(f):
     return (int(w * 32767), int(x * 32767), int(y * 32767), int(z * 32767))
 
 
-def main():
-    global WDOG
-    if not BTN.value():                 # safe mode: button held at power-up -> stay in the REPL, no app
-        NP.fill((MAX_LEVEL, 0, 0)); NP.write()
+def calibrate(imu):
+    """The gyro offsets: measured still, kept for the next start; measured moving (a watchdog reset in the hand), the
+    last good ones instead (the filter cannot observe a yaw bias: a wrong one drifts the yaw)."""
+    spread = imu.calibrate_gyro()
+    if spread < STILL_RAD_S:
+        try:
+            with open(BIAS_PATH + ".new", "w") as fh:
+                json.dump(imu.gyro_offset, fh)
+            os.rename(BIAS_PATH + ".new", BIAS_PATH)
+        except OSError:
+            pass
         return
-    r = Remote()
-    imu = BMI270()
+    try:
+        with open(BIAS_PATH) as fh:
+            saved = json.load(fh)
+        if isinstance(saved, list) and len(saved) == 3:
+            imu.gyro_offset = [int(v) for v in saved]
+    except (OSError, ValueError):
+        pass                                # nothing saved: the moving measurement, the best there is
+
+
+def fatal(e):
+    """Any failure in the app: the radio off (the host sees the link drop, never a silent remote), a red X, a reset."""
+    try:
+        for i in range(25):
+            NP[i] = RED if i in (0, 4, 6, 8, 12, 16, 18, 20, 24) else OFF
+        NP.write()
+    except Exception:
+        pass
+    try:
+        bluetooth.BLE().active(False)
+    except Exception:
+        pass
+    try:
+        print("fatal:", repr(e))
+    except Exception:
+        pass
+    time.sleep_ms(1000)                     # Ctrl-C here reaches the REPL (mp.py --fresh)
+    machine.reset()
+
+
+def main():
+    try:
+        run()
+    except Exception as e:                  # KeyboardInterrupt is not an Exception: the REPL stays reachable
+        fatal(e)
+
+
+def run():
+    global WDOG
+    for i in range(25):
+        NP[i] = OFF
+    NP.write()                          # never a stale frame (a green "driving") from before a reset
+    if not BTN.value() and machine.reset_cause() in (machine.PWRON_RESET, machine.HARD_RESET):
+        NP.fill((MAX_LEVEL, 0, 0)); NP.write()   # safe mode: held at power-up (not after a watchdog reset)
+        return
+    imu = BMI270()                      # first: a missing blob or a dead IMU never brings the radio up
     time.sleep_ms(20)
-    imu.calibrate_gyro()                # ~1 s: keep it still at power-up
+    calibrate(imu)                      # ~1 s: still at power-up, else the last good offsets
     f = Mahony()
     a = imu.read()
     f.reset(a[0], a[1], a[2])
+    r = Remote()                        # the radio only once the IMU works
     wdt = WDOG = WDT(timeout=WDT_MS)    # after a good start: a stalled loop resets the chip (the link drops)
     disp = Display()
-    last_b, last_q, last_seq, last_send = None, None, None, 0
+    sent_b, shown_b, last_q, last_seq, last_send = None, 0, None, None, 0
+    level, pend, n = 0, 0, 0            # the debounced button level
+    armed = False                       # a release seen on this secure link
+    errs = 0
     t = time.ticks_us()
     while True:
-        ax, ay, az, gx, gy, gz = imu.read()
+        try:
+            ax, ay, az, gx, gy, gz = imu.read()
+            errs = 0
+        except OSError:
+            errs += 1
+            if errs > IMU_RETRIES:
+                raise                   # fatal(): the radio off, a reset
+            time.sleep_ms(10)
+            continue
         now = time.ticks_us()
         f.update(gx, gy, gz, ax, ay, az, time.ticks_diff(now, t) * 1e-6)
         t = now
-        b = 0 if BTN.value() else 1     # pressed = low
+        raw = 0 if BTN.value() else 1   # pressed = low
+        if raw == pend:
+            n += 1
+        else:
+            pend, n = raw, 1
+        if n >= DEBOUNCE:
+            level = pend
+        if r.conn is None or not r.secure:
+            armed = False
+        elif level == 0:
+            armed = True
+        b = level if armed else 0       # a button held through a (re)connect is not a press until released
         q = q16(f)
         ms = time.ticks_ms()
         disp.apply(r, ms)
-        if b != last_b and last_b is not None:
+        if b != shown_b:
             if b:
                 disp.press(ms, r.seq)
             else:
                 disp.release()
+            shown_b = b
         disp.show(r, ms)
         moved = last_q is None or max(abs(q[i] - last_q[i]) for i in range(4)) > DEADBAND
-        if b != last_b or r.seq != last_seq or (moved and time.ticks_diff(ms, last_send) >= SEND_MS):
-            r.send(b, q)
-            last_b, last_q, last_seq, last_send = b, q, r.seq, ms
+        if b != sent_b or r.seq != last_seq or (moved and time.ticks_diff(ms, last_send) >= SEND_MS):
+            if r.send(b, q):            # not sent (no link, buffers full): again next loop, nothing lost
+                sent_b, last_q, last_seq, last_send = b, q, r.seq, ms
         wdt.feed()
         gc.collect()
         time.sleep_ms(max(0, 10 - time.ticks_diff(time.ticks_us(), now) // 1000))

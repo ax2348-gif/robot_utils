@@ -349,3 +349,40 @@ def test_a_drive_that_failed_to_start_is_retried(monkeypatch):
         server.should_exit = True
         t.join(10)
         stop_sim(sims, iface)
+
+
+def test_a_failed_reset_is_retried_too(monkeypatch):
+    """POST /reset that fails to start the drive (the SPARKs unpowered): retried like a failed start; after close no
+    retry builds a drive."""
+    import robot_utils.nodes.swerve.node as sn
+    import robot_utils.nodes.swerve.server as ss
+    real, fail = sn.SwerveDrive, {"on": False}
+
+    def flaky(*a, **kw):
+        if fail["on"]:
+            raise RuntimeError("FL: no steering encoder reading")
+        return real(*a, **kw)
+    monkeypatch.setattr(sn, "SwerveDrive", flaky)
+    monkeypatch.setattr(ss, "DRIVE_RETRY_S", 0.05)
+    sims, iface = start_sim()
+    node = SwerveNode(iface)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(node), host="127.0.0.1", port=port, log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    try:
+        wait_for(lambda: server.started and node.status == "running", 10)
+        tok, _ = node.acquire("t")
+        fail["on"] = True
+        node.reset(tok)                                     # the rebuild fails: no drive
+        assert node.status == "no drive"
+        fail["on"] = False
+        wait_for(lambda: node.status == "running", 10)      # the retry brings it back
+    finally:
+        server.should_exit = True
+        t.join(10)
+        stop_sim(sims, iface)
+    node.drive_error, fail["on"] = "x", False
+    assert node.retry_start() is False and node.drive is None   # closed: no drive built after it

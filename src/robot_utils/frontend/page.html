@@ -440,6 +440,13 @@ async function setBoot(n, on) {
 }
 
 async function bootNeeds(n, names) {
+  // a running node the landing page started moves onto its boot unit: a restart. Ask first.
+  const running = names.filter(name => {
+    const x = nodes.find(m => m.cfg.name === name);
+    return x && x.managed && x.managed.managed && x.managed.managed.state === "running";
+  });
+  if (running.length && !confirm(`Starting ${names.join(", ")} at boot restarts ${running.join(", ")} now `
+                                 + "(the running instance hands over to its boot unit). Continue?")) return;
   n.ctlBusy = true; n.ctlErr = false; n.ctlMsg = "adding " + names.join(", ") + " to boot…";
   renderControls(n);
   try {

@@ -251,7 +251,7 @@ function drawDrive(dv){
   if (!dv){ $("#drivecard").style.display = "none"; return; }
   const c = dv.config, k = dv.controller, s = dv.sent;
   $("#dstat").textContent = dv.status + (dv.reason ? ": " + dv.reason : "");
-  $("#dstat").className = "ru-pill " + (dv.status === "driving" ? "ru-ok" : dv.status === "refused" ? "ru-warn" : "");
+  $("#dstat").className = "ru-pill " + (dv.status === "driving" ? "ru-ok" : ["refused", "disarmed"].includes(dv.status) ? "ru-warn" : "");
   $("#dauto").checked = c.auto_drive;
   if (!dEdited && !["INPUT", "SELECT"].includes(document.activeElement.tagName)){
     $("#dctl").value = c.controller; $("#dspeed").value = c.max_speed; $("#domega").value = c.max_omega;

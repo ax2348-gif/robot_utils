@@ -11,6 +11,13 @@ where the remote's FORWARD axis pointed (projected level) when the clutch engage
     tilt forward (forward edge down) -> vx > 0;   tilt right (right side down) -> vy < 0 (vy: left positive);
     turn counter-clockwise (seen from above) -> wz > 0.
 Each is shaped by a deadband and saturates at 1 (the command is unitless here: a share of the base's limits).
+
+The tilt's frame follows the yaw mode (the drive's ``yaw_mode``):
+- **rate** (``follow_yaw`` False): the heading frame at engagement. The remote's yaw is a rate command, not where the
+  robot points, so forward stays the direction forward pointed when the clutch engaged.
+- **angle** (``follow_yaw`` True): the heading frame turned by the yaw since engagement (d = twist * swing'). The
+  robot's heading follows the remote's 1:1, so a tilt held while the remote turns keeps the same body-frame command
+  (pitch then yaw, or yaw then pitch about the new left: the same forward).
 """
 from __future__ import annotations
 
@@ -54,9 +61,10 @@ def shape(x: float, dead: float, full: float) -> float:
     return math.copysign(min(1.0, (a - dead) / (full - dead)), x)
 
 
-def relative(q0, q) -> dict:
+def relative(q0, q, follow_yaw: bool = False) -> dict:
     """The rotation from q0 to q (world frame), as the yaw change about the vertical and the tilt change in q0's
-    heading frame: {yaw, tilt_fwd (forward edge down > 0), tilt_right (right side down > 0)} in rad."""
+    heading frame (``follow_yaw``: that frame turned by the yaw change): {yaw, tilt_fwd (forward edge down > 0),
+    tilt_right (right side down > 0)} in rad."""
     q0, q = qnorm(q0), qnorm(q)
     d = qmul(q, qconj(q0))                                      # world-frame rotation since engagement
     if d[0] < 0:
@@ -70,6 +78,8 @@ def relative(q0, q) -> dict:
     ang = 2 * math.acos(sw)
     sn = math.sqrt(max(0.0, 1 - sw * sw))
     rv = (0.0, 0.0, 0.0) if sn < 1e-9 else (s[1] / sn * ang, s[2] / sn * ang, s[3] / sn * ang)
+    if follow_yaw:                                              # the swing in the turned frame: T^-1 S T
+        rv = rotate(qconj(twist), rv)
     f = rotate(q0, FORWARD)                                     # forward at engagement, projected level
     h = math.atan2(f[1], f[0]) if math.hypot(f[0], f[1]) > 1e-6 else 0.0
     fwd, left = (math.cos(h), math.sin(h), 0.0), (-math.sin(h), math.cos(h), 0.0)
@@ -93,11 +103,12 @@ class Clutch:
     def release(self) -> None:
         self.q0 = None
 
-    def command(self, q) -> Optional[dict]:
-        """None while disengaged; else {vx, vy, wz} in [-1, 1] and the angles they came from."""
+    def command(self, q, follow_yaw: bool = False) -> Optional[dict]:
+        """None while disengaged; else {vx, vy, wz} in [-1, 1] and the angles they came from (``follow_yaw``: the
+        tilt in the heading frame turned by the yaw since engagement, for the yaw angle mode)."""
         if self.q0 is None:
             return None
-        r = relative(self.q0, q)
+        r = relative(self.q0, q, follow_yaw)
         return {"vx": shape(r["tilt_fwd"], TILT_DEADBAND, TILT_FULL),
                 "vy": -shape(r["tilt_right"], TILT_DEADBAND, TILT_FULL),
                 "wz": shape(r["yaw"], YAW_DEADBAND, YAW_FULL),

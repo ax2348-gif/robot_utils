@@ -606,6 +606,11 @@ class ProcNode:
                 self.model.set_tcp(e, tcp)                      # this side's copy (/state's model)
         finally:
             self._enabling = False
+        try:                                                    # the client's lease lapsed meanwhile: roll back
+            self.lease.check(token)
+        except RequestError:
+            self.disable("the client lease lapsed during the enable")
+            raise RequestError(409, "the client lease lapsed during the enable: rolled back (disabled)") from None
         return out["status"]
 
     def disable(self, reason: str = "requested", token: Optional[str] = None, check: bool = False) -> dict:

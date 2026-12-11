@@ -48,6 +48,32 @@ def test_a_failed_write_never_fails_the_shutdown(tmp_path):
     assert code == 0 and calls[-1] == "i2cset -y 1 0x2d 0x01 0x55"
 
 
+def flaky(tmp_path, name, fails, out=""):
+    """A fake tool failing its first ``fails`` calls (a busy bus), then answering ``out``."""
+    calls, n = tmp_path / "calls", tmp_path / f"{name}.n"
+    n.write_text("0")
+    f = tmp_path / name
+    f.write_text(f"#!/bin/sh\necho \"{name} $*\" >> {calls}\nk=$(cat {n}); echo $((k + 1)) > {n}\n"
+                 f"[ $k -lt {fails} ] && exit 1\necho {out}\n")
+    f.chmod(0o755)
+
+
+def test_a_busy_bus_is_retried(tmp_path):
+    (tmp_path / "calls").write_text("")
+    flaky(tmp_path, "i2cget", 2, "0x0a")
+    flaky(tmp_path, "i2cset", 1)
+    r = subprocess.run(["/bin/sh", str(HOOK), "poweroff"], env={**os.environ, "ROBOT_UPS_I2C_DIR": str(tmp_path)},
+                       capture_output=True, text=True, timeout=10)
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert r.returncode == 0 and calls.count("i2cget -y 1 0x2d 0x00") == 3 and calls.count("i2cset -y 1 0x2d 0x01 0x55") == 2
+
+
+def test_missing_i2c_tools_never_fail_the_shutdown(tmp_path):
+    r = subprocess.run(["/bin/sh", str(HOOK), "poweroff"], env={**os.environ, "ROBOT_UPS_I2C_DIR": str(tmp_path)},
+                       capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0
+
+
 BUTTON = HOOK.parent / "robot-power-button"
 
 

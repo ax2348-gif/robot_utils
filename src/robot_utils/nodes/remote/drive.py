@@ -1,5 +1,6 @@
 """The remote's auto-drive (docs/remote_node.md "Driving"): the clutch drives the base through a whole-body controller
-(``ik_wbc`` by default).
+(``ik_wbc`` by default). ``update`` is the only entry from the node's device thread (a release or a link loss
+is ``update(None, press)``).
 
 With ``auto_drive`` on, a clutch engagement leases the controller, enables it for the base alone
 (``POST /enable {"parts": ["base"]}``: the swerve lease only, no arm), opens a session and arms it with a new
@@ -36,6 +37,7 @@ from ...collect.episodes import controller_name
 log = logging.getLogger(__name__)
 
 CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))) / "robot_utils" / "remote.yaml"
+ENABLE_TIMEOUT_S = 5.0     # the controller's base-only enable (measured 20 ms on the Pi)
 REPEAT_S = 0.1              # the latest command again while engaged (the controller disarms after 0.25 s of silence)
 TTL_S = 0.3                 # the commanded velocity's own expiry in the controller (> REPEAT_S, < its hold_timeout)
 POLL_S = 0.5                # the controller's /state while driving (the page; an enable lost on its side)
@@ -116,12 +118,27 @@ class ControllerLink:
         self.sent = 0
         self._sock: Optional[socket.socket] = None
         self._addr = None
+        self._renew_stop = threading.Event()
+        self._renewer: Optional[threading.Thread] = None
+
+    def _renew(self, period: float) -> None:
+        """The client lease renewed for as long as the link holds it (datagrams renew it too, but none flow during
+        the enable, nor ever if the controller drops them)."""
+        while not self._renew_stop.wait(period):
+            try:
+                self.http.post("/lease/renew", request_timeout=period)
+            except Exception as e:  # noqa: BLE001 - lapsed: the controller disarms and holds on its own
+                log.warning("remote drive lease renew: %s", e)
 
     def start(self) -> dict:
         out = self.http.post("/lease", {"client": self.client})
         self.http.headers["X-Lease-Token"] = out["token"]
+        period = max(0.05, float(out.get("heartbeat") or 1.0) / 4)
+        self._renew_stop.clear()
+        self._renewer = threading.Thread(target=self._renew, args=(period,), name="remote-lease", daemon=True)
+        self._renewer.start()
         try:
-            self.http.post("/enable", {"parts": ["base"]}, request_timeout=10.0)
+            self.http.post("/enable", {"parts": ["base"]}, request_timeout=ENABLE_TIMEOUT_S)
             s = self.http.post("/session", {})
         except Exception:
             self.stop()
@@ -158,6 +175,9 @@ class ControllerLink:
 
     def stop(self) -> None:
         """Disable (the base coasts) and release the lease; best effort, every step tried."""
+        self._renew_stop.set()
+        if self._renewer is not None:
+            self._renewer.join(2)
         for step in (lambda: self.http.post("/disable"), lambda: self.http.delete("/lease")):
             try:
                 step()
@@ -174,7 +194,7 @@ class ControllerLink:
 
 class Drive:
     """The auto-drive thread. ``update(command, press)``: the clutch's command (None: disengaged) and the press it
-    belongs to (a new press = a new arming); ``link_lost()``: the same as a release."""
+    belongs to (a new press = a new arming); None is a release (or a link loss)."""
 
     def __init__(self, config_path: Path = CONFIG_FILE, events=None,
                  link_factory: Callable[[str], ControllerLink] = ControllerLink, clock=time.monotonic):
@@ -204,6 +224,8 @@ class Drive:
         self._last_send = self._last_poll = -math.inf
         self.outcome: tuple = (None, None)      # (press, starting | driving | refused | dropped): the remote's LEDs
         self.on_change: Optional[Callable[[], None]] = None
+        self._polled: Optional[tuple] = None                       # (link, t, the controller's /state)
+        self._poller: Optional[threading.Thread] = None
         self._armed_at = -math.inf
         self._u_press, self._yaw_w, self._yaw_c = None, 0.0, 0.0   # the remote's turn since the press, unwrapped
         self._yaw0: Optional[float] = None                         # the robot's yaw at arming (angle mode)
@@ -214,12 +236,30 @@ class Drive:
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="remote-drive", daemon=True)
         self._thread.start()
+        self._poller = threading.Thread(target=self._poll_run, name="remote-drive-poll", daemon=True)
+        self._poller.start()
 
     def close(self) -> None:
         self._stop.set()
         self._wake.set()
-        if self._thread is not None:
-            self._thread.join(timeout=5)
+        for t in (self._thread, self._poller):
+            if t is not None:
+                t.join(timeout=ENABLE_TIMEOUT_S + 3)    # an enable in flight ends first; then the drive's end
+
+    def _poll_run(self) -> None:
+        """The controller's /state while driving, off the send loop (a slow answer never delays the repeats)."""
+        while not self._stop.wait(0.05):
+            link, t = self.link, self.clock()
+            if link is None or t - self._last_poll < POLL_S:
+                continue
+            self._last_poll = t
+            try:
+                st = link.state()
+            except Exception as e:  # noqa: BLE001
+                st = {"error": str(e)}
+            with self._lock:
+                self._polled = (link, t, st)
+            self._wake.set()
 
     def update(self, cmd: Optional[dict], press: int) -> None:
         with self._lock:
@@ -286,8 +326,19 @@ class Drive:
                 self._tick()
             except Exception as e:  # noqa: BLE001 - never leave a session behind on a bug
                 log.exception("remote drive")
-                self._end(f"error: {type(e).__name__}: {e}", "error")
-        self._end("node stopping")
+                with self._lock:
+                    press = self._press
+                    self.refused_press = press              # this press is over: never restarted by itself
+                self._safe_end(f"error: {type(e).__name__}: {e}", "error")
+                self._outcome(press, "dropped")
+        self._safe_end("node stopping")
+
+    def _safe_end(self, why: str, level: str = "info") -> None:
+        try:
+            self._end(why, level)
+        except Exception:  # noqa: BLE001 - the drive thread must survive its own clean-up
+            log.exception("remote drive: ending")
+            self.link = None
 
     def _tick(self) -> None:
         with self._lock:
@@ -296,6 +347,12 @@ class Drive:
         if cmd is None:
             if self.link is not None:
                 self._end("clutch released")
+            return
+        if self.link is not None and not cfg.auto_drive:    # switched off mid-drive: ends now, this press too
+            self._end("auto-drive switched off")
+            with self._lock:
+                self.refused_press = press
+            self._outcome(press, "dropped")
             return
         if self.link is None:
             if not cfg.auto_drive or press == self.refused_press:
@@ -340,12 +397,10 @@ class Drive:
             if heading is not None:
                 self.sent.update(yaw_target=round(heading["yaw"], 4), turn=round(self._tgt, 4),
                                  turn_remote=round(self._yaw_c, 4), omega_ff=round(heading["omega"], 4))
-        if now - self._last_poll >= POLL_S:
-            self._last_poll = now
-            try:
-                st = self.link.state()
-            except Exception as e:  # noqa: BLE001
-                st = {"error": str(e)}
+        with self._lock:
+            polled, self._polled = self._polled, None
+        if polled is not None and polled[0] is self.link and polled[1] >= self._armed_at:
+            st = polled[2]
             with self._lock:
                 self.ctl = st
             if st.get("enabled") is False:                  # disabled on its side (a fault cleared, an e-stop)
@@ -354,10 +409,11 @@ class Drive:
                 with self._lock:
                     self.refused_press = press              # this press is over; the next one starts again
                 self._outcome(press, "dropped")
-            elif st.get("armed") is False and now - self._armed_at > 0.05:
+            elif st.get("armed") is False and polled[1] - self._armed_at > 0.05:
                 if self.press_outcome(press) != "dropped":  # disarmed on its side: holds until a new press
                     self._note(f"the controller disarmed ({st.get('disarm_reason')}): release and press again",
                                "warn")
+                    self._set("disarmed", f"the controller disarmed ({st.get('disarm_reason')}); release")
                 self._outcome(press, "dropped")
             elif st.get("armed") is True:
                 self._outcome(press, "driving")

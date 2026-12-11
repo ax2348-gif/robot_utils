@@ -170,6 +170,7 @@ class SwerveNode:
         self._rt_reported = False      # the drive loop's scheduling was put in the event log
         self.drive_error: Optional[str] = None
         self._start_lock = threading.Lock()
+        self._closed = False
         self.enabled = False
         self.soft = (HARD_MAX_SPEED, HARD_MAX_OMEGA)
         self._applied: Optional[tuple] = None   # (requested cmd, clamped twist) of this tick
@@ -223,7 +224,7 @@ class SwerveNode:
         """Start a drive that failed to start (e.g. the SPARKs unpowered when the node started at boot); nothing
         while one runs. Blocking. True once a drive runs."""
         with self._start_lock:
-            if self.drive is None and self.drive_error is not None:
+            if self.drive is None and self.drive_error is not None and not self._closed:
                 self._start_locked()
             return self.drive is not None
 
@@ -240,9 +241,11 @@ class SwerveNode:
     def close(self) -> None:
         if self.twist_channel is not None and self.twist_channel.sock is not None:
             self.twist_channel.stop()
-        if self.drive is not None:
-            self.drive.close()
-            self.drive = None
+        with self._start_lock:                       # a retry in flight finishes first; none after
+            self._closed = True
+            if self.drive is not None:
+                self.drive.close()
+                self.drive = None
 
     def reset(self, token: Optional[str]) -> None:
         """Rebuild the drive (after a loop error or a failed start). Holder only; ends disabled."""

@@ -38,6 +38,10 @@ class FakeRemote:
         self.present = True
         self.grabs = []
         self.firmware = rn.FIRMWARE
+        self.q0, self.held = [32767, 0, 0, 0], False      # what the kernel holds at the session's start
+
+    def read(self, fd):
+        return (None if self.q0 is None else list(self.q0)), self.held
 
     def find(self, name):
         if not self.present:
@@ -60,7 +64,7 @@ class FakeRemote:
 @pytest.fixture
 def remote(tmp_path):
     fake = FakeRemote(tmp_path)
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0)
     node.start()
     yield node, fake
     node.close()
@@ -142,7 +146,7 @@ def test_toggle_set_clear_and_echo_off(remote):
 
 def test_link_loss_is_one_event_and_it_reconnects(tmp_path):
     fake = FakeRemote(tmp_path)
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0)
     node.start()
     try:
         wait_for(lambda: node.state()["link"]["connected"])
@@ -184,7 +188,7 @@ def test_find_device_from_sysfs(tmp_path):
 
 def test_api(tmp_path):
     fake = FakeRemote(tmp_path)
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0)
     with TestClient(create_app(node)) as c:
         wait_for(lambda: c.get("/state").json()["link"]["connected"])
         assert c.get("/meta").json()["kind"] == "remote" and not c.get("/meta").json()["actuated"]
@@ -330,7 +334,7 @@ class FakeDrive:
 @pytest.fixture
 def driven(tmp_path):
     fake, drive = FakeRemote(tmp_path), FakeDrive()
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, drive=drive)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, drive=drive)
     node.start()
     wait_for(lambda: node.state()["link"]["connected"])
     yield node, fake, drive
@@ -362,7 +366,7 @@ def test_status_answers_every_press_and_follows_the_drive_outcome(driven):
 
 def test_auto_drive_off_is_white_and_a_clean_shutdown_says_no_node(tmp_path):
     fake, drive = FakeRemote(tmp_path), FakeDrive(auto=False)
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, drive=drive)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, drive=drive)
     node.start()
     wait_for(lambda: node.state()["link"]["connected"])
     fake.press(1)
@@ -374,19 +378,127 @@ def test_auto_drive_off_is_white_and_a_clean_shutdown_says_no_node(tmp_path):
     assert words(fake)[-1] == rn.status_word(0, "off")             # no node: the firmware's blue border
 
 
+def quat_ev(q):
+    return b"".join(EV.pack(1, 0, rn.EV_ABS, c, round(v * 32767)) for c, v in zip(rn.ABS_QUAT, q)) + EV.pack(1, 0, 0, 0, 0)
+
+
 def test_another_firmware_never_drives(tmp_path):
     """The remote reports another firmware version (its PnP ID): an error event, no command to the drive ever, a
     press shows the red X."""
     fake, drive = FakeRemote(tmp_path), FakeDrive()
     fake.firmware = rn.FIRMWARE - 1
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, drive=drive)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, drive=drive)
     node.start()
     try:
         wait_for(lambda: node.state()["link"]["connected"])
         st = node.state()
-        assert not st["device"]["firmware_ok"] and any("FIRMWARE v3" in e["msg"] for e in st["events"])
+        assert not st["device"]["firmware_ok"] and any(f"FIRMWARE v{rn.FIRMWARE - 1}" in e["msg"] for e in st["events"])
         fake.press(1)
         wait_for(lambda: interiors(fake)[-1:] == ["refused"])
         assert node.state()["clutch"]["engaged"] and drive.updates and not any(c for c, _ in drive.updates)
     finally:
         node.close()
+
+
+def test_the_orientation_is_read_at_the_start_and_unknown_never_engages(tmp_path):
+    """evdev reports changes only: the session reads the kernel's current values. Unreadable and not yet reported
+    on every axis: a press does not engage (never against the placeholder)."""
+    fake = FakeRemote(tmp_path)
+    h = math.sqrt(0.5)
+    fake.q0 = [round(h * 32767), 0, 0, round(h * 32767)]            # still, turned 90 deg: no events will come
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0)
+    node.start()
+    try:
+        wait_for(lambda: node.state()["link"]["connected"])
+        assert abs(node.state()["orientation"]["yaw"] - math.pi / 2) < 1e-3
+        fake.press(1)
+        wait_for(lambda: node.state()["clutch"]["engaged"])
+    finally:
+        node.close()
+    (tmp_path / "b").mkdir()
+    fake2 = FakeRemote(tmp_path / "b")
+    fake2.q0 = None                                                   # cannot be read
+    drive = FakeDrive()
+    node = rn.RemoteNode(find=fake2.find, grab=fake2.grabs.append, read=fake2.read, press_grace=0, drive=drive)
+    node.start()
+    try:
+        wait_for(lambda: node.state()["link"]["connected"])
+        fake2.press(1)
+        wait_for(lambda: any("orientation is not known" in e["msg"] for e in node.state()["events"]))
+        assert not node.state()["clutch"]["engaged"] and interiors(fake2)[-1] == "refused"
+        assert not any(c for c, _ in drive.updates)                   # nothing to the drive
+        fake2.press(0)
+        os.write(fake2.w, quat_ev((1.0, 0.0, 0.0, 0.0)))              # every axis reported: known
+        fake2.press(1)
+        wait_for(lambda: node.state()["clutch"]["engaged"])
+    finally:
+        node.close()
+
+
+@pytest.mark.parametrize("how", ["held_at_start", "first_report"])
+def test_a_button_held_through_a_reconnect_is_not_a_press(tmp_path, how):
+    """The button down when the session starts (the kernel's key state), or a key-down within the grace after it
+    (the remote's first report after reconnecting): ignored, a red X, until released; the next press is a press."""
+    fake, drive = FakeRemote(tmp_path), FakeDrive()
+    fake.held = how == "held_at_start"
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, drive=drive, press_grace=0.5)
+    node.start()
+    try:
+        wait_for(lambda: node.state()["link"]["connected"])
+        if how == "first_report":
+            fake.press(1)                                             # at once: the held button's first report
+        wait_for(lambda: interiors(fake)[-1:] == ["refused"])
+        time.sleep(0.6)
+        st = node.state()
+        assert st["button"]["presses"] == 0 and not st["clutch"]["engaged"]
+        assert not any(c for c, _ in drive.updates)
+        fake.press(0)
+        wait_for(lambda: interiors(fake)[-1] == "off")
+        fake.press(1)                                                 # a real press, after the grace
+        wait_for(lambda: node.state()["clutch"]["engaged"] and node.state()["button"]["presses"] == 1)
+        assert interiors(fake)[-1] == "ack"
+    finally:
+        node.close()
+
+
+def test_no_led_writes_never_drives(tmp_path):
+    fake, drive = FakeRemote(tmp_path), FakeDrive()
+    os.chmod(fake.hidraw, 0o444)                                      # the udev rule missing
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, drive=drive, press_grace=0)
+    node.start()
+    try:
+        wait_for(lambda: node.state()["link"]["connected"])
+        assert not node.state()["device"]["writable"]
+        fake.press(1)
+        wait_for(lambda: node.state()["clutch"]["engaged"])
+        time.sleep(0.05)
+        assert drive.updates and not any(c for c, _ in drive.updates)
+    finally:
+        node.close()
+
+
+@pytest.mark.parametrize("q0", POSES)
+@pytest.mark.parametrize("order", ["pitch_then_yaw", "yaw_then_pitch"])
+def test_angle_mode_tilt_turns_with_the_yaw_rate_mode_keeps_the_engagement_frame(q0, order):
+    """Clutched, pitched forward by th, yawed by psi (either order; the pitch about the remote's own left at the
+    time). Angle mode (follow_yaw): the tilt in the turned frame, so the body-frame command stays forward th.
+    Rate mode: the tilt in the engagement frame, forward th cos psi and right -th sin psi."""
+    th, psi = math.radians(12), math.radians(70)
+    f = cl.rotate(q0, cl.FORWARD)
+    h = math.atan2(f[1], f[0])
+    left0 = (-math.sin(h), math.cos(h), 0.0)
+    yaw = axis_angle((0, 0, 1), math.degrees(psi))
+    if order == "pitch_then_yaw":
+        q = cl.qmul(yaw, cl.qmul(axis_angle(left0, math.degrees(th)), q0))
+    else:
+        left1 = cl.rotate(yaw, left0)                          # the remote's left after the turn
+        q = cl.qmul(axis_angle(left1, math.degrees(th)), cl.qmul(yaw, q0))
+    a = cl.relative(q0, q, follow_yaw=True)
+    assert a["yaw"] == pytest.approx(psi, abs=1e-6)
+    assert a["tilt_fwd"] == pytest.approx(th, abs=1e-6) and a["tilt_right"] == pytest.approx(0.0, abs=1e-6)
+    r = cl.relative(q0, q, follow_yaw=False)
+    assert r["tilt_fwd"] == pytest.approx(th * math.cos(psi), abs=1e-3)
+    assert r["tilt_right"] == pytest.approx(-th * math.sin(psi), abs=1e-3)
+    c = cl.Clutch()
+    c.engage(q0)
+    assert c.command(q0, follow_yaw=True)["vx"] == 0.0 == c.command(q0)["vx"]   # still exactly zero at engagement

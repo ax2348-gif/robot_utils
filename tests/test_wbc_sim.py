@@ -267,7 +267,8 @@ def test_the_remote_drives_the_base_through_ik_wbc(world, tmp_path):
     cfgp = tmp_path / "remote.yaml"
     dr.save_config(cfgp, dr.DriveConfig(auto_drive=True, controller=url, max_speed=0.3))
     remote = rn.RemoteNode(find=lambda name: {"event": f"/dev/fd/{r}", "hidraw": str(tmp_path / "hidraw"),
-                                              "address": "x", "firmware": rn.FIRMWARE}, grab=lambda fd: None)
+                                              "address": "x", "firmware": rn.FIRMWARE}, grab=lambda fd: None,
+                           read=lambda fd: (None, None), press_grace=0)   # a pipe: known once it reports every axis
     remote.drive = dr.Drive(cfgp, events=remote.events)
     remote.start()
     try:

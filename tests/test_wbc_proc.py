@@ -461,3 +461,20 @@ def test_a_control_stall_while_disabled_is_not_a_fault(rig):
     assert node.proc_fault is None
     rig.enable_session()
     assert rig.state()["enabled"]
+
+
+def test_an_enable_outliving_the_client_lease_rolls_back(rig, monkeypatch):
+    """The client's lease (1 s) lapses while the enable is still opening the peers: the enable is undone (the arm
+    released, disabled) and answers 409, never left enabled with nobody holding it."""
+    import robot_utils.nodes.wbc.proc_node as pn
+    real = pn.open_peers
+
+    def slow(*a, **k):
+        p = real(*a, **k)
+        time.sleep(1.3)
+        return p
+    monkeypatch.setattr(pn, "open_peers", slow)
+    rig.lease()
+    r = rig.http.post("/enable", headers=rig.h)
+    assert r.status_code == 409 and "lapsed during the enable" in r.json()["detail"], r.text
+    wait_for(lambda: not rig.state()["enabled"] and rig.arm.token is None, 3)

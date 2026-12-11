@@ -12,6 +12,10 @@
 # Undo: sudo sh install.sh --remove
 set -eu
 D=$(cd "$(dirname "$0")" && pwd)
+if [ "${1:-}" != "--remove" ] && ! command -v i2cget >/dev/null 2>&1; then
+    echo "i2c-tools is missing: the UPS shutdown hook needs i2cget / i2cset (sudo apt install i2c-tools)" >&2
+    exit 1
+fi
 if [ "${1:-}" = "--remove" ]; then
     rm -f /usr/local/sbin/robot-cpu-governor /etc/systemd/system/robot-cpu-governor@.service \
           /etc/polkit-1/rules.d/51-botcore-cpu-governor.rules /usr/lib/systemd/system-shutdown/robot-ups-poweroff

@@ -44,7 +44,7 @@ from .clutch import Clutch
 from ..common.server import EventLog
 
 DEVICE_NAME = "AtomRemote"
-FIRMWARE = 4                               # tools/atom_remote/main.py FW_VERSION this node speaks (the LED protocol)
+FIRMWARE = 5                               # tools/atom_remote/main.py FW_VERSION this node speaks (the LED protocol)
 PIXELS = 25
 OUT_REPORT = 2
 EVENT = struct.Struct("llHHi")             # struct input_event: timeval, type, code, value
@@ -62,6 +62,9 @@ OUTCOME_INNER = {None: "ack", "starting": "ack", "driving": "driving", "refused"
 LAT_KEPT = 50
 POLL_S = 0.5                               # looking for the remote while it is away
 KEYS_KEPT = 40
+BTN = 304                                  # BTN_SOUTH: the remote's button (its report's bit 0)
+PRESS_GRACE_S = 0.5                        # a press this soon after a (re)connect is the button held through it
+EVIOCGKEY = 0x80604518                     # _IOR('E', 0x18, 96 bytes): the key state bitmap
 
 
 def find_device(name: str = DEVICE_NAME, sys_root: str = "/sys", dev_root: str = "/dev") -> Optional[dict]:
@@ -113,6 +116,23 @@ def no_fuzz(fd: int) -> None:
             pass
 
 
+def read_state(fd: int) -> tuple:
+    """The device's current quaternion (w, x, y, z as the axes' values) and whether the button is down, from the
+    kernel (evdev only reports changes: a remote connected before this node opened it, lying still, sends none).
+    (None, None) when they cannot be read."""
+    try:
+        q = []
+        for code in ABS_QUAT:
+            buf = bytearray(24)
+            fcntl.ioctl(fd, EVIOCGABS + code, buf)
+            q.append(struct.unpack("6i", buf)[0])
+        keys = bytearray(96)
+        fcntl.ioctl(fd, EVIOCGKEY, keys)
+        return q, bool(keys[BTN // 8] >> (BTN % 8) & 1)
+    except OSError:
+        return None, None
+
+
 def orientation(q) -> dict:
     """Roll, pitch, yaw (ZYX) and the gravity direction in the remote's body frame, from a quaternion body -> world."""
     w, x, y, z = q
@@ -128,10 +148,13 @@ def orientation(q) -> dict:
 class RemoteNode:
     def __init__(self, name: str = "remote", device: str = DEVICE_NAME,
                  find: Callable[[str], Optional[dict]] = find_device, grab: Callable[[int], None] = grab,
-                 setup: Callable[[int], None] = no_fuzz,
-                 clock: Callable[[], float] = time.monotonic, drive=None):
+                 setup: Callable[[int], None] = no_fuzz, read: Callable[[int], tuple] = read_state,
+                 clock: Callable[[], float] = time.monotonic, drive=None, press_grace: float = PRESS_GRACE_S):
         self.name, self.device_name = name, device
-        self._find, self._grab, self._setup, self.clock = find, grab, setup, clock
+        self._find, self._grab, self._setup, self._read, self.clock = find, grab, setup, read, clock
+        self._seen: set = set()                 # this session's quaternion axes known (read, or reported)
+        self._need_release = False              # a press held through a (re)connect: ignored until released
+        self.press_grace = press_grace
         self.drive = drive                      # drive.Drive (auto-drive) or None: told every clutch change
         self.hub = RowHub(1)                                    # state changes only
         self.events = EventLog(50, on_add=self.hub.state_changed)
@@ -240,13 +263,18 @@ class RemoteNode:
                 "orientation": self._orientation(),
                 "drive": None if self.drive is None else self.drive.doc(),
                 "clutch": {"engaged": self.clutch.engaged,
-                           "command": self.clutch.command([v / 32767.0 for v in self.quat])},
+                           "command": self.clutch.command([v / 32767.0 for v in self.quat], self._follow_yaw())},
                 "latency": {"last_ms": self.latencies[-1] if self.latencies else None,
                             "p50_ms": _pct(self.latencies, 50), "p95_ms": _pct(self.latencies, 95),
                             "max_ms": max(self.latencies) if self.latencies else None, "n": len(self.latencies),
                             "in_flight": len(self.sent), "in_flight_max": self.backlog_max,
                             "echo_seq": self.echo_seq, "seq": self.seq},
                 "keys": list(self.keys), "events": self.events.list(), "t": now}
+
+    def _follow_yaw(self) -> bool:
+        """The tilt's frame: turned with the yaw in the yaw angle mode, the engagement's in rate mode (clutch.py)."""
+        d = self.drive
+        return d is None or getattr(d.cfg, "yaw_mode", "angle") == "angle"
 
     def firmware_ok(self) -> bool:
         d = self.dev
@@ -257,7 +285,9 @@ class RemoteNode:
             return
         with self._lock:
             # another firmware: never a command (its LED protocol and press acknowledgement are not this node's)
-            cmd = self.clutch.command([v / 32767.0 for v in self.quat]) if self.firmware_ok() else None
+            # another firmware, or no LED writes (the remote would show "no node" while driving): never a command
+            cmd = (self.clutch.command([v / 32767.0 for v in self.quat], self._follow_yaw())
+                   if self.firmware_ok() and self.writable else None)
             press = self.presses
         self.drive.update(cmd, press)
 
@@ -294,9 +324,17 @@ class RemoteNode:
                 hr = os.open(dev["hidraw"], os.O_WRONLY) if dev.get("hidraw") else None
             except OSError as e:
                 self.events.add(f"{dev['hidraw']}: {e.strerror}: input only (no LED writes)", "warn")
+            q0, held = self._read(ev)
             with self._lock:
                 self.dev, self.writable, self.since, self.error = dict(dev), hr is not None, self.clock(), None
                 self.connects += 1
+                self.pressed, self._engage = False, False
+                self.clutch.release()
+                if q0 is not None and any(q0):
+                    self.quat, self._seen = list(q0), set(ABS_QUAT)
+                else:
+                    self._seen = set()          # unknown until the remote reports every axis
+                self._need_release = bool(held)
                 self.sent.clear()
                 self.dirty = True                                   # the grid as the node has it
             self.events.add(f"connected: {dev['event']} (grabbed)" + (f" + {dev['hidraw']}" if hr is not None else "")
@@ -346,13 +384,14 @@ class RemoteNode:
 
     def _keys(self, data: bytes, hr: Optional[int]) -> None:
         now, wall = self.clock(), time.time()
-        moved = engaged = released = False
+        moved = engaged = released = ignored = unknown = False
         for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
             sec, usec, typ, code, value = EVENT.unpack(data[i:i + EVENT.size])
             if typ == EV_ABS:
                 with self._lock:
                     if code in ABS_QUAT:
                         self.quat[code] = value
+                        self._seen.add(code)
                         moved = True
                     elif code == ABS_ECHO:
                         self._echo(value, now)
@@ -360,9 +399,12 @@ class RemoteNode:
             if typ == EV_SYN:
                 with self._lock:
                     if self._engage:                    # the press's own report is complete: its orientation
-                        self.clutch.engage([v / 32767.0 for v in self.quat])
                         self._engage = False
-                        engaged = True
+                        if self._seen >= set(ABS_QUAT):
+                            self.clutch.engage([v / 32767.0 for v in self.quat])
+                            engaged = True
+                        else:                           # no orientation yet: never against a placeholder
+                            unknown = True
                 continue
             if typ != EV_KEY:
                 continue
@@ -370,7 +412,14 @@ class RemoteNode:
                 prev = self.keys[-1]["t"] if self.keys else None
                 self.keys.append({"t": now, "wall": wall, "code": code, "value": value,
                                   "dt_ms": round((now - prev) * 1e3, 1) if prev is not None else None})
-                if value == 1:
+                if value == 1 and code == BTN and (self._need_release or now - (self.since or now) < self.press_grace):
+                    self._need_release = True           # held through the (re)connect: not a press
+                    self.dirty = True                   # answered all the same (a red X: release first)
+                    ignored = True
+                elif value == 0 and self._need_release:
+                    self._need_release = False          # released: the next press is a press
+                    self.dirty = True
+                elif value == 1:
                     self.pressed = True
                     self.presses += 1
                     self._engage = True
@@ -391,6 +440,11 @@ class RemoteNode:
             with self._lock:
                 self.quat_updates += 1
         self._tell_drive()
+        if ignored:
+            self.events.add("press ignored: the button was held through the (re)connect; release, then press", "warn")
+        if unknown:
+            self.events.add("press not engaged: the orientation is not known yet (move the remote, press again)",
+                            "warn")
         if engaged:
             self.events.add("clutch engaged")
         if released:
@@ -409,10 +463,13 @@ class RemoteNode:
     def _interior_locked(self) -> str:
         """The status interior: off released; while pressed, the drive's outcome for this press (ack: none yet, or
         auto-drive off)."""
+        if self._need_release:
+            return "refused"                    # held through a reconnect: release first
         if not self.pressed:
             return "off"
-        if self.drive is not None and self.drive.cfg.auto_drive and not self.firmware_ok():
-            return "refused"
+        if self.drive is not None and self.drive.cfg.auto_drive and (
+                not self.firmware_ok() or not (self.clutch.engaged or self._engage)):
+            return "refused"                    # another firmware, or no orientation to engage against
         d = self.drive
         if d is None or not d.cfg.auto_drive:
             return "ack"

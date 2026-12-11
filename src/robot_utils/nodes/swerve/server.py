@@ -318,13 +318,11 @@ def create_app(node: SwerveNode, start: bool = True) -> FastAPI:
             await asyncio.to_thread(node.start)
             node.start_channels()
 
-            async def retry_drive():                 # a drive that failed to start (unpowered SPARKs) comes up later
-                while True:
+            async def retry_drive():                 # a drive that failed to start (unpowered SPARKs at boot, a failed
+                while True:                          # POST /reset) comes up later; for the node's whole life
                     await asyncio.sleep(DRIVE_RETRY_S)
-                    if await asyncio.to_thread(node.retry_start):
-                        return
-            if node.drive is None:
-                retry = asyncio.create_task(retry_drive())
+                    await asyncio.to_thread(node.retry_start)
+            retry = asyncio.create_task(retry_drive())
         yield
         if retry is not None:
             retry.cancel()

@@ -18,9 +18,12 @@ This command (``install.sh`` runs it):
 - writes or updates the unit file of every boot node, and enables and starts it; a node already
   running as a transient unit is stopped first and comes back as the persistent unit (a few
   seconds' gap);
-- disables and removes the unit files it wrote for nodes that no longer boot (only files carrying
-  its marker line, never anything else in that folder), stopping them. The landing page does the
-  same for one node at a time, but leaves a node it takes off boot running until someone stops it.
+- disables and removes the unit files it wrote for this registry's nodes that no longer boot (only
+  files carrying its marker line, never anything else in that folder), stopping them; a renamed
+  node's old unit (``ik_teleop`` -> ``ik_wbc``) goes the same way. Units of nodes this registry does
+  not know (another checkout's boot nodes: install.sh syncs the packaged registry on the bench) are
+  kept and reported. The landing page does the same for one node at a time, but leaves a node it
+  takes off boot running until someone stops it (a renamed node's old unit is stopped).
 """
 from __future__ import annotations
 
@@ -160,9 +163,14 @@ def sync(nodes: list[NodeEntry], *, unit_dir: Path | None = None, python: str = 
     cwd = cwd or os.getcwd()
     did: list[str] = []
     only_units = None if only is None else {f"{UNIT_PREFIX}{n}.service" for n in only}
+    known = {n.name for n in nodes}
 
-    def scope(unit: str) -> bool:
-        return only_units is None or unit in only_units
+    def node_of(unit: str) -> str:
+        return unit[len(UNIT_PREFIX):-len(".service")]
+
+    def scope(unit: str) -> bool:                # a renamed node's old unit goes with its new name
+        return only_units is None or unit in only_units or f"{UNIT_PREFIX}{controller_name(node_of(unit))}.service" \
+            in only_units
     want = {unit_name(n): n for n in nodes if n.boot and n.bootable and scope(unit_name(n))}
     changed: list[str] = []
     for unit, node in want.items():
@@ -176,12 +184,21 @@ def sync(nodes: list[NodeEntry], *, unit_dir: Path | None = None, python: str = 
             tmp = f.with_suffix(".tmp")
             tmp.write_text(text)
             os.replace(tmp, f)
-    stale = [f for f in sorted(udir.glob("robot-node-*.service"))
-             if f.name not in want and scope(f.name) and ours(f)]
+    stale, foreign = [], []
+    for f in sorted(udir.glob("robot-node-*.service")):
+        if f.name in want or not scope(f.name) or not ours(f):
+            continue
+        n = node_of(f.name)
+        # only this registry's nodes (or a renamed one's old name): another registry's boot nodes (the bench's, when
+        # install.sh syncs the packaged one) are not this sync's to remove
+        (stale if n in known or controller_name(n) in known else foreign).append(f)
+    for f in foreign:
+        did.append(f"keep {f.name}: {node_of(f.name)} is not in this registry (another checkout's boot node?)")
     for f in stale:
-        did.append(f"disable and remove {f.name}" + (" (left running)" if keep_running else ""))
+        keep = keep_running and node_of(f.name) in known      # a renamed node's old unit: its module is gone, stop it
+        did.append(f"disable and remove {f.name}" + (" (left running)" if keep else ""))
         if not dry_run:
-            run(["systemctl", "--user", "disable", *([] if keep_running else ["--now"]), f.name],
+            run(["systemctl", "--user", "disable", *([] if keep else ["--now"]), f.name],
                 capture_output=True, text=True)
             f.unlink()
     if dry_run:

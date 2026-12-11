@@ -7,11 +7,26 @@
 # or kexec. Only when the HAT answers with its ID (0x00 = 0x0a). docs/power.md.
 [ "$1" = "poweroff" ] || exit 0
 I2C=${ROBOT_UPS_I2C_DIR:-/usr/sbin}      # tests point it at fake i2cget / i2cset
-id=$("$I2C/i2cget" -y 1 0x2d 0x00 2>/dev/null) || exit 0
-[ "$id" = "0x0a" ] || exit 0
-if "$I2C/i2cset" -y 1 0x2d 0x01 0x55 2>/dev/null; then
-    echo "robot-ups-poweroff: UPS HAT armed, power cut in ~30 s" > /dev/kmsg 2>/dev/null
-else
-    echo "robot-ups-poweroff: could not arm the UPS HAT" > /dev/kmsg 2>/dev/null
+say() { echo "robot-ups-poweroff: $1" > /dev/kmsg 2>/dev/null; }
+if [ ! -x "$I2C/i2cget" ] || [ ! -x "$I2C/i2cset" ]; then
+    say "$I2C/i2cget or i2cset missing (i2c-tools): the UPS HAT is NOT armed (the Pi stays on the UPS)"
+    exit 0
 fi
+id=""
+for try in 1 2 3; do                     # a busy bus at the very end of a shutdown: a few tries
+    id=$("$I2C/i2cget" -y 1 0x2d 0x00 2>/dev/null) && break
+    sleep 0.2
+done
+if [ "$id" != "0x0a" ]; then
+    say "no UPS HAT answer (id '$id'): not armed"
+    exit 0
+fi
+for try in 1 2 3; do
+    if "$I2C/i2cset" -y 1 0x2d 0x01 0x55 2>/dev/null; then
+        say "UPS HAT armed, power cut in ~30 s"
+        exit 0
+    fi
+    sleep 0.2
+done
+say "could not arm the UPS HAT (3 tries): the Pi stays on the UPS"
 exit 0

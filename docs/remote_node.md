@@ -21,15 +21,25 @@ python -m robot_utils.nodes.remote [--name remote] [--device AtomRemote] [--driv
 ## Clutch
 
 `nodes/remote/clutch.py`. The rule is Quest teleop's: **an engagement change without hand movement moves nothing**,
-for all three axes. Nothing drives from it yet: the state shows the command it would give.
+for all three axes. The drive (below) sends it to the controller.
 
 - **Engage:** at the press, with the orientation q0 of the report the press came in (the node waits for that report's
   `EV_SYN`). **Release:** at the release, and at a link loss.
+- **Known orientation only:** evdev reports changes only, so at every (re)connect the node reads the kernel's current
+  axes and button (`EVIOCGABS`, `EVIOCGKEY`). Unreadable: unknown until the remote has reported every axis; a press
+  meanwhile does not engage (a red X, an event).
+- **Never a held button:** the button down when a session starts, or a key-down within 0.5 s of it (the remote's
+  first report after a reconnect), is not a press: ignored, a red X, until released.
+- **Never with no LEDs:** without write access to the remote (hidraw), nothing drives: it would show "no node"
+  while driving.
 - **The command** comes only from the rotation since engagement, q q0⁻¹ (world frame). At engagement it is the
   identity, so every command is exactly zero: not merely inside the deadband. Swing-twist splits it into:
   - the **twist** about the vertical: turn counter-clockwise → `wz > 0`;
-  - the **swing**, in the heading frame at engagement (forward = the remote's +Y, its back edge, projected level):
-    forward edge down → `vx > 0`; right side down → `vy < 0` (left positive).
+  - the **swing**: forward edge down → `vx > 0`; right side down → `vy < 0` (left positive). Forward is the remote's
+    +Y (its back edge), projected level. Its frame follows the yaw mode:
+    - **angle:** the heading frame turned by the yaw since engagement (the robot's heading follows the remote's 1:1,
+      so a tilt held while the remote turns keeps the same body-frame command, whichever came first);
+    - **rate:** the heading frame at engagement (the remote's yaw is a rate, not where the robot points).
 - **Shaping:** deadband 4° tilt and 5° yaw; full scale at 25° and 45°. Unitless, in [−1, 1]: a share of the base's
   limits.
 - **Disengaged** there is no command (`null`), never a zero command standing in for one.
@@ -81,7 +91,12 @@ rename, reads as `ik_wbc` / `qp_wbc`), on its own (no Quest, no page):
   latest command is repeated every 0.1 s (the controller disarms after 0.25 s without a datagram). The firmware's
   250 ms watchdog bounds the one case events cannot show: a hung remote with its radio up.
 - **Release or link loss:** as the Quest's X: `armed: false`, `POST /disable` (the base coasts), the lease released.
-  If the controller is disabled on its side meanwhile, the drive ends (until the next press). If the remote node
+  If the controller is disabled on its side meanwhile, the drive ends (until the next press); disarmed on its side,
+  it holds (`status: disarmed`, a red X) until the release. An error in the drive, or auto-drive switched off, ends
+  the press for good: never restarted without a new press.
+- **The lease** is renewed by its own thread for the whole session (the enable included: datagrams alone would let
+  it lapse during a slow one). A controller whose enable outlives the client's lease rolls the enable back (409);
+  the controller's `/state` is polled off the send loop (a slow answer never delays the repeats). If the remote node
   itself dies, the controller's lease lapse disarms it (its hold: the base brakes) until a disable.
 - **Config (durable):** `~/.config/robot_utils/remote.yaml` (`--drive-config`): `auto_drive` (default off),
   `controller` (an instance name or URL; changes only while not driving), `yaw_mode` (`angle`, default, or `rate`), `max_speed` (0.3 m/s, ≤ 1), `max_omega`
@@ -92,7 +107,7 @@ rename, reads as `ik_wbc` / `qp_wbc`), on its own (no Quest, no page):
 |---|---|
 | `GET /state` | `state`, `error`, `device` (event, hidraw, address, writable, since_s), `link` (connected, connects, losses, last_loss_ago_s), `button` (pressed, presses, releases), `grid` (display: status | pixels, status: {border, interior: off / ack / driving / refused}, mask, pixels, cursor, echo, writes, write_errors, last_write_ago_s), `orientation` (quaternion, roll, pitch, yaw, gravity, updates), `drive` (as `GET /drive`), `clutch` (engaged, command: null or {vx, vy, wz, angles: yaw, tilt_fwd, tilt_right}), `latency` (the grid writes' echo), `keys` (the last 40 key events: t, wall, code, value, dt_ms), `events` |
 | `GET /events` | SSE: `/state` on every change and every second |
-| `GET /drive` | `config`, `config_file`, `config_error`, `status` (off / idle / starting / driving / refused), `reason`, `sent` (the velocity in the last datagram), `arm_seq`, `datagrams`, `drives`, `refusals`, `controller` (its state, parts, armed, disarm_reason, fault; polled at 2 Hz while driving) |
+| `GET /drive` | `config`, `config_file`, `config_error`, `status` (off / idle / starting / driving / disarmed / refused), `reason`, `sent` (the velocity in the last datagram), `arm_seq`, `datagrams`, `drives`, `refusals`, `controller` (its state, parts, armed, disarm_reason, fault; polled at 2 Hz while driving) |
 | `POST /drive` | `{auto_drive?, controller?, yaw_mode?, max_speed?, max_omega?}`; written to the config file; 422 when invalid |
 | `POST /grid` | `{display?, mask?, toggle?, clear?, echo?}` (a pixel edit or echo: the pixels mode); 422 for a pixel outside 0..24, a mask over 25 bits or another display |
 
@@ -102,7 +117,7 @@ strafe, a bar for the yaw rate; greyed, with a cross and "not engaged — no com
 grid (status: a preview of what the remote shows; pixels: click a pixel to toggle it, the echo dot outlined), the
 event log.
 
-Firmware: the node speaks `FIRMWARE` (4), the remote reports its `FW_VERSION` as its PnP version (the input device's
+Firmware: the node speaks `FIRMWARE` (5), the remote reports its `FW_VERSION` as its PnP version (the input device's
 `id/version`, `device.firmware` in `/state`). Another version: an error event, `device.firmware_ok: false`, and no
 command ever reaches the drive (a press shows the red X). Pins and the verified deploy: `tools/atom_remote/README.md`.
 

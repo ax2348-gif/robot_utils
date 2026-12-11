@@ -213,3 +213,85 @@ def test_rate_mode_sends_no_heading(drive):
     drive.update({"vx": 0.0, "vy": 0.0, "wz": 1.0, "angles": {"yaw": 0.9}}, press=1)
     wait_for(lambda: sends())
     assert sends()[-1][4] is None and sends()[-1][1]["omega"] == pytest.approx(0.5)
+
+
+def test_an_error_mid_press_ends_it_for_good(drive):
+    """A failure in the drive loop (the controller restarting under the press): disarm, disable, release; the same
+    press never starts again by itself."""
+    drive.update(ZERO, press=1)
+    wait_for(lambda: sends())
+    real = FakeLink.send
+    FakeLink.send = lambda self, *a, **k: (_ for _ in ()).throw(OSError("controller socket gone"))
+    try:
+        drive.update({"vx": 0.5, "vy": 0.0, "wz": 0.0}, press=1)
+        wait_for(lambda: ("stop",) in FakeLink.log)
+    finally:
+        FakeLink.send = real
+    n = sum(e[0] == "start" for e in FakeLink.log)
+    time.sleep(0.35)                                          # the press still held: not restarted
+    assert sum(e[0] == "start" for e in FakeLink.log) == n == 1 and drive.press_outcome(1) == "dropped"
+    drive.update(None, press=1)
+    drive.update(ZERO, press=2)                               # a new press starts again
+    wait_for(lambda: sum(e[0] == "start" for e in FakeLink.log) == 2)
+
+
+def test_auto_drive_off_mid_drive_ends_the_drive(drive):
+    drive.update(ZERO, press=1)
+    wait_for(lambda: drive.doc()["status"] == "driving")
+    drive.set_config({"auto_drive": False})
+    wait_for(lambda: ("stop",) in FakeLink.log)
+    assert drive.doc()["status"] == "off" and drive.press_outcome(1) == "dropped"
+
+
+def test_the_link_renews_its_lease_through_a_slow_enable(tmp_path):
+    """The controller's client lease lasts 1 s and only datagrams renew it; an enable slower than that must not let it
+    lapse (it would leave the controller enabled with nobody holding it)."""
+    import threading as th
+    from fastapi import FastAPI, Header
+    from helpers import serve, stop as stop_srv
+    app, log = FastAPI(), []
+
+    @app.post("/lease")
+    def lease(body: dict):
+        log.append("lease")
+        return {"token": "t", "heartbeat": 1.0}
+
+    @app.post("/lease/renew")
+    def renew(x_lease_token: str = Header(None)):
+        log.append("renew")
+        return {}
+
+    @app.post("/enable")
+    def enable(body: dict = None):
+        time.sleep(1.5)
+        log.append("enable")
+        return {"parts": ["base"]}
+
+    @app.post("/session")
+    def session(body: dict = None):
+        return {"session": 1, "udp_port": 9, "unix_socket": None, "arm_seq": 0}
+
+    @app.post("/disable")
+    def disable():
+        log.append("disable")
+        return {}
+
+    @app.delete("/lease")
+    def release(x_lease_token: str = Header(None)):
+        log.append("release")
+        return {}
+
+    url, srv, t = serve(app)
+    try:
+        link = dr.ControllerLink(url)
+        link.start()
+        i_lease, i_enable = log.index("lease"), log.index("enable")
+        assert log[i_lease:i_enable].count("renew") >= 4          # renewed through the 1.5 s enable
+        link.stop()
+        link.close()
+        assert log[-2:] == ["disable", "release"]
+        n = log.count("renew")
+        time.sleep(0.6)
+        assert log.count("renew") == n                            # the renewer stops with the link
+    finally:
+        stop_srv((srv, t))

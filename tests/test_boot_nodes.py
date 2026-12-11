@@ -56,18 +56,20 @@ class FakeSystemctl:
 def test_sync_writes_enables_hands_over_and_removes(tmp_path):
     reg = nodes({"name": "power", "boot": True, "start": {"module": "robot_utils.nodes.power"}},
                 {"name": "swerve", "start": {"module": "robot_utils.nodes.swerve"}})
-    (tmp_path / "robot-node-old.service").write_text(MARKER + "\n[Unit]\n")       # ours, no longer boot
+    (tmp_path / "robot-node-swerve.service").write_text(MARKER + "\n[Unit]\n")    # ours, no longer boot
+    (tmp_path / "robot-node-old.service").write_text(MARKER + "\n[Unit]\n")       # ours, not in this registry
     (tmp_path / "robot-node-hand.service").write_text("[Unit]\n# someone's own unit\n")
     run = FakeSystemctl(transient_active={"robot-node-power.service"})
     did = sync(reg, unit_dir=tmp_path, python="/py", cwd="/r", run=run)
     assert (tmp_path / "robot-node-power.service").read_text() == unit_text(reg[0], "/py", "/r")
     assert not (tmp_path / "robot-node-swerve.service").exists()
-    assert not (tmp_path / "robot-node-old.service").exists()
+    assert (tmp_path / "robot-node-old.service").exists()                         # another registry's: kept
+    assert any(d.startswith("keep robot-node-old.service") for d in did)
     assert (tmp_path / "robot-node-hand.service").exists()                        # never touches others
     flat = [" ".join(c) for c in run.calls]
     assert "systemctl --user stop robot-node-power.service" in flat               # transient handed over
     assert flat.index("systemctl --user stop robot-node-power.service") < flat.index("systemctl --user enable --now robot-node-power.service")
-    assert "systemctl --user disable --now robot-node-old.service" in flat
+    assert "systemctl --user disable --now robot-node-swerve.service" in flat
     assert any("enable --now robot-node-power.service" in d for d in did)
     # a second run changes nothing on disk
     run2 = FakeSystemctl()
@@ -367,3 +369,39 @@ def test_status_of_a_running_unit_whose_file_was_removed():
     async def gone(*argv, timeout=None):
         return 0, "LoadState=not-found\nActiveState=inactive\n", ""
     assert asyncio.run(SystemdRunner(run=gone).status(node)).state == "stopped"
+
+
+def test_another_registrys_boot_units_are_kept(xdg):
+    """install.sh syncs the packaged registry; the bench's boot nodes (remote, ik_wbc) are not in it: their units are
+    kept (reported), never disabled."""
+    from robot_utils.frontend.config import NodeEntry, StartRecipe
+    udir = xdg / "systemd" / "user"
+    udir.mkdir(parents=True)
+    bench = NodeEntry(name="remote", kind="remote", start=StartRecipe(module="robot_utils.nodes.remote"), boot=True)
+    (udir / "robot-node-remote.service").write_text(unit_text(bench, "/py", "/r"))
+    packaged = [NodeEntry(name="power", kind="power", start=StartRecipe(module="robot_utils.nodes.power"), boot=True)]
+    run = FakeSystemctl()
+    did = sync(packaged, unit_dir=udir, python="/py", cwd="/r", run=run, env={})
+    assert (udir / "robot-node-remote.service").exists()
+    assert not any("robot-node-remote" in " ".join(c) for c in run.calls)
+    assert any(d.startswith("keep robot-node-remote.service") for d in did)
+
+
+def test_the_per_node_sync_removes_a_renamed_nodes_old_unit(xdg):
+    """The landing page's per-node path (only={name}): turning ik_wbc on removes and stops ik_teleop's old unit (its
+    module is gone), even with keep_running."""
+    from pathlib import Path
+    from robot_utils.frontend.config import NodeEntry, StartRecipe
+    reg = load_config(Path(__file__).resolve().parents[1] / "deploy" / "openarm_bench" / "nodes.yaml")
+    udir = xdg / "systemd" / "user"
+    udir.mkdir(parents=True)
+    old = NodeEntry(name="ik_teleop", kind="ik_teleop", start=StartRecipe(module="robot_utils.nodes.ik_teleop"),
+                    boot=True)
+    (udir / "robot-node-ik_teleop.service").write_text(unit_text(old, "/py", "/r"))
+    eff = bootmod.apply_overlay(reg, {"ik_wbc": True})
+    run = FakeSystemctl()
+    sync(eff, unit_dir=udir, python="/py", cwd="/r", run=run, env={}, only={"ik_wbc"}, keep_running=True)
+    flat = [" ".join(c) for c in run.calls]
+    assert not (udir / "robot-node-ik_teleop.service").exists()
+    assert "systemctl --user disable --now robot-node-ik_teleop.service" in flat
+    assert (udir / "robot-node-ik_wbc.service").exists()

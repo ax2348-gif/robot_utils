@@ -1361,7 +1361,16 @@ class WbcNode:
         with self.lock:
             self._enable_finish_locked(peers.arm_http, peers.arm_lease, channels, peers.base, sts, holder,
                                        base_only=base_only)
+        self._lease_still_held(token)
         return self.status()
+
+    def _lease_still_held(self, token: Optional[str]) -> None:
+        """After a (slow) enable: the client's lease lapsed meanwhile -> roll it back (nobody would hold it)."""
+        try:
+            self.lease.check(token)
+        except RequestError:
+            self.disable("the client lease lapsed during the enable")
+            raise RequestError(409, "the client lease lapsed during the enable: rolled back (disabled)") from None
 
     def _enable_begin(self, token: Optional[str]) -> str:
         """The enable's checks; the state becomes ``enabling``. Returns the holder."""

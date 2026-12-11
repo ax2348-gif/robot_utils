@@ -83,11 +83,16 @@ class BMI270:
         return (ax * sa, ay * sa, az * sa, (gx - o[0]) * sg, (gy - o[1]) * sg, (gz - o[2]) * sg)
 
     def calibrate_gyro(self, samples=100, delay_ms=10):
-        """Average the gyro at rest (keep the Atom still) into gyro_offset (raw LSB); returns it."""
-        s = [0, 0, 0]
+        """Average the gyro over ~1 s into gyro_offset (raw LSB). Returns the largest per-axis standard deviation in
+        rad/s: still on a table it is noise (~0.003); in a hand far more, and the offset is then wrong (the caller
+        decides: keep it, or use a saved one)."""
+        s, s2 = [0, 0, 0], [0, 0, 0]
         for _ in range(samples):
             r = self.read_raw()
-            s[0] += r[3]; s[1] += r[4]; s[2] += r[5]
+            for i in range(3):
+                s[i] += r[3 + i]
+                s2[i] += r[3 + i] * r[3 + i]
             time.sleep_ms(delay_ms)
         self.gyro_offset = [v // samples for v in s]
-        return self.gyro_offset
+        var = max(s2[i] / samples - (s[i] / samples) ** 2 for i in range(3))
+        return (max(var, 0.0) ** 0.5) * self._sg
