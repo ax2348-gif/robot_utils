@@ -44,7 +44,8 @@ nodes:
   # boot: required: its low-voltage shutdown must run without anyone pressing Start (frontend/boot.py)
   - {name: power, kind: power, boot: required, start: {module: robot_utils.nodes.power}}
   # remote: a BLE HID remote held exclusively (prototype: the AtomRemote, tools/atom_remote; docs/remote_node.md)
-  - {name: remote, kind: remote, start: {module: robot_utils.nodes.remote}}
+  # remote: auto-drive (docs/remote_node.md "Driving") drives the base through ik_teleop, base only
+  - {name: remote, kind: remote, needs: [ik_teleop, swerve, estimator], start: {module: robot_utils.nodes.remote}}
   # arm: the reBot Arm B601-DM on its serial bridge (docs/arm.md). Starting it moves nothing: the
   # motors stay off until a lease holder enables it (the first enable closes the gripper to check it).
   - {name: arm, kind: arm, start: {module: robot_utils.nodes.arm}}
@@ -65,7 +66,7 @@ nodes:
   # ik_teleop: the split IK teleop (docs/ik_teleop.md): the wbc's client contract, the base driven by its reference
   # alone, each arm by IK on top of it; UDP 9411 and <runtime>/robot/ik_teleop.target.sock. Excludes the wbc through
   # the arm and swerve leases; quest_teleop picks one (its page: controller).
-  - {name: ik_teleop, kind: ik_teleop, start: {module: robot_utils.nodes.ik_teleop, args: [--udp-host, 192.168.8.209, --robot, openarm_bimanual, --model, local]}}
+  - {name: ik_teleop, kind: ik_teleop, needs: [swerve, estimator], start: {module: robot_utils.nodes.ik_teleop, args: [--udp-host, 192.168.8.209, --robot, openarm_bimanual, --model, local]}}
   # quest_teleop: whole-body teleop from the Quest headset through the wbc above (docs/quest_teleop_node.md): its
   # datagrams go to wbc.target.sock. The headset by `ssh quest` (this machine's ~/.ssh/config); --ar :80 = the robot
   # AR view at this frontend, at the robot's address toward the headset. Starting it moves nothing (Start on its page).
