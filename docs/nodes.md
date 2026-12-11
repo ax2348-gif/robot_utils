@@ -279,5 +279,7 @@ so a page works on the node's own port and behind a reverse proxy under `/nodes/
    the API can be tried and tested without hardware. Peers by instance name
    (`NodeClient.for_instance`).
 5. An entry in `src/robot_utils/frontend/nodes.yaml` (`{name, kind, start}`) for its landing tile,
-   Start/Stop and E-STOP ALL.
+   Start/Stop and E-STOP ALL; `needs: [...]` if it needs other nodes running. Whether it starts at boot
+   is its tile's **starts at boot** checkbox, per machine (`~/.config/robot_utils/boot.yaml`); `boot: true`
+   in `nodes.yaml` only sets the default ([frontend.md](frontend.md#nodes-that-start-at-boot)).
 4. A page at `/` using the toolkit and relative URLs; docs `docs/<name>_node.md`.

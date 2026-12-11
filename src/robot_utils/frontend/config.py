@@ -41,7 +41,10 @@ class NodeEntry:
     enabled: bool = True
     start: StartRecipe | None = None  # None: the frontend cannot start this node
     kind: str | None = None           # camera, swerve, estimator, ... (default: the name)
-    boot: bool = False                # start at boot (a persistent user unit; frontend/boot.py)
+    boot: bool = False                # start at boot (a persistent user unit; frontend/boot.py); the
+                                      # machine's boot.yaml overlay may change it (boot.apply_overlay)
+    boot_required: bool = False       # ``boot: required``: the overlay may turn it off only with force
+    needs: tuple[str, ...] = ()       # nodes it needs running (a boot node warns when they don't boot)
 
     @property
     def node_kind(self) -> str:
@@ -50,7 +53,13 @@ class NodeEntry:
     def as_dict(self) -> dict:
         d = asdict(self)
         d["start"] = None if self.start is None else {"module": self.start.module, "args": list(self.start.args)}
+        d["needs"] = list(self.needs)
         return d
+
+    @property
+    def bootable(self) -> bool:
+        """Can start at boot: a start recipe, enabled, on this machine."""
+        return self.start is not None and self.enabled and self.host is None
 
 
 def parse_config(data: object, source: str = "<config>") -> list[NodeEntry]:
@@ -64,7 +73,7 @@ def parse_config(data: object, source: str = "<config>") -> list[NodeEntry]:
         where = f"{source}: nodes[{i}]"
         if not isinstance(raw, dict):
             raise ConfigError(f"{where}: expected a mapping like {{name: swerve, kind: swerve}}")
-        unknown = set(raw) - {"name", "kind", "port", "host", "enabled", "start", "boot"}
+        unknown = set(raw) - {"name", "kind", "port", "host", "enabled", "start", "boot", "needs"}
         if unknown:
             raise ConfigError(f"{where}: unknown keys {sorted(unknown)}")
         name = raw.get("name")
@@ -90,12 +99,22 @@ def parse_config(data: object, source: str = "<config>") -> list[NodeEntry]:
         if start is not None and host is not None:
             raise ConfigError(f"{where}: 'start' only works for nodes on this machine (no 'host')")
         boot = raw.get("boot", False)
-        if not isinstance(boot, bool):
-            raise ConfigError(f"{where}: 'boot' must be true or false, got {boot!r}")
+        if not isinstance(boot, bool) and boot != "required":
+            raise ConfigError(f"{where}: 'boot' must be true, false or required, got {boot!r}")
         if boot and (start is None or not enabled):
-            raise ConfigError(f"{where}: 'boot: true' needs a 'start' recipe and 'enabled' (it is how the node starts)")
+            raise ConfigError(f"{where}: 'boot: {boot}' needs a 'start' recipe and 'enabled' (it is how the node starts)")
+        needs = raw.get("needs", [])
+        if not isinstance(needs, list) or not all(isinstance(x, str) and _NAME.match(x) for x in needs):
+            raise ConfigError(f"{where}: 'needs' must be a list of node names, got {needs!r}")
+        if name in needs:
+            raise ConfigError(f"{where}: a node cannot need itself")
         seen.add(name)
-        nodes.append(NodeEntry(name, port, host.strip() if host else None, enabled, start, kind, boot))
+        nodes.append(NodeEntry(name, port, host.strip() if host else None, enabled, start, kind, bool(boot),
+                               boot == "required", tuple(dict.fromkeys(needs))))
+    for n in nodes:
+        unknown = [x for x in n.needs if x not in seen]
+        if unknown:
+            raise ConfigError(f"{source}: node {n.name!r} needs {unknown}, which are not in the registry")
     return nodes
 
 

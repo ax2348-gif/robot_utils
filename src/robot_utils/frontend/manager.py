@@ -141,7 +141,8 @@ class SystemdRunner:
             "-p", "StateChangeTimestampMonotonic", timeout=5)
         props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         load, active = props.get("LoadState", "not-found"), props.get("ActiveState", "inactive")
-        if code != 0 or load == "not-found":
+        # not-found and active: a boot unit whose file was removed (taken off boot) runs on until stopped
+        if code != 0 or (load == "not-found" and active in ("inactive", "failed")):
             return UnitStatus("stopped")
         pid = int(props.get("MainPID", "0") or 0) or None
         since = None
@@ -154,7 +155,7 @@ class SystemdRunner:
         return UnitStatus(state, pid, since, result)
 
     async def persistent(self, node: NodeEntry) -> bool:
-        """The node has a unit file (``boot: true``, frontend/boot.py): start it as that unit."""
+        """The node has a unit file (it starts at boot, frontend/boot.py): start it as that unit."""
         code, out, _ = await self._run("systemctl", "--user", "show", unit_name(node), "--no-pager",
                                        "-p", "LoadState", "-p", "Transient", "-p", "FragmentPath", timeout=5)
         props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)

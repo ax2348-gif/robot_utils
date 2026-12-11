@@ -205,7 +205,7 @@ UNITEOF
     echo "  $FRONTEND did not start; see: journalctl --user -u $FRONTEND -n 30" >&2
   fi
 
-  # nodes with boot: true in nodes.yaml (e.g. power): persistent units, started at boot
+  # boot nodes (nodes.yaml boot: + ~/.config/robot_utils/boot.yaml, e.g. power): persistent units, started at boot
   (cd "$ROOT" && "$PY" -m robot_utils.frontend.boot | sed 's/^/  boot: /') \
     || echo "  some boot nodes did not start (above)" >&2
 
