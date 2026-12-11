@@ -117,8 +117,10 @@ strafe, a bar for the yaw rate; greyed, with a cross and "not engaged — no com
 grid (status: a preview of what the remote shows; pixels: click a pixel to toggle it, the echo dot outlined), the
 event log.
 
-Firmware: the node speaks `FIRMWARE` (5), the remote reports its `FW_VERSION` as its PnP version (the input device's
-`id/version`, `device.firmware` in `/state`). Another version: an error event, `device.firmware_ok: false`, and no
+Firmware: the node speaks `FIRMWARE` (5), the remote reports its `FW_VERSION` as its PnP ID's version, which the node
+reads live at every connect over BlueZ's D-Bus (`device.firmware` in `/state`). The kernel's input `id/version` is
+only the fallback: it comes from BlueZ's stored DeviceID, which a reflash does not update (measured: still 1 after
+flashing 5). Another version: an error event, `device.firmware_ok: false`, and no
 command ever reaches the drive (a press shows the red X). Pins and the verified deploy: `tools/atom_remote/README.md`.
 
 Permissions: the input node gets seat access (`uaccess`) as a joystick; the hidraw node needs

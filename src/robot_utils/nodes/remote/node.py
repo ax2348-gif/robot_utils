@@ -133,6 +133,32 @@ def read_state(fd: int) -> tuple:
         return None, None
 
 
+def live_firmware(address: Optional[str], run=None) -> Optional[int]:
+    """The remote's FW_VERSION read now from its PnP ID characteristic (0x2A50) over BlueZ's D-Bus. The kernel's
+    input id/version comes from BlueZ's stored DeviceID, which a reflash does not update: this is the live one.
+    None when it cannot be read (no BlueZ, not resolved yet)."""
+    import subprocess
+    if not address:
+        return None
+    run = run or (lambda argv: subprocess.run(argv, capture_output=True, text=True, timeout=3).stdout)
+    dev = "/org/bluez/hci0/dev_" + address.upper().replace(":", "_")
+    try:
+        for line in run(["busctl", "--system", "tree", "--list", "org.bluez"]).split():
+            if not line.startswith(dev + "/service") or "/char" not in line or "/desc" in line:
+                continue
+            uuid = run(["busctl", "--system", "get-property", "org.bluez", line, "org.bluez.GattCharacteristic1",
+                        "UUID"])
+            if "00002a50-" not in uuid:
+                continue
+            out = run(["busctl", "--system", "call", "org.bluez", line, "org.bluez.GattCharacteristic1",
+                       "ReadValue", "a{sv}", "0"]).split()       # ay 7 <src> <vid lo hi> <pid lo hi> <ver lo hi>
+            b = [int(x) for x in out[2:]]
+            return b[5] | (b[6] << 8) if out[:2] == ["ay", "7"] and len(b) == 7 else None
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+    return None
+
+
 def orientation(q) -> dict:
     """Roll, pitch, yaw (ZYX) and the gravity direction in the remote's body frame, from a quaternion body -> world."""
     w, x, y, z = q
@@ -149,12 +175,14 @@ class RemoteNode:
     def __init__(self, name: str = "remote", device: str = DEVICE_NAME,
                  find: Callable[[str], Optional[dict]] = find_device, grab: Callable[[int], None] = grab,
                  setup: Callable[[int], None] = no_fuzz, read: Callable[[int], tuple] = read_state,
-                 clock: Callable[[], float] = time.monotonic, drive=None, press_grace: float = PRESS_GRACE_S):
+                 clock: Callable[[], float] = time.monotonic, drive=None, press_grace: float = PRESS_GRACE_S,
+                 firmware: Callable[[Optional[str]], Optional[int]] = live_firmware):
         self.name, self.device_name = name, device
         self._find, self._grab, self._setup, self._read, self.clock = find, grab, setup, read, clock
         self._seen: set = set()                 # this session's quaternion axes known (read, or reported)
         self._need_release = False              # a press held through a (re)connect: ignored until released
         self.press_grace = press_grace
+        self._live_fw = firmware
         self.drive = drive                      # drive.Drive (auto-drive) or None: told every clutch change
         self.hub = RowHub(1)                                    # state changes only
         self.events = EventLog(50, on_add=self.hub.state_changed)
@@ -325,6 +353,9 @@ class RemoteNode:
             except OSError as e:
                 self.events.add(f"{dev['hidraw']}: {e.strerror}: input only (no LED writes)", "warn")
             q0, held = self._read(ev)
+            live = self._live_fw(dev.get("address"))      # the remote's own (the kernel's may be BlueZ's cache)
+            if live is not None:
+                dev = {**dev, "firmware": live}
             with self._lock:
                 self.dev, self.writable, self.since, self.error = dict(dev), hr is not None, self.clock(), None
                 self.connects += 1

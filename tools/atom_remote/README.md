@@ -18,7 +18,7 @@ Everything on the board is pinned here:
 | MicroPython | `ESP32_GENERIC-20260824-v1.29.0.bin` (micropython.org), SHA-256 `e67ad6015a0a504c1fec9aa9bbf589d0432ed28e62546f4f8dd8a147f8bd95f6` |
 | the app | `main.py`, `bmi270.py`, `mahony.py` from this directory (`mp.py` `FILES`) |
 | the BMI270 config | `bmi270_config.bin`: Bosch BMI270_SensorAPI **v2.86.1** `bmi270.c` (SHA-256 `f6446867…7b41`), extracted by `extract_bmi270_config.py`, SHA-256 `2d75e68e…78db` (checked before every deploy) |
-| the version | `FW_VERSION` in `main.py`, sent as the PnP ID's product version: the kernel shows it as the input device's `id/version`, the remote node reads it and does not drive unless it is the node's `FIRMWARE`. **Bump both together** whenever the reports' meaning changes |
+| the version | `FW_VERSION` in `main.py`, sent as the PnP ID's product version: the remote node reads it live over BlueZ's D-Bus at every connect (the kernel's input `id/version` is BlueZ's cached copy, not updated by a reflash) and does not drive unless it is the node's `FIRMWARE`. **Bump both together** whenever the reports' meaning changes |
 | the factory firmware | a full 4 MB read-back before the first flash: `~/atom_hid/backup_atom_matrix_full_4MB.bin` on erid, SHA-256 `9cd492f9…88f6` (`esptool write-flash 0 <it>` restores it) |
 
 Flashing (from the machine the Atom is plugged into; esptool and pyserial in a venv), once per board:

@@ -64,7 +64,7 @@ class FakeRemote:
 @pytest.fixture
 def remote(tmp_path):
     fake = FakeRemote(tmp_path)
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, firmware=lambda a: None)
     node.start()
     yield node, fake
     node.close()
@@ -146,7 +146,7 @@ def test_toggle_set_clear_and_echo_off(remote):
 
 def test_link_loss_is_one_event_and_it_reconnects(tmp_path):
     fake = FakeRemote(tmp_path)
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, firmware=lambda a: None)
     node.start()
     try:
         wait_for(lambda: node.state()["link"]["connected"])
@@ -188,7 +188,7 @@ def test_find_device_from_sysfs(tmp_path):
 
 def test_api(tmp_path):
     fake = FakeRemote(tmp_path)
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, firmware=lambda a: None)
     with TestClient(create_app(node)) as c:
         wait_for(lambda: c.get("/state").json()["link"]["connected"])
         assert c.get("/meta").json()["kind"] == "remote" and not c.get("/meta").json()["actuated"]
@@ -334,7 +334,7 @@ class FakeDrive:
 @pytest.fixture
 def driven(tmp_path):
     fake, drive = FakeRemote(tmp_path), FakeDrive()
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, drive=drive)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, firmware=lambda a: None, drive=drive)
     node.start()
     wait_for(lambda: node.state()["link"]["connected"])
     yield node, fake, drive
@@ -366,7 +366,7 @@ def test_status_answers_every_press_and_follows_the_drive_outcome(driven):
 
 def test_auto_drive_off_is_white_and_a_clean_shutdown_says_no_node(tmp_path):
     fake, drive = FakeRemote(tmp_path), FakeDrive(auto=False)
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, drive=drive)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, firmware=lambda a: None, drive=drive)
     node.start()
     wait_for(lambda: node.state()["link"]["connected"])
     fake.press(1)
@@ -387,7 +387,7 @@ def test_another_firmware_never_drives(tmp_path):
     press shows the red X."""
     fake, drive = FakeRemote(tmp_path), FakeDrive()
     fake.firmware = rn.FIRMWARE - 1
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, drive=drive)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, firmware=lambda a: None, drive=drive)
     node.start()
     try:
         wait_for(lambda: node.state()["link"]["connected"])
@@ -406,7 +406,7 @@ def test_the_orientation_is_read_at_the_start_and_unknown_never_engages(tmp_path
     fake = FakeRemote(tmp_path)
     h = math.sqrt(0.5)
     fake.q0 = [round(h * 32767), 0, 0, round(h * 32767)]            # still, turned 90 deg: no events will come
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, press_grace=0, firmware=lambda a: None)
     node.start()
     try:
         wait_for(lambda: node.state()["link"]["connected"])
@@ -419,7 +419,8 @@ def test_the_orientation_is_read_at_the_start_and_unknown_never_engages(tmp_path
     fake2 = FakeRemote(tmp_path / "b")
     fake2.q0 = None                                                   # cannot be read
     drive = FakeDrive()
-    node = rn.RemoteNode(find=fake2.find, grab=fake2.grabs.append, read=fake2.read, press_grace=0, drive=drive)
+    node = rn.RemoteNode(find=fake2.find, grab=fake2.grabs.append, read=fake2.read, press_grace=0, drive=drive,
+                         firmware=lambda a: None)
     node.start()
     try:
         wait_for(lambda: node.state()["link"]["connected"])
@@ -441,7 +442,7 @@ def test_a_button_held_through_a_reconnect_is_not_a_press(tmp_path, how):
     (the remote's first report after reconnecting): ignored, a red X, until released; the next press is a press."""
     fake, drive = FakeRemote(tmp_path), FakeDrive()
     fake.held = how == "held_at_start"
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, drive=drive, press_grace=0.5)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, drive=drive, press_grace=0.5, firmware=lambda a: None)
     node.start()
     try:
         wait_for(lambda: node.state()["link"]["connected"])
@@ -464,7 +465,7 @@ def test_a_button_held_through_a_reconnect_is_not_a_press(tmp_path, how):
 def test_no_led_writes_never_drives(tmp_path):
     fake, drive = FakeRemote(tmp_path), FakeDrive()
     os.chmod(fake.hidraw, 0o444)                                      # the udev rule missing
-    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, drive=drive, press_grace=0)
+    node = rn.RemoteNode(find=fake.find, grab=fake.grabs.append, read=fake.read, drive=drive, press_grace=0, firmware=lambda a: None)
     node.start()
     try:
         wait_for(lambda: node.state()["link"]["connected"])
@@ -502,3 +503,21 @@ def test_angle_mode_tilt_turns_with_the_yaw_rate_mode_keeps_the_engagement_frame
     c = cl.Clutch()
     c.engage(q0)
     assert c.command(q0, follow_yaw=True)["vx"] == 0.0 == c.command(q0)["vx"]   # still exactly zero at engagement
+
+
+def test_the_live_firmware_version_over_dbus():
+    """BlueZ's cached DeviceID keeps the kernel at the old version after a reflash: the PnP ID read live wins."""
+    dev = "/org/bluez/hci0/dev_B8_7B_4D_18_B2_22"
+    out = {("busctl", "--system", "tree", "--list", "org.bluez"): f"{dev}\n{dev}/service001e\n{dev}/service001e/char001f\n"
+           f"{dev}/service0006/char0007\n",
+           "uuid:" + dev + "/service001e/char001f": 's "00002a50-0000-1000-8000-00805f9b34fb"',
+           "uuid:" + dev + "/service0006/char0007": 's "00002a05-0000-1000-8000-00805f9b34fb"',
+           "read:" + dev + "/service001e/char001f": "ay 7 2 58 48 84 65 5 0"}
+
+    def run(argv):
+        if argv[2] == "tree":
+            return out[tuple(argv)]
+        return out[("uuid:" if argv[2] == "get-property" else "read:") + argv[4]]
+    assert rn.live_firmware("b8:7b:4d:18:b2:22", run) == 5
+    assert rn.live_firmware(None, run) is None
+    assert rn.live_firmware("aa:bb:cc:dd:ee:ff", run) is None
