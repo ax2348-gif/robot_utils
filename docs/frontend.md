@@ -161,20 +161,42 @@ The scope is deliberately small (`frontend/manager.py`):
 ### Nodes that start at boot
 
 Most nodes run as **transient** units: after a reboot nothing comes back until someone presses
-Start. A node that must always run (the power node: its low-voltage shutdown has to work after a
-power event) gets `boot: true` in `nodes.yaml`:
+Start. A boot node gets a persistent unit instead. Which nodes boot:
 
-```yaml
-  - {name: power, kind: power, boot: true, start: {module: robot_utils.nodes.power}}
-```
+- **Default: `nodes.yaml`.** `boot: true`, or `boot: required` for a node that must always run (the
+  power node: its low-voltage shutdown has to work after a power event):
 
-`python -m robot_utils.frontend.boot` (which `install.sh` runs) then writes
-`~/.config/systemd/user/robot-node-<name>.service`, enabled for the user's lingering session, with
-`Restart=on-failure`, and starts it. A node already running as a transient unit is handed over
-(stopped, then started as the unit file: a few seconds' gap). The unit keeps the same name, so
-Start, Stop and logs on the landing page work as before; Stop lasts until the next boot. Remove
-`boot: true` and run the command again to go back: it disables and deletes only the unit files it
-wrote. `--dry-run` shows what it would do.
+  ```yaml
+    - {name: power, kind: power, boot: required, start: {module: robot_utils.nodes.power}}
+    # e.g. a remote that drives the base through the WBC:
+    - {name: remote, kind: remote, needs: [wbc, swerve, estimator], start: {module: robot_utils.nodes.remote}}
+  ```
+
+  `needs:` (optional) names the nodes it needs running. A boot node whose needs don't boot gets a warning.
+- **On top, per machine: `~/.config/robot_utils/boot.yaml`**, written by the **starts at boot** checkbox on
+  each startable tile (`boot: {remote: true, camera: false}`; only nodes that differ from `nodes.yaml`; not in
+  git). Ticking a node with needs that don't boot shows them with **boot them too**. A `required` node is
+  taken off only after a confirm (the API: `"force": true`).
+
+A boot node's unit is `~/.config/systemd/user/robot-node-<name>.service`, enabled for the user's
+lingering session, with `Restart=on-failure`; it runs the interpreter, working directory and
+`PYTHONPATH` of whoever wrote it. The unit keeps the same name, so Start, Stop and logs work as
+before; Stop lasts until the next boot.
+
+- **The checkbox** writes or removes that one node's unit at once (user units: no sudo). Ticking a
+  node running as a transient unit hands it over (stopped, then started as the unit file: a few
+  seconds' gap). Unticking a running node disables it and deletes its file but leaves it running
+  until Stop. Without systemd (macOS) it only saves `boot.yaml`.
+- **`python -m robot_utils.frontend.boot`** (which `install.sh` runs) syncs every node: `nodes.yaml` plus
+  `boot.yaml`, writing and starting boot units and disabling, stopping and deleting the ones it wrote
+  for nodes that no longer boot (only files with its marker line). Run it after editing `boot.yaml` by
+  hand. `--dry-run` shows what it would do; it prints the missing-needs warnings too.
+
+Endpoints: `GET /api/boot` (every enabled node: `bootable`, `boot` (effective), `default`
+(`nodes.yaml`), `required`, `needs`; `missing_needs` `{node: [needs that don't boot]}`; the
+overlay path), `POST /api/nodes/<name>/boot {"boot": bool, "force": bool}` (the same plus `did`,
+the systemd actions, and `needs_off`). Errors: 400 (not startable on this machine), 404, 409
+(`required` without `force`), 422 (bad body), 500 (a systemd step failed: `did` says which).
 
 Pill states: `stopped`, `managed: starting…`, `managed: running`, `managed: stopping…`,
 `managed: failed (<result>)`, `running (not managed)`. Starting the camera shows a reminder
