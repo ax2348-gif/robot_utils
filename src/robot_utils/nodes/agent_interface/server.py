@@ -284,6 +284,44 @@ class ArmDelta(BaseModel):
                                                              "jaws; +y toward the left jaw).")
 
 
+class Waypoint(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    t: float = Field(gt=0, le=10, description="s from the start (increasing).")
+    pos: list[float] = Field([0.0, 0.0, 0.0], min_length=3, max_length=3, description="m: offset from the start.")
+    rpy: Optional[list[float]] = Field(None, min_length=3, max_length=3, description="rad, fixed X-Y-Z: turn from the "
+                                                                                     "start, about `point`.")
+
+
+class TrajectoryIn(Commented):
+    waypoints: list[Waypoint] = Field(min_length=1, max_length=200, description="Offsets from where the arm is now "
+                                      "(the start, at t 0), passed through by a smooth curve that starts and ends at rest.")
+    frame: Literal["world", "tool"] = Field("world", description="`world`: the arm frame's axes (as the base: +x "
+                                            "forward, +y left, +z up) at the start point, as the teleop clutch; "
+                                            "`tool`: the gripper's own axes at the start (+x the approach direction).")
+    point: Literal["tcp", "fingertips"] = Field("tcp", description="The point the offsets move (and turns are about): "
+                                                                   "the TCP or the fingertips' centre.")
+    preview: bool = Field(False, description="Only draw it: the TCP and fingertip paths over the robot in the latest "
+                                             "(or `snapshot`) view; nothing moves; no enable needed.")
+    snapshot: Optional[str] = Field(None, description="Preview: the snapshot to draw into (default the latest).")
+    align_wheels: bool = Field(True, description="Defensive wheel alignment first, along the path's main horizontal "
+                                                 "direction (as /arm/servo).")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [
+        {"waypoints": [{"t": 1.5, "pos": [0.05, 0, 0]}, {"t": 3.0, "pos": [0.05, 0, -0.04]}], "comment": "out and down"},
+        {"waypoints": [{"t": 2.0, "pos": [0.03, 0, 0]}], "frame": "tool", "point": "fingertips", "preview": True}]})
+
+
+class TrajectoryLimitsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    radius_m: Optional[float] = Field(None, description="m: the path stays inside this sphere around its start.")
+    max_speed: Optional[float] = Field(None, description="m/s.")
+    max_ang_speed: Optional[float] = Field(None, description="rad/s.")
+    max_duration_s: Optional[float] = Field(None, description="s.")
+    max_rotation_deg: Optional[float] = Field(None, description="deg from the start orientation.")
+    min_tcp_past_front_m: Optional[float] = Field(None, description="m: the TCP stays this far ahead of the base's "
+                                                                    "front edge along the whole path (0: beyond the "
+                                                                    "footprint; negative allows that much inside).")
+
+
 class ArmServoIn(Commented):
     pose: Optional[ArmPose] = Field(None, description="Goal pose (a Cartesian move) of `point`; or give `delta` or `name`.")
     delta: Optional[ArmDelta] = Field(None, description="A Cartesian move relative to the pose now (measured), instead "
@@ -706,6 +744,41 @@ def create_app(node: AgentNav, start: bool = True) -> FastAPI:
         return await run(node.arm_forward, actor(x_operator), "arm_geometry", "POST", "/geometry", arm_body(body),
                          body.comment, lease=False)
 
+    TRAJ_DOC = (" Offsets from where the arm is now, at most the human's limits (`GET /trajectory/limits`): inside a "
+                "sphere around the start, under the speeds, the duration and the rotation, and the TCP ahead of the "
+                "base's front line all along; refused (422, `code`, where, and `scale_times` when too fast) otherwise, "
+                "nothing moving. `preview: true` draws it instead. Returns as it starts: `GET /arm/wait`.")
+
+    @app.post("/arm/trajectory", response_model=M.TrajectoryOut, response_model_exclude_unset=True, tags=["arm"],
+              summary="A short bounded trajectory relative to the arm's pose now (or its preview)", description=TRAJ_DOC)
+    async def arm_trajectory(body: TrajectoryIn, x_operator: Optional[str] = Operator):
+        return await run(node.arm_trajectory, actor(x_operator), [w.model_dump(exclude_none=True) for w in body.waypoints],
+                         body.frame, body.point, body.align_wheels, body.comment, preview=body.preview,
+                         snapshot=body.snapshot)
+
+    @app.post("/arms/{name}/trajectory", response_model=M.TrajectoryOut, response_model_exclude_unset=True,
+              tags=["arm"], summary="One arm's bounded trajectory (as /arm/trajectory)", description=TRAJ_DOC)
+    async def arms_trajectory(name: str, body: TrajectoryIn, x_operator: Optional[str] = Operator):
+        return await run(node.arm_trajectory, actor(x_operator), [w.model_dump(exclude_none=True) for w in body.waypoints],
+                         body.frame, body.point, body.align_wheels, body.comment, arm=name, preview=body.preview,
+                         snapshot=body.snapshot)
+
+    @app.get("/trajectory/limits", response_model=M.TrajectoryLimitsOut, tags=["arm"],
+             summary="The human's limits on arm trajectories")
+    async def traj_limits():
+        from .node import TRAJ_CAPS, TRAJ_FLOORS
+        return {"limits": dict(node.traj_limits), "caps": dict(TRAJ_CAPS), "floors": dict(TRAJ_FLOORS)}
+
+    @app.post("/trajectory/limits", response_model=M.TrajectoryLimitsOut, tags=["arm"],
+              summary="(human) Set the limits on arm trajectories")
+    async def set_traj_limits(body: TrajectoryLimitsIn, x_operator: Optional[str] = Operator):
+        if actor(x_operator) != "human":
+            raise RequestError(403, "only the human operator sets trajectory limits")
+        try:
+            return node.set_traj_limits(body.model_dump(exclude_none=True))
+        except ValueError as e:
+            raise RequestError(422, str(e))
+
     @app.get("/arm/wait", response_model=M.ArmWaitOut, response_model_exclude_unset=True, tags=["arm"],
              summary="Long-poll until the arm's move ends (or timeout)")
     async def arm_wait(timeout: float = Query(30.0, gt=0, le=60), x_operator: Optional[str] = Operator):
@@ -804,16 +877,45 @@ def create_app(node: AgentNav, start: bool = True) -> FastAPI:
     @app.post("/chat", response_model=M.ChatOut, response_model_exclude_unset=True, tags=["log"], summary="(human) One command line, e.g. 'look grid' or 'goal 0.5 0 90d'")
     async def chat(body: ChatIn):
         """Replies as the endpoint the command maps to (look: POST /look, plane: POST /query/plane, goal:
-        POST /goal, ...), or `{help}` for `help`."""
+        POST /goal, ...; arm ...: as /arm/... or /arms/{name}/...), or `{help}` for `help`."""
+        from pydantic import ValidationError
+
+        def checked(method: str, kw: dict) -> dict:
+            """An arm command's body through its endpoint's own model: the same defaults, bounds and refusals."""
+            try:
+                if method == "arm_servo":
+                    m = ArmServoIn(**kw["body"])
+                    return {**kw, "body": arm_body(m, ("comment", "align_wheels")), "align_wheels": m.align_wheels}
+                if method == "arm_trajectory":
+                    m = TrajectoryIn(**{k: v for k, v in kw.items() if k != "arm"})
+                    return {"waypoints": [w.model_dump(exclude_none=True) for w in m.waypoints], "frame": m.frame,
+                            "point": m.point, "align_wheels": m.align_wheels, "arm": kw["arm"], "preview": m.preview,
+                            "snapshot": m.snapshot}
+                if method == "arm_forward" and kw.get("body") is not None:
+                    model = {"arm_gripper": ArmGripperIn, "arm_ik": ArmIKIn, "arm_geometry": ArmGeometryIn}[kw["kind"]]
+                    return {**kw, "body": arm_body(model(**kw["body"]))}
+            except ValidationError as e:
+                err = e.errors()[0]
+                where = ".".join(str(x) for x in err["loc"])
+                raise ValueError(f"{where}: {err['msg']}" if where else err["msg"]) from None
+            return kw
+
         text = body.text.strip()
         try:
-            method, kw = chatmod.parse(text)
+            method, kw = chatmod.parse(text, list(node.arm_names))
+            kw = checked(method, kw)
         except (ValueError, IndexError) as e:
             node.turn("human", "chat", {"text": text}, {"error": str(e) or "bad arguments", "help": chatmod.HELP}, level="warn")
             raise RequestError(422, str(e) or "bad arguments")
         if method == "help":
             node.turn("human", "chat", {"text": text}, {"help": chatmod.HELP})
             return {"help": chatmod.HELP}
+        if method == "arms":                     # GET /arms
+            reply = {"arms": list(node.arm_names), "primary": node.arm_names[0] if node.arm_names else None}
+            node.turn("human", "chat", {"text": text}, reply)
+            return reply
+        if method == "arm_wait":                 # GET /arm/wait (no comment there)
+            return await run(node.arm_wait, "human", kw["timeout"], arm=kw["arm"])
         fn = getattr(node, method)
         args = dict(kw)
         if method == "release":

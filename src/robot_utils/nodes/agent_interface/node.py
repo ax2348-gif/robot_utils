@@ -59,6 +59,16 @@ REFLEX_MARGIN_MAX = 1.0      # m: a goal may set its margin anywhere in (0, this
 ALIGN_DEADZONE_M = 0.02      # defensive alignment: horizontal arm travel under this changes nothing
 ALIGN_HYSTERESIS_DEG = 15.0  # nor a direction within this of the current alignment (an axis: no sign)
 ALIGN_WAIT_S = 1.0           # wait at most this for the wheels to align before the arm moves
+# relative arm trajectories (POST /arm/trajectory): the human's limits (POST /trajectory/limits) within these caps
+# min_tcp_past_front_m: every TCP sample at least this far ahead of the base's front edge (0: beyond the footprint),
+# so the hands stay clear of the column and the camera mast
+TRAJ_DEFAULTS = {"radius_m": 0.15, "max_speed": 0.10, "max_ang_speed": 0.5, "max_duration_s": 10.0,
+                 "max_rotation_deg": 45.0, "min_tcp_past_front_m": 0.0}
+TRAJ_CAPS = {"radius_m": 0.30, "max_speed": 0.20, "max_ang_speed": 1.0, "max_duration_s": 10.0,
+             "max_rotation_deg": 90.0, "min_tcp_past_front_m": 0.30}
+TRAJ_FLOORS = {"min_tcp_past_front_m": -0.30}    # the limits that may go below 0 (the others must be > 0)
+TRAJ_DT = 0.02               # s between the poses sent to the arm (its chunk)
+TRAJ_LEAD_S = 0.6            # s from the request to the trajectory's start: planning happens in between
 OWN_BOXES_MAX_AGE = 0.5      # s: the arm thread re-reads the arms' boxes (the reflex's self-mask) this often
 OWN_BOXES_STALE = 2.0        # s: an older self-mask is not used (the arms' points count as obstacles: fail safe)
 ALIGN_CANCEL = 0.25          # several arms: a mean horizontal velocity under this share of the fastest arm's is no
@@ -182,6 +192,7 @@ class AgentNav:
                           "last": None}
         self.arm_states = {a: {"token": None, "lease_id": None, "heartbeat": 1.0, "enabled": False, "jams_seen": None,
                                "error": None} for a in (self.arm_names or ["arm"])}
+        self.traj_limits = dict(TRAJ_DEFAULTS)    # the human's (POST /trajectory/limits)
         self._own_cache = (-1e9, [], [])          # (monotonic s, arm boxes in base, arms unread): _own_boxes
         self._arm_rot: dict = {}                # arm name -> its frame's rotation in the base frame (alignment)
         self.anomaly = {"checking": False, "ref": None, "push": None, "count": 0, "last": None}
@@ -1067,7 +1078,8 @@ class AgentNav:
         return self._call(key, "POST", "/geometry", body, timeout=8)
 
     def _robot_view(self, s: Optional[Snapshot], resolved: dict, arm: Optional[dict], tag: str,
-                    arms: Optional[dict] = None) -> tuple[dict, Optional[str]]:
+                    arms: Optional[dict] = None, paths: Optional[list] = None,
+                    label: Optional[str] = None) -> tuple[dict, Optional[str]]:
         """The whole robot (base + arm) at the goal pose, drawn into the snapshot, with the fingertips
         and the depth points inside the arm's boxes. Imagination only: nothing moves."""
         out: dict = {"warnings": []}
@@ -1156,9 +1168,10 @@ class AgentNav:
         if all_hits:
             W.append("depth points inside the arm's boxes at this pose: an object would be in the way, or it is "
                      "the arm itself where it is now (" + ", ".join(f"{h['box']}: {h['points']}" for h in all_hits) + ")")
-        jpg, info = G.robot_view_image(s.jpeg, s.cam, s.T_bc, boxes, pts,
-                                       label=f"{tag}: the robot at the goal, drawn into {s.sid} (cyan base, "
-                                             + (", ".join(f"{c} {n}" for c, n in zip(("orange", "violet"), names)) if len(names) > 1 else "orange arm") + ")")
+        snap_paths = [(np.asarray(P) @ Rg.T + tg, col, text) for P, col, text in (paths or [])]   # goal base -> snapshot
+        jpg, info = G.robot_view_image(s.jpeg, s.cam, s.T_bc, boxes, pts, paths=snap_paths,
+                                       label=label or (f"{tag}: the robot at the goal, drawn into {s.sid} (cyan base, "
+                                             + (", ".join(f"{c} {n}" for c, n in zip(("orange", "violet"), names)) if len(names) > 1 else "orange arm") + ")"))
         out.update(info)
         if info["boxes_partly_out_of_view"]:
             W.append(f"{info['boxes_partly_out_of_view']} of {len(boxes)} parts are partly outside {s.sid}'s view")
@@ -1682,6 +1695,125 @@ class AgentNav:
             res["fingertips"] = {"pos": [round(float(v), 5) for v in p], "quat": tcp["quat"]}
         return tcp, res
 
+    def set_traj_limits(self, limits: dict) -> dict:
+        """The human's trajectory limits (each within TRAJ_CAPS)."""
+        for k, v in limits.items():
+            if k not in TRAJ_CAPS:
+                raise ValueError(f"unknown limit {k!r} (have {', '.join(TRAJ_CAPS)})")
+            lo = TRAJ_FLOORS.get(k)
+            ok = math.isfinite(float(v)) and float(v) <= TRAJ_CAPS[k] and (float(v) >= lo if lo is not None else float(v) > 0)
+            if not ok:
+                raise ValueError(f"{k} must be within " + (f"[{lo:g}, {TRAJ_CAPS[k]:g}]" if lo is not None
+                                                          else f"(0, {TRAJ_CAPS[k]:g}]"))
+        self.traj_limits.update({k: float(v) for k, v in limits.items()})
+        self.turn("human", "trajectory_limits", limits, dict(self.traj_limits))
+        return {"limits": dict(self.traj_limits), "caps": dict(TRAJ_CAPS), "floors": dict(TRAJ_FLOORS)}
+
+    def arm_trajectory(self, actor: str, waypoints: list, frame: str = "world", point: str = "tcp",
+                       align_wheels: bool = True, comment: str = "", arm: Optional[str] = None,
+                       preview: bool = False, snapshot: Optional[str] = None) -> dict:
+        """A short trajectory relative to where the arm is now: ``waypoints`` [{t, pos, rpy?}] offsets from the start
+        pose of ``point``, in the start pose's own axes (``tool``) or the arm frame's at the start point (``world``:
+        as the teleop clutch). Interpolated (cubic, at rest at both ends), checked against the human's limits (inside
+        a sphere around the start, under the speeds, the duration and the rotation), then sent as one chunk."""
+        if preview:
+            self._need_session(actor)
+        else:
+            self._need_arm_motion(actor)
+        req = self._with_arm({"waypoints": waypoints, "frame": frame, "point": point, "align_wheels": align_wheels,
+                              **({"preview": True} if preview else {}), **({"snapshot": snapshot} if snapshot else {})}, arm)
+        try:
+            if not preview and self.arm_states[self._arm_name(arm)]["token"] is None:
+                route = "/arm" if self._arm_key(arm) == "arm" else f"/arms/{self._arm_name(arm)}"
+                raise RequestError(409, f"{self._arm_label(arm)} is not enabled through agent_interface: POST /enable "
+                                        f"(or {route}/enable)")
+            lim = dict(self.traj_limits)
+            t, P, Rv = _traj_samples(waypoints, lim)            # offsets: (n,), (n, 3), (n, 3) rotation vectors
+            tu = np.arange(0.0, t[-1] + 1e-9, TRAJ_DT)          # the arm's chunk: uniform samples (its last at the end)
+            if tu[-1] < t[-1] - 1e-9:
+                tu = np.append(tu, tu[-1] + TRAJ_DT)
+            tq = np.minimum(tu, t[-1])
+            P = np.column_stack([np.interp(tq, t, P[:, k]) for k in range(3)])
+            Rv = np.column_stack([np.interp(tq, t, Rv[:, k]) for k in range(3)])
+            t = tu
+            geo = self._arm_call("GET", "/geometry", timeout=5, arm=arm)
+            off = np.asarray(geo["tcp"].get("offset_in_end_link") or [0.0, 0.0, 0.0], float)
+            src = geo["fingertips"]["center"]["arm"] if point == "fingertips" else geo["tcp"]["arm"]
+            p0, R0 = np.asarray(src["pos"], float), _quat_R(src["quat"])
+            poses, tcp_pos, tip_pos = [], [], []
+            for d, rv in zip(P, Rv):
+                Rd = _rotvec_R(rv)
+                p, R = (p0 + R0 @ d, R0 @ Rd) if frame == "tool" else (p0 + d, Rd @ R0)
+                pt = p + R @ off if point == "fingertips" else p
+                tcp_pos.append(pt)
+                tip_pos.append(pt - R @ off)                         # the fingertips' centre (end_link)
+                poses.append({"pos": [round(float(v), 6) for v in pt], "quat": [round(float(v), 7) for v in _R_quat(R)]})
+            summary = _traj_summary(t, P, Rv, lim)
+            T_ab = self.corrected("arm", np.asarray(geo["frames"]["arm_in_base"]["matrix"], float))
+            to_base = lambda X: np.asarray(X) @ T_ab[:3, :3].T + T_ab[:3, 3]
+            tcp_b, tip_b = to_base(tcp_pos), to_base(tip_pos)
+            front = G.HALF + lim["min_tcp_past_front_m"]          # base x the TCP must stay ahead of
+            behind = np.flatnonzero(tcp_b[:, 0] < front)
+            summary["tcp_min_x_base"] = round(float(tcp_b[:, 0].min()), 4)
+            summary["front_line_x_base"] = round(float(front), 4)
+            footprint_why = None
+            if len(behind):
+                i = int(behind[0])
+                footprint_why = (f"the TCP is at base x {tcp_b[i, 0]:.3f} m at t {t[i]:.2f} s, behind {front:.3f} m (the "
+                                 f"front edge {G.HALF:.3f} m + {lim['min_tcp_past_front_m']:g} m, the limit): "
+                                 "move the hand further out first (a servo), then run it")
+                summary["allowed"] = False
+            step = max(1, len(t) // 50)
+            summary["paths_base"] = {k: [[round(float(v), 4) for v in X[i]] for i in list(range(0, len(X), step)) + [len(X) - 1]]
+                                     for k, X in (("tcp", tcp_b), ("fingertips", tip_b))}
+            if preview:
+                s = self.snapshot(snapshot) if snapshot else (next(reversed(self.snapshots.values()))
+                                                              if self.snapshots else None)
+                tag = f"traj{self.n_turn + 1}"
+                label = (f"{tag}: {self._arm_label(arm)} trajectory, {summary['duration_s']:g} s (yellow TCP, magenta "
+                         f"fingertips), drawn into {s.sid if s else '-'}")
+                robot, vimg = self._robot_view(s, self.resolve("local", 0.0, 0.0, 0.0), None, tag,
+                                               paths=[(tcp_b, G.TCP_PATH_COLOR, "TCP end"),
+                                                      (tip_b, G.TIP_COLOR, "tips end")], label=label)
+                reply = {"preview": True, "trajectory": {**summary, "allowed": footprint_why is None},
+                         "view": robot.get("view"),
+                         "warnings": ([f"NOT ALLOWED: {footprint_why}"] if footprint_why else []) + robot.get("warnings", []),
+                         **({"snapshot": s.sid} if s else {})}
+                if s is not None and self.pose_now() is not None and s.pose is not None:
+                    pn = self.pose_now()
+                    if math.hypot(pn[0] - s.pose[0], pn[1] - s.pose[1]) > 0.02 or abs(wrap(pn[2] - s.pose[2])) > 0.02:
+                        reply["warnings"].append(f"{s.sid} was taken elsewhere: the paths are drawn from where the "
+                                                 "robot is now into that older view")
+                self.turn(actor, "arm_trajectory", req, reply, comment, [vimg] if vimg else [])
+                return reply
+            if footprint_why:
+                raise TrajectoryRefused(footprint_why, "inside_footprint", front_line_x_base=summary["front_line_x_base"])
+            # defensive alignment along the trajectory's main horizontal direction (an axis), over its duration
+            tp = np.asarray(tcp_pos)
+            h = tp[:, :2] - tp[0, :2]
+            pose_for_align = None
+            if len(h) > 2 and np.abs(h).max() > 0:
+                u = np.linalg.svd(h - h.mean(0), full_matrices=False)[2][0]
+                ext = float(np.ptp(h @ u))
+                pose_for_align = {"pos": [float(tp[0, 0] + u[0] * ext), float(tp[0, 1] + u[1] * ext), float(tp[0, 2])],
+                                  "quat": poses[0]["quat"]}
+            align = self._defend(pose_for_align, align_wheels, arm, {"duration": float(t[-1])}) if pose_for_align else \
+                {"requested": align_wheels, "forced": False, "done": False, "why": "no horizontal motion"}
+            mono = float((self._arm_call("GET", "/time", timeout=2, arm=arm) or {})["mono"])
+            out = self._arm_call("POST", "/chunk", {"poses": poses[1:], "dt": TRAJ_DT, "t0": mono + TRAJ_LEAD_S + TRAJ_DT,
+                                                    "blend_s": 0.1},
+                                 lease=True, timeout=15, arm=arm)
+        except RequestError as e:
+            status = e.status
+            self.turn(actor, "arm_trajectory", req, {"error": str(e), "status": status, **getattr(e, "extra", {})},
+                      comment, level="warn")
+            e.logged = True
+            raise
+        summary["starts_in_s"] = TRAJ_LEAD_S
+        reply = {"align": align, "trajectory": summary, **out}
+        self.turn(actor, "arm_trajectory", req, reply, comment)
+        return reply
+
     def arm_wait(self, actor: str, timeout: float = 30.0, arm: Optional[str] = None) -> dict:
         """Wait until the arm's move ends (its motion phase is no longer executing or settling), or ``timeout``."""
         t0 = time.monotonic()
@@ -2005,6 +2137,7 @@ class AgentNav:
                 "pose_servo": {k: st.get(k) for k in ("status", "enabled", "holder", "disabled_reason", "goal")} if st else None,
                 "reflex": dict(self.reflex),
                 "alignment": dict(self.alignment),
+                "trajectory_limits": dict(self.traj_limits),
                 "arm": {"held": self.arm["token"] is not None, "lease_id": self.arm["lease_id"],
                         "enabled": self.arm["enabled"], "jams_seen": self.arm["jams_seen"], "error": self.arm["error"]},
                 **({"arms": {a: {"held": s["token"] is not None, "lease_id": s["lease_id"], "enabled": s["enabled"],
@@ -2058,6 +2191,90 @@ def _R_quat(R: np.ndarray) -> np.ndarray:
         q[i], q[j], q[k] = 0.25 * s, (R[j, i] + R[i, j]) / s, (R[k, i] + R[i, k]) / s
     q = np.asarray(q, float)
     return -q if q[3] < 0 else q
+
+
+def _rotvec_R(v) -> np.ndarray:
+    """Rotation vector (axis * angle, rad) -> matrix (Rodrigues)."""
+    v = np.asarray(v, float)
+    th = float(np.linalg.norm(v))
+    if th < 1e-12:
+        return np.eye(3)
+    k = v / th
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + math.sin(th) * K + (1 - math.cos(th)) * K @ K
+
+
+def _R_rotvec(R: np.ndarray) -> np.ndarray:
+    """Matrix -> rotation vector (angles below pi)."""
+    c = max(-1.0, min(1.0, (float(np.trace(R)) - 1.0) / 2.0))
+    th = math.acos(c)
+    if th < 1e-9:
+        return np.zeros(3)
+    w = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (2 * math.sin(th))
+    return w * th
+
+
+class TrajectoryRefused(RequestError):
+    """A trajectory outside the human's limits (422 with ``code`` and where; nothing moves)."""
+
+    def __init__(self, msg: str, code: str, **extra):
+        super().__init__(422, f"not run (nothing moved): {msg}", {"code": code, **extra})
+
+
+def _traj_samples(waypoints: list, lim: dict) -> tuple:
+    """Waypoints [{t, pos, rpy?}] (offsets from the start, t > 0 increasing) -> samples every TRAJ_DT: times, position
+    offsets and rotation vectors, straight between the waypoints at constant speed (exactly the agent's path and
+    timing; no smoothing and no acceleration limit: the speed limit alone bounds every step, so uniform samples that
+    start and stop at full speed are fine at these speeds); refused (TrajectoryRefused) if they leave the human's
+    limits anywhere along the way."""
+    if not waypoints:
+        raise TrajectoryRefused("give at least one waypoint", "invalid_input")
+    T = [0.0] + [float(w["t"]) for w in waypoints]
+    if any(b <= a for a, b in zip(T, T[1:])):
+        raise TrajectoryRefused("waypoint times must be > 0 and increasing", "invalid_input")
+    if T[-1] > lim["max_duration_s"] + 1e-9:
+        raise TrajectoryRefused(f"lasts {T[-1]:g} s > {lim['max_duration_s']:g} s (the limit)", "too_long",
+                                limit_s=lim["max_duration_s"])
+    P = np.array([[0.0, 0.0, 0.0]] + [list(map(float, w.get("pos") or [0, 0, 0])) for w in waypoints])
+    V = np.array([np.zeros(3)] + [_R_rotvec(_rpy(*w["rpy"])) if w.get("rpy") else np.zeros(3) for w in waypoints])
+    T = np.asarray(T)
+
+    t = np.union1d(np.arange(0.0, T[-1] + 1e-9, TRAJ_DT), T)     # every TRAJ_DT, and every waypoint exactly
+    t = t[np.concatenate([[True], np.diff(t) > 1e-6])]
+    Ps = np.column_stack([np.interp(t, T, P[:, k]) for k in range(3)])
+    Vs = np.column_stack([np.interp(t, T, V[:, k]) for k in range(3)])
+    r = np.linalg.norm(Ps, axis=1)
+    if r.max() > lim["radius_m"] + 1e-9:
+        i = int(np.argmax(r))
+        raise TrajectoryRefused(f"leaves the allowed sphere: {r[i]:.3f} m from the start at t {t[i]:.2f} s > "
+                                f"{lim['radius_m']:g} m (the limit)", "out_of_bounds", t=round(float(t[i]), 2),
+                                radius_m=lim["radius_m"])
+    ang = np.degrees(np.linalg.norm(Vs, axis=1))
+    if ang.max() > lim["max_rotation_deg"] + 1e-9:
+        i = int(np.argmax(ang))
+        raise TrajectoryRefused(f"turns {ang[i]:.1f}° from the start at t {t[i]:.2f} s > {lim['max_rotation_deg']:g}° "
+                                "(the limit)", "too_much_rotation", t=round(float(t[i]), 2))
+    dt = np.diff(t)
+    v = np.linalg.norm(np.diff(Ps, axis=0), axis=1) / dt
+    w = np.array([np.linalg.norm(_R_rotvec(_rotvec_R(b) @ _rotvec_R(a).T)) for a, b in zip(Vs[:-1], Vs[1:])]) / dt
+    for x, cap, what, code in ((v, lim["max_speed"], "m/s", "too_fast"), (w, lim["max_ang_speed"], "rad/s", "too_fast")):
+        if len(x) and x.max() > cap + 1e-9:
+            i = int(np.argmax(x))
+            k = float(x.max() / cap)
+            raise TrajectoryRefused(f"moves at {x[i]:.3f} {what} at t {t[i]:.2f} s > {cap:g} {what} (the limit): stretch "
+                                    f"the times by {k:.2f}x" + ("" if T[-1] * k <= lim["max_duration_s"] else
+                                                                ", or shorten the path (it would not fit the duration)"),
+                                    code, t=round(float(t[i]), 2), scale_times=round(math.ceil(k * 100 - 1e-6) / 100, 2))
+    return t, Ps, Vs
+
+
+def _traj_summary(t, P, V, lim) -> dict:
+    dt = np.diff(t)
+    v = np.linalg.norm(np.diff(P, axis=0), axis=1) / dt if len(dt) else np.zeros(1)
+    return {"samples": int(len(t)), "duration_s": round(float(t[-1]), 3), "dt": TRAJ_DT,
+            "peak_speed": round(float(v.max()), 4), "max_radius_m": round(float(np.linalg.norm(P, axis=1).max()), 4),
+            "max_rotation_deg": round(float(np.degrees(np.linalg.norm(V, axis=1)).max()), 2),
+            "end_offset": [round(float(x), 4) for x in P[-1]], "limits": dict(lim)}
 
 
 def _rot_angle(tcp: dict, pose: dict) -> float:

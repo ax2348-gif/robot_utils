@@ -831,6 +831,8 @@ class NavState(BaseModel):
     pose_servo: Optional[PoseServoBrief] = Field(description="Null while pose_servo is unreachable.")
     reflex: Reflex
     alignment: Alignment
+    trajectory_limits: Optional[dict[str, float]] = Field(None, description="The human's limits on arm trajectories "
+                                                                            "(POST /trajectory/limits).")
     arm: ArmBrief
     arms: Optional[dict[str, ArmBrief]] = Field(None, exclude_if=lambda v: v is None, description="Several arms: each arm's lease state by name "
                                                                  "(`arm` is the first's).")
@@ -861,6 +863,31 @@ class ArmServoOut(ArmReply):
                                                                "(`from_measured`, of `point`), and the fingertips' goal.")
 
 
+class TrajectoryOut(ArmReply):
+    """POST /arm/trajectory: the arm node's chunk reply (MotionOut) after `align` and `trajectory`; or, for a preview,
+    the drawing (nothing moves)."""
+    preview: Optional[bool] = Field(None, description="True: nothing moved; `view` draws the paths.")
+    align: Optional[AlignResult] = Field(None, description="What defensive wheel alignment did first.")
+    trajectory: dict[str, Any] = Field(description="The sampled trajectory: `samples`, `duration_s`, `peak_speed` "
+                                                   "(m/s), `max_radius_m`, `max_rotation_deg`, `end_offset`, "
+                                                   "`tcp_min_x_base` vs `front_line_x_base`, `allowed`, `limits`, "
+                                                   "`paths_base` (`tcp`, `fingertips`: base-frame polylines).")
+    view: Optional[str] = Field(None, description="Preview: relative URL of the snapshot with the TCP path (yellow) and "
+                                                  "the fingertips' path (magenta) drawn over the robot.")
+    snapshot: Optional[str] = Field(None, description="Preview: the snapshot drawn into.")
+    warnings: Optional[list[str]] = Field(None, description="Preview: NOT ALLOWED (the TCP behind the front line), "
+                                                            "an older view, parts out of view.")
+
+
+class TrajectoryLimitsOut(BaseModel):
+    limits: dict[str, float] = Field(description="In force: radius_m (sphere around the start), max_speed (m/s), "
+                                                 "max_ang_speed (rad/s), max_duration_s, max_rotation_deg, "
+                                                 "min_tcp_past_front_m (the TCP this far ahead of the base's front "
+                                                 "edge along the whole path).")
+    caps: dict[str, float] = Field(description="The most each limit may be set to.")
+    floors: dict[str, float] = Field(description="The least the limits that may be negative may be set to.")
+
+
 class ArmWaitOut(Reply):
     """GET /arm/wait: the arm's move has ended (or the wait timed out)."""
     done: bool = Field(description="The move ended (motion.phase is no longer executing or settling); false: timed out.")
@@ -874,7 +901,8 @@ class ArmWaitOut(Reply):
 
 # POST /chat: the reply of the endpoint the command maps to, or the help.
 ChatOut = Union[LookOut, ZoomOut, RegionOut, PlaneOut, LineOut, PlanCheckOut, ApproachOut, GoalOut, RobotOut,
-                SessionGeometryOut, EnableOut, DisableOut, Released, NoteOut, PlaceOut, ServoEStop, ServoStop, HelpOut]
+                SessionGeometryOut, EnableOut, DisableOut, Released, NoteOut, PlaceOut, ServoEStop, ServoStop, HelpOut,
+                ArmsOut, ArmWaitOut, TrajectoryOut, ArmServoOut, ArmReply]
 
 
 EVENTS_DOC = (

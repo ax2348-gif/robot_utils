@@ -256,3 +256,123 @@ def test_wait_returns_when_the_move_ends(nav):
     n._arm_call = lambda *a, **k: {"state": "holding", "motion": {"phase": "executing"}}
     out = n.arm_wait("agent", 0.3)
     assert not out["done"] and out["waited_s"] >= 0.3
+
+
+# -- bounded relative trajectories ---------------------------------------------------------------------------------------
+
+def _traj_nav(nav, tcp=(0.30, 0.12, -0.2), R=None):
+    """A nav whose arms answer geometry (TCP at ``tcp``, rotation R), time and chunk; the chunk bodies are kept."""
+    from robot_utils.nodes.agent_interface.node import _R_quat
+    n, f = nav()
+    R = np.eye(3) if R is None else R
+    tips = np.asarray(tcp) - R @ OFF
+    sent = []
+    f.tcp = {a: list(tcp) for a in f.tcp}                       # /kinematics: the same TCP as /geometry
+
+    def arm_call(method, path, body=None, timeout=5.0, lease=False, client=None, arm=None):
+        if path == "/geometry":
+            g = _geometry_now(R, tips)
+            g["frames"] = {"arm_in_base": {"matrix": [[1, 0, 0, 0.12], [0, 1, 0, 0.03], [0, 0, 1, 1.07], [0, 0, 0, 1]]}}
+            return g
+        if path == "/time":
+            return {"mono": 100.0}
+        if path == "/chunk":
+            sent.append(body)
+            return {"id": 7, "kind": "chunk", "phase": "executing"}
+        return f.arm_call(method, path, body, timeout, lease, client, arm)
+    n._arm_call = arm_call
+    for st in n.arm_states.values():
+        st["token"] = "tok"
+    n.session = {"id": "s", "agent": "t"}
+    return n, f, sent
+
+
+def test_trajectory_samples_and_limits():
+    from robot_utils.nodes.agent_interface.node import TRAJ_DEFAULTS, TrajectoryRefused, _traj_samples
+    lim = dict(TRAJ_DEFAULTS)
+    t, P, V = _traj_samples([{"t": 1.5, "pos": [0.05, 0, 0]}, {"t": 3.0, "pos": [0.05, 0, -0.04]}], lim)
+    assert t[0] == 0 and t[-1] == pytest.approx(3.0) and np.allclose(P[0], 0) and np.allclose(P[-1], [0.05, 0, -0.04])
+    v = np.linalg.norm(np.diff(P, axis=0), axis=1) / np.diff(t)
+    assert v.max() == pytest.approx(0.05 / 1.5, rel=1e-6) and 1.5 in np.round(t, 6)   # straight, constant speed
+    # lazy uniform samples at exactly the speed limit (full speed from the first step to the last) are fine
+    lazy = [{"t": round(0.1 * k, 6), "pos": [0.01 * k, 0, 0]} for k in range(1, 11)]
+    t2, P2, _ = _traj_samples(lazy, lim)
+    assert np.allclose(P2[-1], [0.1, 0, 0]) and t2[-1] == pytest.approx(1.0)
+    for wps, code in (([{"t": 1.0, "pos": [0.2, 0, 0]}], "out_of_bounds"),        # outside the 15 cm sphere
+                      ([{"t": 0.5, "pos": [0.1, 0, 0]}], "too_fast"),             # 0.1 m in 0.5 s
+                      ([{"t": 11.0, "pos": [0.01, 0, 0]}], "too_long"),
+                      ([{"t": 3.0, "rpy": [0, 0, 1.0]}], "too_much_rotation"),    # 57 deg > 45
+                      ([{"t": 2.0}, {"t": 1.0}], "invalid_input")):
+        with pytest.raises(TrajectoryRefused) as e:
+            _traj_samples(wps, lim)
+        assert e.value.extra["code"] == code and e.value.status == 422
+    with pytest.raises(TrajectoryRefused) as e:
+        _traj_samples([{"t": 0.5, "pos": [0.1, 0, 0]}], lim)
+    assert e.value.extra["scale_times"] == pytest.approx(2.0)         # exactly what to stretch the times by
+
+
+def test_trajectory_frames_and_chunk(nav):
+    from robot_utils.nodes.agent_interface.node import _quat_R, _rpy
+    R = _rpy(0, 0, np.pi / 2)                                  # the gripper pointing left (+y)
+    n, f, sent = _traj_nav(nav, tcp=(0.35, 0.10, -0.2), R=R)
+    out = n.arm_trajectory("agent", [{"t": 2.0, "pos": [0.05, 0, 0]}], frame="world", arm="arm_left")
+    end = sent[-1]["poses"][-1]
+    assert np.allclose(end["pos"], [0.40, 0.10, -0.2], atol=1e-4)               # world: +x of the arm frame
+    assert sent[-1]["dt"] == 0.02 and sent[-1]["t0"] > 100.0 and out["trajectory"]["duration_s"] == pytest.approx(2.0)
+    n.arm_trajectory("agent", [{"t": 2.0, "pos": [0.05, 0, 0]}], frame="tool", arm="arm_left")
+    assert np.allclose(sent[-1]["poses"][-1]["pos"], [0.35, 0.15, -0.2], atol=1e-4)   # tool: along the approach (+y)
+    # a turn about the fingertips: the tips stay, the TCP swings
+    n.arm_trajectory("agent", [{"t": 3.0, "rpy": [0, 0, 0.3]}], point="fingertips", arm="arm_left")
+    p = sent[-1]["poses"][-1]
+    tips = np.asarray([0.35, 0.10, -0.2]) - R @ OFF
+    assert np.allclose(np.asarray(p["pos"]) - _quat_R(p["quat"]) @ OFF, tips, atol=1e-4)
+    assert out["align"]["done"] and f.twist is not None                          # wheels set along the path
+
+
+def test_trajectory_keeps_the_tcp_ahead_of_the_base(nav):
+    from robot_utils.nodes.agent_interface import geometry as G
+    from robot_utils.nodes.agent_interface.node import TrajectoryRefused
+    # TCP at base x 0.12 + 0.08 = 0.20: inside the footprint's front edge
+    n, f, sent = _traj_nav(nav, tcp=(G.HALF - 0.12 - 0.02, 0.10, -0.2))
+    with pytest.raises(TrajectoryRefused) as e:
+        n.arm_trajectory("agent", [{"t": 2.0, "pos": [0, 0, -0.03]}], arm="arm_left")
+    assert e.value.extra["code"] == "inside_footprint" and not sent
+    n.set_traj_limits({"min_tcp_past_front_m": -0.05})                          # the human allows 5 cm inside
+    n.arm_trajectory("agent", [{"t": 2.0, "pos": [0, 0, -0.03]}], arm="arm_left")
+    assert len(sent) == 1
+
+
+def test_trajectory_limits_are_the_humans_within_caps(nav):
+    n, _ = nav()
+    out = n.set_traj_limits({"radius_m": 0.10, "max_speed": 0.05})
+    assert out["limits"]["radius_m"] == 0.10 and out["caps"]["radius_m"] == 0.30
+    for bad in ({"radius_m": 0.5}, {"max_speed": 0}, {"min_tcp_past_front_m": -0.5}, {"bogus": 1}):
+        with pytest.raises(ValueError):
+            n.set_traj_limits(bad)
+
+
+def test_trajectory_preview_moves_nothing(nav):
+    n, f, sent = _traj_nav(nav)
+    for st in n.arm_states.values():
+        st["token"] = None                                     # not enabled: a preview still works
+    n.resolve = lambda *a: {"world": [0, 0, 0], "from_world": [0, 0, 0]}
+    out = n.arm_trajectory("agent", [{"t": 2.0, "pos": [0.04, 0.02, 0]}], preview=True, arm="arm_right")
+    assert out["preview"] and not sent and f.twist is None
+    pb = out["trajectory"]["paths_base"]
+    assert np.allclose(np.asarray(pb["tcp"][-1]) - pb["tcp"][0], [0.04, 0.02, 0], atol=1e-3)
+    assert np.allclose(np.asarray(pb["tcp"][0]) - pb["fingertips"][0], [-0.2026, 0, 0], atol=1e-3)
+    assert any("no calibrated snapshot" in w for w in out["warnings"])          # no view yet: said so
+
+
+def test_trajectory_defensive_alignment_follows_the_toggle_rule(nav):
+    n, f, sent = _traj_nav(nav)
+    out = n.arm_trajectory("agent", [{"t": 2.0, "pos": [0, 0.06, 0]}, {"t": 4.0, "pos": [0.01, 0.10, 0]}], arm="arm_left")
+    assert out["align"]["done"] and out["align"]["axis_deg"] == pytest.approx(90, abs=8)     # along the path (sideways)
+    f.twist = None
+    out = n.arm_trajectory("agent", [{"t": 2.0, "pos": [0.06, 0, 0]}], align_wheels=False, arm="arm_left")
+    assert not out["align"]["done"] and f.twist is None and "align_wheels false" in out["align"]["why"]
+    n.alignment["force"] = True                                  # the operator forces it: the call's false is overridden
+    out = n.arm_trajectory("agent", [{"t": 2.0, "pos": [0.06, 0, 0]}], align_wheels=False, arm="arm_left")
+    assert out["align"]["done"] and out["align"]["forced"] and f.twist == pytest.approx([1, 0, 0])
+    out = n.arm_trajectory("agent", [{"t": 2.0, "pos": [0, 0, -0.06]}], arm="arm_left")      # vertical: nothing to align
+    assert not out["align"]["done"]

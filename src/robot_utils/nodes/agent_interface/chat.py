@@ -4,16 +4,26 @@
     zoom [box u0 v0 u1 v1] [on <snapshot>] [step=N] [values=x|y|z|range|xz|xyz]
     region <shape> [exclude <shape>...] [on <snapshot>]      plane <shape> [exclude ...] [on <snapshot>]
     line u,v u,v [u,v ...] | line <shape>                    approach <query> [standoff]
-    check <x> <y> [theta] [frame] [arm x,y,z[,roll,pitch,yaw]] [gap=MM]
+    check <x> <y> [theta] [frame] [arm [<arm>] x,y,z[,roll,pitch,yaw] ...] [gap=MM]
     goal <x> <y> [theta] [frame] [key=value ...]
     geometry | geometry camera|arm dx dy dz [roll pitch yaw (deg)] | geometry reset
     robot                          stop | enable | disable | release | estop [reason]
     note <text>                    place <name> [x y theta [frame]]
+    arms                           arm [<arm>] enable | disable | home | cancel | state
+    arm [<arm>] servo x,y,z,r,p,y [tips] [key=value ...] | servo x,y,z tips | servo <named pose>
+    arm [<arm>] move dx,dy,dz[,r,p,y] [tool] [tips] [key=value ...]
+    arm [<arm>] grip <gap_mm> [force_N]                       arm [<arm>] wait [timeout_s]
+    arm [<arm>] traj t:dx,dy,dz[,r,p,y] [t:...] [tool] [tips] [preview [on <snapshot>]]
+    arm [<arm>] ik x,y,z,r,p,y                                arm [<arm>] geometry [x,y,z,r,p,y | q q1,...,qN] [gap=MM]
     help
 
 Shapes: ``point u v`` | ``disk u v r`` | ``box u0 v0 u1 v1`` | ``poly u,v u,v u,v ...`` (colour
 image pixels). Angles in degrees when written with a trailing ``d`` (``90d``), else radians.
 Frames: local (default) | global | snapshot:<id> | place:<name>.
+Arms: <arm> is a name from ``arms`` or a unique part of one (``left`` for arm_left); default the first.
+Poses in the arm frame (m), of the TCP or, with ``tips``, of the fingertips. move/traj: offsets from the
+pose now, in the arm frame's axes or, with ``tool``, the gripper's. servo/move key=value: lin_vel lin_acc
+ang_vel ang_acc duration max_rot_deg. traj times in s from the start.
 """
 from __future__ import annotations
 
@@ -47,6 +57,139 @@ def _shape(tok: list, i: int) -> tuple[dict, int]:
     raise ValueError(f"unknown shape {k!r} (point | disk | box | poly)")
 
 
+ARM_CMDS = ("enable", "disable", "home", "cancel", "state", "servo", "move", "grip", "wait", "traj", "ik", "geometry")
+MOVE_OPTS = ("lin_vel", "lin_acc", "ang_vel", "ang_acc", "duration", "max_rot_deg")
+ARM_USAGE = "arm [<arm>] enable|disable|home|cancel|state|servo|move|grip|wait|traj|ik|geometry ...; try 'help'"
+
+
+def _arm_name(s: str, arms) -> str:
+    """An arm by its name or a unique ``_``-separated part of one (``left`` for arm_left); ``arms`` None: as typed."""
+    if arms is None or s in arms:
+        return s
+    hits = [n for n in arms if s in n.replace("-", "_").split("_")]
+    if len(hits) == 1:
+        return hits[0]
+    raise ValueError(f"{s!r} matches {', '.join(hits)}: name one" if hits
+                     else f"no arm {s!r} (arms: {', '.join(arms) or 'none'})")
+
+
+def _pose(s: str, usage: str, need_rpy: bool = True) -> dict:
+    """``x,y,z[,r,p,y]`` -> {pos, rpy}: metres, then angles (``d``: degrees)."""
+    v = s.split(",")
+    if len(v) not in ((6,) if need_rpy else (3, 6)):
+        raise ValueError(usage)
+    out = {"pos": [float(x) for x in v[:3]]}
+    if len(v) == 6:
+        out["rpy"] = [_num(x) for x in v[3:]]
+    return out
+
+
+def _flags(a: list, allowed: tuple, opts: tuple, usage: str) -> tuple[set, dict]:
+    """Bare words from ``allowed`` and key=value numbers from ``opts``; anything else is an error."""
+    flags, kv = set(), {}
+    for t in a:
+        if "=" in t and t.split("=", 1)[0] in opts:
+            k, v = t.split("=", 1)
+            kv[k] = float(v)
+        elif t in allowed:
+            flags.add(t)
+        else:
+            raise ValueError(f"unexpected {t!r} ({usage})")
+    return flags, kv
+
+
+def _arm_cmd(a: list, arms) -> tuple[str, dict]:
+    """``arm [<arm>] <cmd> ...`` -> (node method, kwargs); ``arm`` None = the first arm."""
+    arm = None
+    if a and a[0].lower() not in ARM_CMDS:
+        arm, a = _arm_name(a[0], arms), a[1:]
+    if not a:
+        raise ValueError(ARM_USAGE)
+    sub, a = a[0].lower(), a[1:]
+    fwd = lambda kind, method, path, body=None, lease=True: ("arm_forward", {
+        "kind": kind, "method": method, "path": path, "body": body, "lease": lease, "arm": arm})
+    if sub in ("enable", "disable", "home", "cancel", "state"):
+        if a:
+            raise ValueError(f"arm [<arm>] {sub} takes nothing more")
+        if sub in ("enable", "disable"):
+            return f"arm_{sub}", {"arm": arm}
+        return fwd(f"arm_{sub}", "GET" if sub == "state" else "POST", f"/{sub}", lease=sub != "state")
+    if sub == "servo":
+        u = "arm [<arm>] servo x,y,z,r,p,y [tips] [key=value ...] | servo x,y,z tips | servo <named pose>"
+        if not a:
+            raise ValueError(u)
+        flags, kv = _flags(a[1:], ("tips",), MOVE_OPTS, u)
+        if "," in a[0]:
+            pose = _pose(a[0], u, need_rpy="tips" not in flags)
+            body = {"pose": pose, **({"point": "fingertips"} if "tips" in flags else {})}
+        elif flags:
+            raise ValueError("a named pose is a joint-space move: no tips")
+        else:
+            body = {"name": a[0]}
+        return "arm_servo", {"arm": arm, "body": {**body, **kv}}
+    if sub == "move":
+        u = "arm [<arm>] move dx,dy,dz[,r,p,y] [tool] [tips] [key=value ...]"
+        if not a or "," not in a[0]:
+            raise ValueError(u)
+        flags, kv = _flags(a[1:], ("tool", "tips"), MOVE_OPTS, u)
+        delta = {**_pose(a[0], u, need_rpy=False), "frame": "tool" if "tool" in flags else "arm"}
+        return "arm_servo", {"arm": arm, "body": {"delta": delta, **({"point": "fingertips"} if "tips" in flags else {}),
+                                                  **kv}}
+    if sub == "grip":
+        if len(a) not in (1, 2):
+            raise ValueError("arm [<arm>] grip <gap_mm> [force_N]")
+        body = {"gap_mm": float(a[0]), **({"max_force_n": float(a[1])} if len(a) > 1 else {})}
+        return fwd("arm_gripper", "POST", "/gripper", body)
+    if sub == "wait":
+        t = float(a[0]) if a else 30.0
+        if len(a) > 1 or not 0 < t <= 60:
+            raise ValueError("arm [<arm>] wait [timeout_s (0, 60], default 30]")
+        return "arm_wait", {"arm": arm, "timeout": t}
+    if sub == "traj":
+        u = "arm [<arm>] traj t:dx,dy,dz[,r,p,y] [t:...] [tool] [tips] [preview [on <snapshot>]]"
+        wps, frame, point, preview, snap, i = [], "world", "tcp", False, None, 0
+        while i < len(a):
+            t = a[i]
+            if ":" in t:
+                ts, v = t.split(":", 1)
+                wps.append({"t": float(ts), **_pose(v, u, need_rpy=False)})
+            elif t == "tool":
+                frame = "tool"
+            elif t == "tips":
+                point = "fingertips"
+            elif t == "preview":
+                preview = True
+            elif t == "on" and i + 1 < len(a):
+                snap, i = a[i + 1], i + 1
+            else:
+                raise ValueError(f"unexpected {t!r} ({u})")
+            i += 1
+        if not wps:
+            raise ValueError(u)
+        return "arm_trajectory", {"arm": arm, "waypoints": wps, "frame": frame, "point": point, "preview": preview,
+                                  "snapshot": snap}
+    if sub == "ik":
+        if len(a) != 1:
+            raise ValueError("arm [<arm>] ik x,y,z,r,p,y")
+        return fwd("arm_ik", "POST", "/ik", {"pose": _pose(a[0], "arm [<arm>] ik x,y,z,r,p,y")}, lease=False)
+    if sub == "geometry":
+        u = "arm [<arm>] geometry [x,y,z,r,p,y | q q1,...,qN] [gap=MM]"
+        body, rest = {}, list(a)
+        if rest and rest[0] == "q":
+            if len(rest) < 2:
+                raise ValueError(u)
+            body["q"], rest = [_num(x) for x in rest[1].split(",")], rest[2:]
+        elif rest and "," in rest[0]:
+            body["pose"], rest = _pose(rest[0], u), rest[1:]
+        _, kv = _flags(rest, (), ("gap",), u)
+        if "gap" in kv:
+            body["gap_mm"] = kv["gap"]
+        if not body:
+            return fwd("arm_geometry", "GET", "/geometry", lease=False)
+        return fwd("arm_geometry", "POST", "/geometry", body, lease=False)
+    raise ValueError(ARM_USAGE)
+
+
 def _grid_opts(a: list) -> dict:
     """The named grid options step=N and values=… of look / zoom (any other key=value is an error)."""
     out = {}
@@ -65,8 +208,9 @@ def _grid_opts(a: list) -> dict:
     return out
 
 
-def parse(text: str) -> tuple[str, dict]:
-    """One command line -> (node method, kwargs). Raises ValueError with a hint."""
+def parse(text: str, arms: list | None = None) -> tuple[str, dict]:
+    """One command line -> (node method, kwargs). Raises ValueError with a hint. ``arms``: the node's arm names (to
+    resolve a short one like ``left``); None takes arm names as typed."""
     tok = text.strip().split()
     if not tok:
         raise ValueError("empty command; try 'help'")
@@ -129,13 +273,21 @@ def parse(text: str) -> tuple[str, dict]:
     if cmd == "approach":
         return "plan_approach", {"query": a[0], "standoff": float(a[1]) if len(a) > 1 else 1.0, "face": True}
     if cmd in ("check", "goal"):
-        nums, frame, opts, arm = [], "local", {}, None
-        if cmd == "check" and "arm" in a:
+        nums, frame, opts, arm, named = [], "local", {}, None, {}
+        while cmd == "check" and "arm" in a:
             i = a.index("arm")
-            v = [float(x) for x in a[i + 1].split(",")]
-            if len(v) not in (3, 6):
-                raise ValueError("arm x,y,z[,roll,pitch,yaw]: a TCP pose in the arm frame (m, rad)")
-            arm = {"pose": {"pos": v[:3], "rpy": v[3:] if len(v) == 6 else [0.0, 0.0, 0.0]}}
+            name = None
+            if i + 1 < len(a) and "," not in a[i + 1]:
+                name, a = _arm_name(a[i + 1], arms), a[:i + 1] + a[i + 2:]
+            u = "arm [<arm>] x,y,z[,roll,pitch,yaw]: a TCP pose in the arm frame (m, rad)"
+            if i + 1 >= len(a):
+                raise ValueError(u)
+            p = _pose(a[i + 1], u, need_rpy=False)
+            at = {"pose": {"pos": p["pos"], "rpy": p.get("rpy", [0.0, 0.0, 0.0])}}
+            if name is None:
+                arm = at
+            else:
+                named[name] = at
             a = a[:i] + a[i + 2:]
         for t in a:
             if "=" in t:
@@ -153,13 +305,21 @@ def parse(text: str) -> tuple[str, dict]:
         x, y, th = nums[:3]
         if cmd == "check":
             if "gap" in opts:
-                arm = {**(arm or {}), "gap_mm": float(opts.pop("gap"))}
+                gap = float(opts.pop("gap"))
+                if arm is not None or not named:
+                    arm = {**(arm or {}), "gap_mm": gap}
+                named = {n: {**v, "gap_mm": gap} for n, v in named.items()}
             if opts:
-                raise ValueError(f"check takes arm x,y,z[,r,p,y] and gap=MM, not {', '.join(opts)}")
-            return "plan_check", {"frame": frame, "x": x, "y": y, "theta": th, "arm": arm}
+                raise ValueError(f"check takes arm [<arm>] x,y,z[,r,p,y] and gap=MM, not {', '.join(opts)}")
+            return "plan_check", {"frame": frame, "x": x, "y": y, "theta": th, "arm": arm,
+                                  **({"arms": named} if named else {})}
         return "goal", {"frame": frame, "x": x, "y": y, "theta": th, "options": opts}
     if cmd in ("stop", "enable", "disable", "release"):
         return cmd, {}
+    if cmd == "arms":
+        return "arms", {}
+    if cmd == "arm":
+        return _arm_cmd(a, arms)
     if cmd == "estop":
         return "estop", {"reason": " ".join(a)}
     if cmd == "note":

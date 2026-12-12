@@ -265,13 +265,37 @@ approach direction, out between the jaws; +y toward the left jaw): `{"delta": {"
 "frame": "tool"}}` pushes 3 cm straight in. The reply's `target` says the TCP pose sent and where it
 started from.
 
+**Trajectories:** for a short path (a wipe, a pull along a curve, a careful approach), `POST
+/arms/{name}/trajectory` takes waypoints relative to where the hand is now: `{"waypoints": [{"t": 1.5,
+"pos": [0.05, 0, 0]}, {"t": 3.0, "pos": [0.05, 0, -0.04], "rpy": [0, 0.2, 0]}]}` (offsets in m and turns
+from the start, `t` in s from the start). **Timing is yours:** the hand goes in a straight line from
+each waypoint to the next at constant speed, arriving at each at its `t` (turns likewise), and stops at
+the last. There is no smoothing and no acceleration limit, only the speed limit: uniform samples that
+start and stop at full speed are fine (dense waypoints, e.g. every 0.1 s, give a curve). It starts
+`trajectory.starts_in_s` (0.6 s) after the reply, which comes as the arm accepts it; `GET
+/arms/{name}/wait` returns when it is over. `"frame":
+"world"` (default) uses the arm frame's axes at the start, like a teleop clutch: +x forward, +z up,
+whichever way the hand points; `"frame": "tool"` uses the gripper's own axes (+x straight in). `"point":
+"fingertips"` moves (and turns) the fingertips instead of the TCP. **Limits** (the human's: `GET
+/trajectory/limits`; by default within 15 cm of the start, ≤ 0.10 m/s, ≤ 0.5 rad/s, ≤ 45° of turn, ≤ 10 s,
+and the TCP ahead of the base's front edge all along, so the hand can't reach back to the column or the
+camera): a path that breaks one is refused whole (`422`, `code`: out_of_bounds, too_fast with
+`scale_times`: multiply every `t` by it), too_long, too_much_rotation, inside_footprint; where, `t`) and nothing moves. **Preview
+first:** `"preview": true` moves nothing (no enable needed) and draws the TCP path (yellow) and the
+fingertips' path (magenta) over the robot in your latest snapshot (`view`; `trajectory.paths_base` has
+them as numbers). The drawing is as good as the camera calibration: compare the drawn hand with the
+real one in the image. Wheel alignment follows the path's main horizontal direction.
+
 **Waiting:** a servo returns as the move starts; `GET /arms/{name}/wait?timeout=30` returns when it
 has ended (`done`, `motion.phase`: reached, not_reached, aborted, jammed, ...), so you don't poll.
 
 **Named poses** (joint-space moves, `{"name": ...}` in place of `pose`): `GET /arms/{name}/state`
 `named_poses` lists them. On the OpenArm: `ready` (upper arm down, forearm forward: the working
 posture) and `home` (`POST /arms/{name}/home`: hanging straight down, the driving and resting
-posture).
+posture). Both are joint-space moves: the hand does not travel in a straight line but sweeps through the
+space in front of and below the arm (from `ready` to `home` the forearm swings down: nothing may be
+under the hands, e.g. a table; from `home` to `ready` it swings up and forward). Clear that space, or
+move the hands out of it with Cartesian moves first.
 
 **Driving.** The swept footprint and the stop reflex cover the base only; an arm reaching forward
 (at `ready` the hands are ~0.4 m past the front) can hit what the base passes. Before a base goal,
@@ -356,10 +380,11 @@ then `GET /memory`. Places are lost when the estimator resets.
 | `POST /stop`, `POST /estop {reason}` | brake / e-stop (latches for the human) |
 | `POST /arm/servo {pose \| delta \| name, point?, lin_vel?, …, align_wheels?}` | **arm move** (planned; defensive alignment first); `delta`: from where it is; `point: fingertips` |
 | `GET /arm/wait?timeout=` | long-poll until the arm's move ends |
+| `POST /arm/trajectory {waypoints, frame?, point?, preview?}`; `GET /trajectory/limits` | **bounded relative trajectory** (or its drawing); the human's limits |
 | `POST /arm/home`, `POST /arm/gripper {gap_mm, max_force_n?}`, `POST /arm/cancel` | arm home / gripper / end the move |
 | `POST /arm/enable`, `POST /arm/disable` | the arm alone on / off (lease released) |
 | `POST /arm/ik {pose, render?}`, `GET`/`POST /arm/geometry`, `GET /arm/state` | read-only: IK check, geometry, state |
-| `GET /arms`; `/arms/{name}/...` (enable, disable, servo, wait, home, gripper, cancel, ik, geometry, state) | the arms; the same calls for each arm |
+| `GET /arms`; `/arms/{name}/...` (enable, disable, servo, trajectory, wait, home, gripper, cancel, ik, geometry, state) | the arms; the same calls for each arm |
 | `GET /images/{name}`, `GET /images/{snapshot}/grid.jpg` | rendered images |
 | `GET /memory`, `POST /memory/note`, `POST /memory/place` | per-session memory |
 | `GET /state`, `GET /log?since=`, `GET /sessions` | status, live transcript, stored transcripts |

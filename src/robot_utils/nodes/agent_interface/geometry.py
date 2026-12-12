@@ -1032,7 +1032,8 @@ def robot_diagram(cam: Camera, T_bc: np.ndarray, wheels: Sequence[dict], facts: 
 
 BODY_COLOR = (0, 220, 255)          # cyan: the base
 ARM_COLOR = (255, 150, 0)           # orange: the arm (the first arm)
-ARM_COLORS = (ARM_COLOR, (170, 90, 255))   # several arms: orange, violet
+ARM_COLORS = (ARM_COLOR, (170, 90, 255))
+TCP_PATH_COLOR = (255, 230, 0)      # yellow: a trajectory's TCP path (the fingertips' in TIP_COLOR)   # several arms: orange, violet
 TIP_COLOR = (255, 40, 200)          # magenta: the fingertips
 _EDGES = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
 FOV_TAN = (1.0, 0.8)                # |x/z|, |y/z| drawn: just past the camera's view (about 0.88 x 0.66)
@@ -1089,9 +1090,11 @@ def points_in_box(P: np.ndarray, b: dict, shrink: float = 0.005) -> int:
 
 @_quiet
 def robot_view_image(jpeg: bytes, cam: Camera, T_bc: np.ndarray, boxes: list[tuple[dict, tuple]],
-                     points: list[tuple[np.ndarray, str, tuple]], label: str = "") -> tuple[bytes, dict]:
-    """The snapshot with boxes (snapshot base frame) drawn as wireframes and labelled points, projected
-    through the camera. Edges behind the camera are left out. Returns (jpeg, {in_view, partly_out})."""
+                     points: list[tuple[np.ndarray, str, tuple]], label: str = "",
+                     paths: Sequence[tuple[np.ndarray, tuple, str]] = ()) -> tuple[bytes, dict]:
+    """The snapshot with boxes (snapshot base frame) drawn as wireframes, labelled points and paths ((N, 3) polylines,
+    their start dotted and their end labelled), projected through the camera. Edges behind the camera are left out.
+    Returns (jpeg, {in_view, partly_out, paths_in_view})."""
     img = Image.open(io.BytesIO(jpeg)).convert("RGB")
     W, H = img.size
     dr = ImageDraw.Draw(img, "RGBA")
@@ -1124,6 +1127,25 @@ def robot_view_image(jpeg: bytes, cam: Camera, T_bc: np.ndarray, boxes: list[tup
         seen += any(inside)
         out += not all(inside)
     f = _font(13)
+    paths_seen = 0
+    for Pth, col, text in paths:
+        pc = (np.asarray(Pth, float) - tc) @ Rc
+        ok = visible(pc)
+        if not ok.any():
+            continue
+        paths_seen += 1
+        uv = project(cam, pc)
+        for i in range(len(pc) - 1):
+            if ok[i] and ok[i + 1] and np.isfinite(uv[i]).all() and np.isfinite(uv[i + 1]).all():
+                dr.line([tuple(uv[i]), tuple(uv[i + 1])], fill=col + (255,), width=3)
+        for i, mark in ((0, "start"), (len(pc) - 1, text)):
+            if ok[i] and np.isfinite(uv[i]).all():
+                u, v = uv[i]
+                r = 4 if mark == "start" else 6
+                dr.ellipse([u - r, v - r, u + r, v + r], fill=col + (255,) if mark == "start" else None,
+                           outline=col + (255,), width=3)
+                if mark != "start":
+                    dr.text((u + 8, v - 8), mark, fill=col + (255,), font=f, stroke_width=2, stroke_fill=(0, 0, 0, 255))
     for p, text, col in points:
         pc = (np.asarray(p) - tc) @ Rc
         if not visible(pc[None])[0]:
@@ -1137,4 +1159,7 @@ def robot_view_image(jpeg: bytes, cam: Camera, T_bc: np.ndarray, boxes: list[tup
         dr.text((10, H - 26), label, fill=(255, 255, 255, 255), font=_font(16), stroke_width=3, stroke_fill=(0, 0, 0, 255))
     bb = io.BytesIO()
     img.save(bb, "JPEG", quality=88)
-    return bb.getvalue(), {"boxes_in_view": seen, "boxes_partly_out_of_view": out}
+    info = {"boxes_in_view": seen, "boxes_partly_out_of_view": out}
+    if paths:
+        info["paths_in_view"] = paths_seen
+    return bb.getvalue(), info

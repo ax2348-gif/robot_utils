@@ -68,6 +68,15 @@ details summary{cursor:pointer;font-size:11px;color:var(--muted)}
         <label title="every goal has the stop reflex (off: goals choose)"><input type="checkbox" id="reflex" checked> force stop reflex</label>
         <label title="every arm servo aligns the wheels first (off: the call chooses)"><input type="checkbox" id="align"> force wheel alignment</label>
       </div>
+      <div class="ctl" title="limits on the agent's arm trajectories (relative to the hand's pose when it starts one)">
+        arm trajectories:
+        <label title="the path stays inside this sphere around its start">radius <input type="number" id="tl_radius" step="1" min="1" max="30" style="width:4em"> cm</label>
+        <label>speed <input type="number" id="tl_speed" step="1" min="1" max="20" style="width:4em"> cm/s</label>
+        <label>turn <input type="number" id="tl_rot" step="5" min="5" max="90" style="width:4em">°</label>
+        <label>≤ <input type="number" id="tl_dur" step="1" min="1" max="10" style="width:3.5em"> s</label>
+        <label title="the TCP stays this far ahead of the base's front edge all along (0: beyond the footprint; negative: that much inside)">TCP past front <input type="number" id="tl_front" step="1" min="-30" max="30" style="width:4em"> cm</label>
+        <button class="ru" id="tl_set">Set</button>
+      </div>
       <div class="kv" id="state"></div>
     </div>
     <div class="ru-card live" data-panel="view" data-role="view"><b>Latest view</b> <span class="ru-muted" id="snapinfo"></span>
@@ -93,6 +102,11 @@ const band = RU.stateBand($("#band"));
 $("#reflex").onchange = e => human("reflex?force=" + e.target.checked);
 $("#align").onchange = e => human("alignment?force=" + e.target.checked);
 $("#profile").onchange = e => human("profile/" + e.target.value);
+function showLimits(l){ if (!l) return; $("#tl_radius").value = Math.round(l.radius_m * 100); $("#tl_speed").value = Math.round(l.max_speed * 100);
+  $("#tl_rot").value = Math.round(l.max_rotation_deg); $("#tl_dur").value = l.max_duration_s; $("#tl_front").value = Math.round(l.min_tcp_past_front_m * 100); }
+$("#tl_set").onclick = async () => { const r = await human("trajectory/limits", {radius_m: +$("#tl_radius").value / 100,
+  max_speed: +$("#tl_speed").value / 100, max_rotation_deg: +$("#tl_rot").value, max_duration_s: +$("#tl_dur").value,
+  min_tcp_past_front_m: +$("#tl_front").value / 100}); if (r) showLimits(r.limits); };
 async function sendCmd(){ const t = $("#cmd").value.trim(); if (!t) return;
   try { err(""); await RU.api("chat", {method: "POST", headers: H, body: {text: t}}); $("#cmd").value = ""; } catch(e){ err(e.message); } }
 $("#send").onclick = sendCmd; $("#cmd").addEventListener("keydown", e => { if (e.key === "Enter") sendCmd(); });
@@ -217,7 +231,7 @@ async function pull(){
 }
 RU.api("state").then(s => { const p = $("#profile");
   for (const n of Object.keys(s.profiles)){ const o = el("option", "", n); o.value = n; p.appendChild(o); } p.value = s.profile;
-  $("#reflex").checked = s.reflex.force; $("#align").checked = s.alignment.force; });
+  $("#reflex").checked = s.reflex.force; $("#align").checked = s.alignment.force; showLimits(s.trajectory_limits); });
 RU.sse("events", s => {
   estop.update(s);
   band.update(s, {live: ["moving", "holding", "braking"].includes(s.servo), liveText: "servo " + s.servo});

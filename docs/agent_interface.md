@@ -26,6 +26,19 @@ docs/plans/agent_node_v1.md. On top of agent_nav's design (below):
   end_link; the TCP is `tcp.offset_in_end_link` from it): resolved here into the TCP pose the arm node takes, from the
   arm's `GET /geometry` (reply `target`). `GET /arm/wait?timeout=` (≤ 60 s; `/arms/{name}/wait`) long-polls the arm's
   state every 0.1 s until its motion leaves executing / settling.
+- **Bounded trajectories.** `POST /arm/trajectory` (`/arms/{name}/trajectory`): waypoints {t, pos, rpy?} as offsets
+  from the measured pose of `point` (tcp | fingertips), in the arm frame's axes at the start (`world`, the teleop
+  clutch) or the start pose's own (`tool`); straight between the waypoints at constant speed (rotations as rotation
+  vectors, linearly), checked at every 20 ms and at every waypoint, refused whole (422, `code`) if any sample leaves the
+  human's limits (`node.traj_limits`; `POST /trajectory/limits` as `X-Operator: human` or the page, within
+  `TRAJ_CAPS`; in memory, reset at restart): `radius_m` 0.15 (sphere around the start), `max_speed` 0.10 m/s,
+  `max_ang_speed` 0.5 rad/s (no acceleration limit: the owner's choice, 2026-12-12: at these speeds the velocity
+  limit bounds every step, and an agent's uniform samples starting and stopping at full speed are valid), `max_rotation_deg` 45, `max_duration_s` 10, `min_tcp_past_front_m` 0 (every TCP sample
+  at base x ≥ the frame's front edge + this: keeps the hands off the column and the camera mast; −0.3..0.3). Then
+  defensive alignment along the TCP path's principal horizontal axis, and one arm-node `/chunk` (dt 0.02, `t0` 0.6 s
+  after the arm's `/time`, blend 0.1 s; the arm plans it per sample with IK and refuses joint-speed or branch
+  problems). `preview: true`: nothing moves (a session, no enable); the TCP (yellow) and fingertip (magenta)
+  paths drawn into the latest snapshot over the robot (`_robot_view` paths), and `trajectory.paths_base`.
 - **The arms are not obstacles.** Depth points inside an arm's boxes (from its `GET /geometry`, grown 4 cm for the
   calibration) are the robot itself: a snapshot keeps the arms' boxes at capture and its path checks leave those
   points out (`check.own_points_excluded`); the reflex masks them with boxes the arm thread re-reads every 0.5 s while
