@@ -87,6 +87,12 @@ class ServoIn(BaseModel):
     max_rot_deg: Optional[float] = Field(None, ge=0, le=30, allow_inf_nan=False,
                                          description="Accept an IK solution whose orientation is within this many degrees of the "
                                                      "request (default 10; the position must be within 2 mm). 1 asks for an exact pose.")
+    stop_on_contact_mm: Optional[float] = Field(None, ge=0.5, le=20, allow_inf_nan=False,
+                                                description="Guarded move: end `contact` and hold where the arm is once "
+                                                            "the measured TCP (output encoders) falls this many mm "
+                                                            "further behind the command, along the move, than at its "
+                                                            "start (a gentle touch; checked every control tick). The "
+                                                            "contact TCP is in the motion's `info.contact`.")
 
     @model_validator(mode="after")
     def _one_target(self):
@@ -395,7 +401,7 @@ def create_app(node: ArmNode, start: bool = True, sim: bool = False) -> FastAPI:
     async def servo(body: ServoIn, token: LeaseToken = None):
         return await asyncio.to_thread(node.servo_cmd, token, body.pose.se3() if body.pose else None, body.name,
                                        body.lin_vel, body.lin_acc, body.ang_vel, body.ang_acc, body.duration,
-                                       body.max_rot_deg)
+                                       body.max_rot_deg, body.stop_on_contact_mm)
 
     @app.post("/home", response_model=M.MotionOut, response_model_exclude_unset=True, tags=["motion"], summary="Slow joint-space move to the home pose (through home_via)")
     async def home(token: LeaseToken = None):

@@ -457,6 +457,11 @@ class MotionInfo(BaseModel):
     """Details of a planned motion, by kind. Servo: distance_m, angle_rad, clik_unconverged, requested;
     chunk: skipped, n, t0, dt, blend_s; joint-space moves (pose, home, stow): none."""
     distance_m: Optional[float] = Field(None, description="Servo: TCP travel (m).")
+    stop_on_contact_mm: Optional[float] = Field(None, description="Servo: the guard asked for (mm; null after a turn in "
+                                                                  "place, which has no direction to guard).")
+    contact: Optional[dict] = Field(None, description="Servo ended `contact`: `tcp` (m, arm frame, measured at the "
+                                                      "stop), `lag_mm`, `t` (server monotonic s).")
+    elbow: Optional[str] = Field(None, description="Servo on a redundant arm: the elbow rule the path used.")
     angle_rad: Optional[float] = Field(None, description="Servo: TCP rotation (rad).")
     clik_unconverged: Optional[int] = Field(None, description="Servo: path samples where the path tracker's IK did "
                                                               "not converge (absent for a move of zero length).")
@@ -477,7 +482,9 @@ class MotionOut(BaseModel):
     name: Optional[str] = Field(description="Named pose (pose, home, stow); null otherwise.")
     phase: Phase = Field(description="executing → settling → reached | not_reached (chunk: done); or aborted "
                                      "(obstruction, cancel, disable, e-stop, lease end) | preempted (by a newer "
-                                     "command) | jammed (static but still pushing: the arm holds where it is; GET /jam).")
+                                     "command) | jammed (static but still pushing: the arm holds where it is; GET /jam) | "
+                                     "contact (a servo with stop_on_contact_mm touched something: it holds where "
+                                     "it is; info.contact).")
     reason: Optional[str] = Field(description="Why it ended as it did (aborted, preempted, not_reached, jammed); null "
                                               "otherwise.")
     progress: float = Field(description="0..1 over the planned duration.")

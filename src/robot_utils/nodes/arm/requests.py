@@ -106,7 +106,7 @@ class ArmRequests:
 
     def servo_cmd(self, token, pose: Optional[pin.SE3] = None, name: Optional[str] = None,
                   lin_vel=None, lin_acc=None, ang_vel=None, ang_acc=None, duration=None,
-                  max_rot_deg: Optional[float] = None) -> dict:
+                  max_rot_deg: Optional[float] = None, stop_on_contact_mm: Optional[float] = None) -> dict:
         """Blocking (planning): call from a worker thread."""
         self._ready(token)
         h, s = self.settings.hard, self.soft
@@ -127,6 +127,8 @@ class ArmRequests:
             rot_tol = None if max_rot_deg is None else math.radians(max_rot_deg)
             traj = self._plan("servo", q0, pose, joint_vel=s.joint_vel, duration=duration, rot_tol=rot_tol,
                               rest=getattr(self, "posture_rest", None), **lim)
+        if stop_on_contact_mm:
+            traj.info = {**(traj.info or {}), "stop_on_contact_mm": float(stop_on_contact_mm)}
         return self._start(traj, "servo", q0)
 
     def _home_traj(self, kind: str):

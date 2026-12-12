@@ -19,7 +19,7 @@ from .kin import pose_error
 
 STATES = ["connecting", "uninitialized", "initializing", "off", "disabled", "floating", "servoing", "fault"]
 SOURCES = ["none", "hold", "track", "servo", "pose", "home", "stow", "chunk", "stream"]   # append only: an index
-PHASES = ["none", "executing", "settling", "reached", "not_reached", "done", "aborted", "preempted", "jammed"]
+PHASES = ["none", "executing", "settling", "reached", "not_reached", "done", "aborted", "preempted", "jammed", "contact"]
 JOINT_COLS = [("q", "rad"), ("q_mot", "rad"), ("qd", "rad/s"), ("tau", "Nm"), ("q_cmd", "rad"),
               ("qd_ff", "rad/s"), ("tau_g", "Nm"), ("e_mot", "rad"), ("tau_est", "Nm"), ("acc_lim", "bool"),
               ("t_mos", "C"), ("status", "enum")]

@@ -107,6 +107,9 @@ class Motion:
     reached_since: Optional[float] = None
     bad_since: Optional[float] = None
     accepted: float = field(default_factory=time.monotonic)
+    contact_e0: Optional[np.ndarray] = None  # stop_on_contact: the command-minus-measured TCP offset at the start
+    contact_u: Optional[np.ndarray] = None   # and the direction of travel (unit, arm frame)
+    contact_hits: int = 0
 
     def public(self, now: float) -> dict:
         tr = self.traj
@@ -821,6 +824,8 @@ class ArmNode(JointStream, ArmRequests):
         if m is None or m.phase not in ("executing", "settling"):
             return
         s = self.settings
+        if self._contact_check(now, r, m):
+            return
         dp, dr = pose_error(self.kin.fk(r.q), self.kin.fk(self.q_cmd))
         if dp > s.abort_pos or dr > s.abort_rot:
             m.bad_since = m.bad_since or now
@@ -845,6 +850,33 @@ class ArmNode(JointStream, ArmRequests):
                 if now - m.t_end > s.settle_timeout_s:
                     self._end_motion("not_reached", f"{ep * 1e3:.1f} mm / {math.degrees(er):.2f}° from the goal "
                                                     f"{s.settle_timeout_s:g} s after the planned end: holding")
+
+    def _contact_check(self, now: float, r, m) -> bool:
+        """A planned move with ``stop_on_contact_mm`` (traj.info): it ends `contact` and holds where the arm is once the
+        measured TCP (the output encoders) falls behind the commanded TCP, along the direction of travel, by that much
+        more than at the move's start (the start offset: backlash, the encoders' standing difference), two ticks
+        running. True if it ended."""
+        g = (m.traj.info or {}).get("stop_on_contact_mm")
+        if not g or m.traj.goal is None:
+            return False
+        p_meas = self.kin.fk(r.q).translation
+        e = self.kin.fk(self.q_cmd).translation - p_meas
+        if m.contact_e0 is None:
+            d = m.traj.goal.translation - p_meas
+            if np.linalg.norm(d) < 1e-3:              # a turn in place: no direction to guard
+                m.traj.info["stop_on_contact_mm"] = None
+                return False
+            m.contact_e0, m.contact_u = e.copy(), d / np.linalg.norm(d)
+        lag = float((e - m.contact_e0) @ m.contact_u) * 1e3
+        m.contact_hits = m.contact_hits + 1 if lag > float(g) else 0
+        if m.contact_hits < 2:
+            return False
+        with self._lock:                              # stop pushing: hold where the arm is
+            self._command_from_reading(r, np.zeros(N))
+        m.traj.info["contact"] = {"tcp": [round(float(v), 5) for v in p_meas], "lag_mm": round(lag, 2), "t": now}
+        self._end_motion("contact", f"contact: {lag:.1f} mm behind the command along the move (limit {float(g):g} "
+                                    "mm): holding where it is")
+        return True
 
     # -- jam detection: a static arm still pushing ----------------------------------------------------
 
