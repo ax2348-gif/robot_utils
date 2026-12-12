@@ -292,10 +292,10 @@ has ended (`done`, `motion.phase`: reached, not_reached, aborted, jammed, ...), 
 **Named poses** (joint-space moves, `{"name": ...}` in place of `pose`): `GET /arms/{name}/state`
 `named_poses` lists them. On the OpenArm: `ready` (upper arm down, forearm forward: the working
 posture) and `home` (`POST /arms/{name}/home`: hanging straight down, the driving and resting
-posture). Both are joint-space moves: the hand does not travel in a straight line but sweeps through the
-space in front of and below the arm (from `ready` to `home` the forearm swings down: nothing may be
-under the hands, e.g. a table; from `home` to `ready` it swings up and forward). Clear that space, or
-move the hands out of it with Cartesian moves first.
+posture). Both are joint-space moves: the hand does not travel in a straight line. On the OpenArm `home` goes
+through a retract (the shoulder pitches back and the elbow folds first, ~13 s from `ready`) so the
+forearm doesn't sweep down through what is in front, and `ready` from `home` takes the retract back;
+the arm still swings through the space beside and behind the hand, so keep it clear.
 
 **Driving.** The swept footprint and the stop reflex cover the base only; an arm reaching forward
 (at `ready` the hands are ~0.4 m past the front) can hit what the base passes. Before a base goal,
