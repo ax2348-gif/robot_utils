@@ -597,6 +597,10 @@ profiles are `soft` (production, the default) and `safe` (the file's `profiles:`
   retract, `retract_fold` (shoulder 70° back, elbow 125°: the hand moves back and up) then `retract_drop` (elbow 90°):
   straight from `ready` the forearm swings down through whatever is in front (the sim's 0.70 m table stopped it); via
   the retract every arm point more than 0.25 m ahead of the base centre stays above 0.75 m (straight: 0.46 m).
+- An arm type's `reach: {pos_mm, rot_deg}` (arm_type.yaml) sets the "reached" band of servo and named-pose moves
+  (default 2 mm / 1°). The OpenArm's is 6 mm / 3°: its state is the output encoders' (2026-12-12) while each motor
+  servos its own encoder, so a move holds 0.7–3.9 mm / 1.0–1.8° off (backlash, which can flip, and a ~1° zero
+  difference on left J5).
 - `pose_via: {<pose>: {from: <pose>, via: [...]}}` (profile arm entry or admin file): a named pose's waypoints when
   the move starts at its `from` pose (every joint within 25°); otherwise it goes straight. The OpenArm's `ready`
   from `home` takes the retract back (`retract_drop`, `retract_fold`). Sim, both arms at once with the table: home

@@ -268,8 +268,9 @@ class NodeSettings:
     abort_pos: float = 0.10            # m (soft gains track loosely; 30 mm tripped named-pose moves)
     abort_rot: float = math.radians(15)
     abort_hold_s: float = 0.1
-    reach_pos: float = 0.002           # m, servo "reached"
-    reach_rot: float = math.radians(1.0)
+    # m / rad, servo "reached": the arm type's `reach` (arm_type.yaml), else 2 mm / 1 deg
+    reach_pos: float = field(default_factory=lambda: float(((ARM_TYPE or {}).get("reach") or {}).get("pos_mm", 2.0)) / 1000)
+    reach_rot: float = field(default_factory=lambda: math.radians(float(((ARM_TYPE or {}).get("reach") or {}).get("rot_deg", 1.0))))
     reach_dwell_s: float = 0.2
     settle_timeout_s: float = 2.0
     # the internal joint channel (stream.py): ramp to a hold after this long without a fresh goal; a goal may lead
