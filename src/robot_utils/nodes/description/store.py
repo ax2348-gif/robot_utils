@@ -28,7 +28,7 @@ import numpy as np
 import yaml
 
 DEFAULT_DATA_DIR = os.path.expanduser("~/.local/share/robot_utils/description")
-TYPES = ("ground", "yaw")
+TYPES = ("ground", "yaw", "pivot")
 KEEP = 5
 
 

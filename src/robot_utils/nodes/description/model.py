@@ -478,7 +478,7 @@ class ModelBuilder:
             src = frames[target].get("source")
             how = f"frame {target}" if "frame" in m else (
                 f"camera {m['camera']}: " + ("nominal" if src == "nominal" or not isinstance(src, dict) else
-                                            "nominal refined by " + (", ".join(k for k in ("ground", "yaw") if src.get(k))
+                                            "nominal refined by " + (", ".join(k for k in ("ground", "yaw", "pivot") if src.get(k))
                                                                      or "nothing (no active calibration)")))
             return T, how
         return frame_T(m), "explicit"

@@ -4,7 +4,9 @@ The pose of a camera's ``depth_optical`` in ``base`` is composed from:
 - the **nominal** pose (default file, or measured and set with ``set_nominal``): x, y always, and
   everything else until a calibration provides it;
 - the active **ground** calibration: the floor normal (camera frame) <-> base z, and the height z;
-- the active **yaw** calibration: each motion direction (camera frame) <-> its base vector.
+- the active **yaw** calibration: each motion direction (camera frame) <-> its base vector;
+- the active **pivot** calibration: x and y (the camera IMU's lever arm about each back wheel, turned into the base
+  with the rotation above), the last two of the six.
 Rotation = Wahba over those pairs, with the nominal axes as a very weak prior (so a ground-only
 calibration keeps the nominal heading). The camera's internal frames (color_optical, imu) are
 taken from the camera node's ``GET /description`` and hang under ``<camera>/depth_optical``.
@@ -25,7 +27,8 @@ from ..common.estop import EStop
 from ..common.hub import RowHub
 from ..common.server import EventLog
 from .frames import FrameTree, describe_T, frame_T, make_T, matrix_to_rpy
-from .routines import Aborted, GroundParams, HttpCameraIO, HttpSwerveIO, YawParams, run_ground, run_yaw
+from .routines import (Aborted, GroundParams, HttpCameraIO, HttpSwerveIO, PivotParams, YawParams, pivot_xy, run_ground,
+                       run_pivot, run_yaw)
 from .solvers import angle_deg, solve_rotation
 from .store import Store
 
@@ -40,7 +43,11 @@ def target(cam: dict) -> str:
 
 # A run is always saved; it only becomes active (with activate=true) if it passes these.
 QUALITY = {"ground_rms_max": 0.02, "ground_inliers_min": 2000,
-           "yaw_linearity_max": 0.3, "yaw_sign_corr_min": 0.5, "yaw_angle_error_max_deg": 3.0}
+           "yaw_linearity_max": 0.3, "yaw_sign_corr_min": 0.5, "yaw_angle_error_max_deg": 3.0,
+           # pivot (first values, to be tuned on the robot): the fit explains the motion, the two wheels agree, and
+           # the measured vector between the wheels is the known one (its angle checks the yaw calibration)
+           "pivot_residual_ratio_max": 0.5, "pivot_spread_max_m": 0.01, "pivot_wheel_length_error_max_m": 0.01,
+           "pivot_wheel_angle_error_max_deg": 3.0}
 
 
 def ground_quality(meta: dict) -> list[str]:
@@ -66,7 +73,26 @@ def yaw_quality(meta: dict) -> list[str]:
 EZ = np.array([0.0, 0.0, 1.0])
 
 
-def compose_camera(nominal: dict, ground: Optional[dict], yaw: Optional[dict]) -> tuple[np.ndarray, dict]:
+def pivot_quality(meta: dict, xy: dict) -> list[str]:
+    q, out = QUALITY, []
+    for x in meta["pivots"]:
+        ratio = x["residual_rms"] / max(x["signal_rms"], 1e-9)
+        if ratio > q["pivot_residual_ratio_max"]:
+            out.append(f"pivot {x['pivot']}: residual {ratio:.2f} of the signal > {q['pivot_residual_ratio_max']}")
+    if len(meta["pivots"]) < 2:
+        out.append("needs both back wheels")
+        return out
+    if xy["spread_m"] > q["pivot_spread_max_m"]:
+        out.append(f"the two wheels' estimates {xy['spread_m'] * 1000:.1f} mm apart > {q['pivot_spread_max_m'] * 1000:.0f} mm")
+    if abs(xy["wheel_vector_length_error_m"]) > q["pivot_wheel_length_error_max_m"]:
+        out.append(f"wheel-to-wheel length off by {xy['wheel_vector_length_error_m'] * 1000:+.1f} mm")
+    if abs(xy["wheel_vector_angle_error_deg"]) > q["pivot_wheel_angle_error_max_deg"]:
+        out.append(f"wheel-to-wheel direction off by {xy['wheel_vector_angle_error_deg']:+.1f}° (the yaw calibration?)")
+    return out
+
+
+def compose_camera(nominal: dict, ground: Optional[dict], yaw: Optional[dict],
+                   pivot: Optional[dict] = None) -> tuple[np.ndarray, dict]:
     """4x4 pose of depth_optical in base, and how it was obtained."""
     Tn = frame_T(nominal)
     Rn = Tn[:3, :3]
@@ -87,6 +113,9 @@ def compose_camera(nominal: dict, ground: Optional[dict], yaw: Optional[dict]) -
     t = Tn[:3, 3].copy()
     if ground:
         t[2] = float(ground["result"]["height"])
+    if pivot:
+        t[:2] = pivot_xy(pivot, R)["xy"]           # with the rotation in force (a later yaw run turns it along)
+        used["pivot"] = pivot["id"]
     return make_T(R, t), used
 
 
@@ -198,7 +227,7 @@ class DescriptionNode:
     def camera_pose(self, name: str) -> tuple[np.ndarray, dict]:
         cam = self.store.description()["cameras"][name]
         act = self.active_calibrations(self.serial(name))
-        return compose_camera(cam["nominal"], act.get("ground"), act.get("yaw"))
+        return compose_camera(cam["nominal"], act.get("ground"), act.get("yaw"), act.get("pivot"))
 
     def frames(self) -> dict:
         """The full frame map (base, links, each camera's depth_optical and its internal frames)."""
@@ -359,7 +388,7 @@ class DescriptionNode:
         with self.lock:
             if self.job is not None and self.job.state == "running":
                 raise RuntimeError(f"job {self.job.id} ({self.job.kind}) is still running")
-            if kind == "yaw" and self.estop.active:
+            if kind in ("yaw", "pivot") and self.estop.active:
                 raise RuntimeError("the description node's e-stop is latched; clear it first")
             job = Job(self._next_id, kind, params)
             self._next_id += 1
@@ -437,6 +466,36 @@ class DescriptionNode:
             self.store.set_override(["cameras", camera, "last_serial"], meta["camera"]["device"]["serial"])
             return self._save_yaw(camera, meta, raw, activate)
         return self._start_job("yaw", {"camera": camera, **{k: v for k, v in params.__dict__.items()}}, fn)
+
+    def start_pivot(self, camera: str, params: PivotParams, activate: bool = True) -> dict:
+        from .routines import validate_pivot
+        validate_pivot(params)                # 400 before anything moves
+        if not self.swerve_url:
+            raise RuntimeError("no swerve node configured (--swerve)")
+
+        def fn(job, progress):
+            cam = self._camera(camera)
+            swerve = self.swerve_io(self.swerve_url)
+            meta, raw = run_pivot(cam, swerve, params, should_abort=lambda: job.abort_reason, progress=progress)
+            serial = meta["camera"]["device"]["serial"]
+            self.store.set_override(["cameras", camera, "last_serial"], serial)
+            nominal = self.store.description()["cameras"][camera]["nominal"]
+            act = self.active_calibrations(serial)
+            T, _ = compose_camera(nominal, act.get("ground"), act.get("yaw"))
+            xy = pivot_xy(meta, T[:3, :3])
+            meta["checks"] = {**xy, "rotation_from": {k: act[k]["id"] for k in ("ground", "yaw") if k in act}}
+            bad = pivot_quality(meta, xy)
+            if "yaw" not in act:
+                bad.append("no active yaw calibration: the x, y would turn with the nominal heading")
+            meta["quality"] = {"ok": not bad, "problems": bad}
+            meta["summary"] = f"x {xy['xy'][0]:+.4f} y {xy['xy'][1]:+.4f} m" + (
+                f", wheels {xy['spread_m'] * 1000:.1f} mm apart, wheel vector {xy['wheel_vector_length_error_m'] * 1000:+.1f} mm "
+                f"{xy['wheel_vector_angle_error_deg']:+.2f}°" if "spread_m" in xy else "") + "; " + meta["summary"]
+            cid = self.store.save("pivot", serial, {**meta, "camera_name": camera}, raw, activate=activate and not bad)
+            return {"id": cid, "serial": serial, "summary": meta["summary"], "activated": activate and not bad,
+                    "quality": meta["quality"], "checks": meta["checks"], "accel_lowpass_hz": meta["accel_lowpass_hz"],
+                    "pivots": meta["pivots"]}
+        return self._start_job("pivot", {"camera": camera, **params.__dict__}, fn)
 
     def _save_yaw(self, camera: str, meta: dict, raw: dict, activate: bool) -> dict:
         serial = meta["camera"]["device"]["serial"]

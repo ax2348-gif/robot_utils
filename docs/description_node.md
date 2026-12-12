@@ -8,14 +8,14 @@ stored records) and saves the results on the robot. Shared conventions: [nodes.m
 - Page: `http://<pi>/nodes/description/`: 3D (orbit) + top / side / front views of the robot and each
   camera from the active calibration (camera body, depth frustum from the intrinsics, optical / colour /
   IMU frames, where the image and the optical axis meet the floor, the nominal pose as a ghost), camera pose, ground-plane
-  polygon editor, yaw calibration form with ABORT, calibration records, e-stop
+  polygon editor, yaw and pivot calibration forms with ABORT, calibration records, e-stop
 - Interactive API docs: `http://<pi>/nodes/description/docs`
 
 ```bash
 cd ~/robot_utils && .venv/bin/python -m robot_utils.nodes.description      # socket <runtime dir>/robot/description.sock
 ```
 
-Options: `--swerve NAME|URL` (default the instance `swerve`; `none` disables the yaw routine),
+Options: `--swerve NAME|URL` (default the instance `swerve`; `none` disables the yaw and pivot routines),
 `--data-dir` (default `~/.local/share/robot_utils/description`), `--name` (instance), `--port` (debug: TCP).
 
 ## Frames and conventions
@@ -42,7 +42,7 @@ Options: `--swerve NAME|URL` (default the instance `swerve`; `none` disables the
 
 | part | from |
 |---|---|
-| x, y | the **nominal** pose: measure it (tape) and set it, `POST /cameras/<name>/nominal {xyz, rpy}` |
+| x, y | the active **pivot** calibration (the camera IMU's lever arm about each back wheel, turned into the base with the rotation below); without one, the **nominal** pose: measure it (tape) and set it, `POST /cameras/<name>/nominal {xyz, rpy}` |
 | roll, pitch | the active **ground** calibration (floor normal ↔ base z) |
 | height (z) | the active **ground** calibration |
 | yaw | the active **yaw** calibration (motion directions ↔ base x, y) |
@@ -104,6 +104,44 @@ with the ground calibration's.
 - An aborted run keeps what it recorded (IMU and swerve rows, phase marks): `GET /jobs/{id}/raw.npz`
   (the page links it), also in `<data dir>/aborted/` (newest 5).
 
+### Camera x, y (TURNS THE ROBOT)
+
+`POST /calibrate/pivot {"camera", "amplitude": 0.25, "frequency": 0.3, "cycles": 10, "confirm": true}`
+
+The last two of the six: ground gives height, roll and pitch, yaw the heading, this the x, y. About each back wheel's
+contact point in turn (RL, then RR): steer the wheels for the pivot (drives off), then swing the heading back and forth,
+`θ(t) = A(1 − cos 2πf t)` (0 to 2A and back), the base's twist `v = −ω ẑ × c` so the wheel stays put; ~80 s with
+the defaults. Meanwhile it records the camera's raw IMU and every swerve tick.
+
+Solve: the IMU sees `a = b + ω × (ω × r) + α × r`, r from the pivot axis to the IMU, b the gravity reaction plus bias
+(constant: the swing is small, so floor tilt stays in b). Linear in (r, b): least squares over the run (the first and
+last half cycle left out), everything resampled to 1 kHz (the filters work in samples: on unevenly stamped batches the
+derivative came out 12 % high), ω from the gyro (bias from the still window before), α its derivative, every regressor
+and the accelerometer low-passed alike at `accel_lowpass_hz` (default 3 × f: the vibration out, the linear model stays
+exact, so the attenuation biases nothing). Only r across the axis is observable. The IMU's position is `c + R r` (R:
+the camera rotation from the active ground and yaw calibrations, with the camera's IMU extrinsic); depth_optical is
+the IMU minus its offset in the camera. The camera pose recomposes it with the rotation in force, so a later yaw run
+turns it along.
+
+Checks: the two wheels' estimates (`spread_m`), and the measured vector between the wheels (r_RL − r_RR) against the
+known one: its length, and its direction, which checks the yaw calibration independently. Precision: the r error is
+in-band noise ÷ α ÷ √samples, so only α (capped by tipping) and the run's length help; ~5–9 mm a wheel at 10 cycles,
+estimated from the yaw runs' filtered residual (unverified on the robot).
+
+**Safety** (the robot untethered: it turns):
+- `confirm: true`; limits: amplitude ≤ 0.5 rad, frequency 0.15–0.6 Hz, peak turn rate A·2πf ≤ 0.8 rad/s, peak
+  angular acceleration A·(2πf)² ≤ 1.2 rad/s², 3–20 cycles. The defaults (0.47 rad/s, 0.89 rad/s²) keep the centre of
+  mass far from tipping: from the description (41 kg, 0.62 m up and 0.085 m ahead of the centre with the arms
+  hanging) the forward tip threshold pivoting about a back wheel is ~1.2 m/s², the default puts ~0.27 m/s² on the
+  centre of mass (about half forward). With the arms at ready the centre of mass is 1 cm inside the front wheels'
+  line (~0.15 m/s² forward margin): **arms down**.
+- Refuses to start as yaw does (swerve lease held, e-stop latched, not still); holds the swerve lease for the run.
+- **Aborts** on: tilt rate (the gyro across gravity) > 8°/s averaged over 0.1 s (a wheel lifting), the heading leaving
+  the commanded swing by 10°, a lost or stalled stream, `POST /jobs/abort` or `POST /estop`; safety aborts latch the
+  swerve e-stop. An aborted run keeps its recording.
+- Quality gate (first values, to be tuned on the robot): residual ≤ 0.5 of the signal per wheel, the wheels' estimates
+  within 10 mm, the wheel vector's length within 10 mm and its direction within 3°, and an active yaw calibration.
+
 ### Jobs and records
 
 - One job at a time: the `POST /calibrate/*` call returns the job; `GET /jobs/{id}` (and `/state`,
@@ -113,7 +151,7 @@ with the ground calibration's.
   or the IMU and swerve data). Download: `GET /calibrations/<type>/<serial>/<id>` and `.../raw.npz`.
 - **Activation**: a run becomes the active one for its type and camera only if it passes the quality
   gate (ground: rms ≤ 20 mm, ≥ 2000 inliers; yaw: line linearity ≤ 0.3, sign correlation ≥ 0.5,
-  angle between runs within 3° of the commanded angle); otherwise it is saved with the reasons.
+  angle between runs within 3° of the commanded angle; pivot: above); otherwise it is saved with the reasons.
   `POST /calibrations/<type>/activate {"serial", "id"}` chooses any record (or `"id": null` for none).
 - **Retention**: the newest 5 per type and camera, plus the active one (never deleted).
 

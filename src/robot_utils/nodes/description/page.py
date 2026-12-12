@@ -16,7 +16,7 @@ canvas.view{width:100%;height:300px;display:block;background:var(--bg);border-ra
 #poly svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 input[type=number]{width:72px}
 .job{font:12px ui-monospace,monospace;white-space:pre-wrap;max-height:180px;overflow:auto}
-#abort{font-size:16px;font-weight:700;color:var(--stop);border:2px solid var(--stop);background:transparent;padding:6px 16px;min-height:40px;border-radius:var(--radius)}
+#abort,#pabort{font-size:16px;font-weight:700;color:var(--stop);border:2px solid var(--stop);background:transparent;padding:6px 16px;min-height:40px;border-radius:var(--radius)}
 #cals td{text-align:left}
 .caution{border-left:4px solid var(--caution);background:var(--caution-bg);padding:6px 10px;border-radius:var(--radius);margin:6px 0}
 table.ru-table td,table.ru-table th{font-size:12px}
@@ -58,6 +58,15 @@ table.ru-table td,table.ru-table th{font-size:12px}
     <div class="ru-row"><button class="ru live" id="yaw">Run yaw calibration</button><button id="abort" hidden>Abort calibration</button></div>
     <div class="ru-muted">Aborts by itself on yaw rate &gt; 15°/s (0.1 s mean), heading drift &gt; 5°, or a lost stream (and then latches the swerve e-stop).</div>
   </div>
+  <div class="ru-card" data-panel="pivot" data-role="control"><b>Camera x, y</b> <span class="ru-muted">(pivot) the last two of the six, after ground and yaw</span>
+    <div class="caution"><b>Turns the robot</b> back and forth about each back wheel in turn. Untethered, arms down, clear space around it.</div>
+    <div class="ru-row">amplitude <input type="number" id="pamp" value="0.25" step="0.05" min="0.05" max="0.5"> rad
+      frequency <input type="number" id="pfreq" value="0.3" step="0.05" min="0.15" max="0.6"> Hz cycles <input type="number" id="pcyc" value="10" min="3" max="20"></div>
+    <div class="ru-muted" id="pivinfo"></div>
+    <label class="ru-row"><input type="checkbox" id="pconfirm"> untethered, arms down, clear space, e-stop at hand</label>
+    <div class="ru-row"><button class="ru live" id="pivot">Run pivot calibration</button><button id="pabort" hidden>Abort calibration</button></div>
+    <div class="ru-muted">Aborts by itself on a tilt rate &gt; 8°/s (0.1 s mean: a wheel lifting), the heading leaving the swing by 10°, or a lost stream (and then latches the swerve e-stop).</div>
+  </div>
 </div>
 <div class="ru-card" data-panel="job" data-role="telemetry"><b>Job</b> <span id="jobstate" class="ru-pill"></span> <a id="jobraw" class="ru-muted" hidden>recording (.npz)</a><div class="job" id="job">no job yet</div></div>
 <div class="ru-card" data-panel="calibrations" data-role="config"><b>Calibrations</b> <span class="ru-muted">(newest first; 5 kept per type and camera, plus the active one)</span>
@@ -82,7 +91,8 @@ async function loadDesc(){
   const c = DESC.cameras[cam()]; if (!c) return;
   const p = c.pose_in_base;
   $("#reach").textContent = c.reachable ? "reachable · SN " + c.serial : "unreachable"; $("#reach").className = "ru-pill " + (c.reachable ? "ru-ok" : "ru-err");
-  const from = c.from, src = ["nominal"].concat(from.ground ? ["ground " + from.ground] : [], from.yaw ? ["yaw " + from.yaw] : []).join(" + ");
+  const from = c.from, src = ["nominal"].concat(from.ground ? ["ground " + from.ground] : [], from.yaw ? ["yaw " + from.yaw] : [],
+    from.pivot ? ["pivot " + from.pivot] : []).join(" + ");
   $("#pose").innerHTML = [["xyz (m)", p.xyz.map(v => v.toFixed(4)).join(", ")], ["rpy (°)", p.rpy_deg.map(v => v.toFixed(2)).join(", ")],
     ["from", src], ["residuals (°)", from.residual_deg ? from.residual_deg.map(v => v.toFixed(3)).join(", ") : "–"]]
     .map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join("");
@@ -121,7 +131,15 @@ function yawInfo(){ const p = yawParams(), peak = p.amplitude * 2 * Math.PI * p.
   $("#yawinfo").textContent = `peak speed ${peak.toFixed(2)} m/s (max 0.8) · swing 0–${(2 * p.amplitude).toFixed(2)} m · ~${(p.vectors.length * (p.cycles / p.frequency + 2)).toFixed(0)} s`; }
 ["#vecs", "#amp", "#freq", "#cyc"].forEach(s => $(s).oninput = yawInfo); yawInfo();
 $("#yaw").onclick = () => call("calibrate/yaw", yawParams());
-$("#abort").onclick = () => call("jobs/abort", {});
+// ---------- pivot ----------
+function pivParams(){ return {camera: cam(), amplitude: +$("#pamp").value, frequency: +$("#pfreq").value, cycles: +$("#pcyc").value,
+  confirm: $("#pconfirm").checked}; }
+function pivInfo(){ const p = pivParams(), w = 2 * Math.PI * p.frequency;
+  $("#pivinfo").textContent = `peak turn rate ${(p.amplitude * w).toFixed(2)} rad/s (max 0.8) · peak angular acceleration ` +
+    `${(p.amplitude * w * w).toFixed(2)} rad/s² (max 1.2) · heading 0–${(2 * p.amplitude * 180 / Math.PI).toFixed(0)}° · ~${(2 * (p.cycles / p.frequency + 3)).toFixed(0)} s`; }
+["#pamp", "#pfreq", "#pcyc"].forEach(s => $(s).oninput = pivInfo); pivInfo();
+$("#pivot").onclick = () => call("calibrate/pivot", pivParams());
+$("#abort").onclick = $("#pabort").onclick = () => call("jobs/abort", {});
 $("#clear").onclick = () => call("estop/clear", {});
 
 // ---------- calibrations ----------
@@ -145,7 +163,7 @@ const band = RU.stateBand($("#band"));
 RU.sse("events", st => { ST = st; estop.update(st);
   const running = !!(st.job && st.job.state === "running");
   band.update(st, {live: running, liveText: running ? "calibration driving the base" : ""});
-  $("#abort").hidden = !running;
+  $("#abort").hidden = !running; $("#pabort").hidden = !running;
   $("#clear").hidden = !(st.estop && st.estop.latched);
   $("#state").textContent = st.chocked ? "chocked" : st.state; $("#state").className = "ru-pill " + (st.chocked ? "ru-err" : st.state === "ready" ? "ru-ok" : "ru-warn");
   const j = st.job;
@@ -156,6 +174,7 @@ RU.sse("events", st => { ST = st; estop.update(st);
     if (lastJob && lastJob !== j.state && j.state !== "running"){ loadCals(); loadDesc(); } lastJob = j.state; }
   $("#yaw").disabled = st.state !== "ready" || (st.estop && st.estop.latched) || !!st.chocked;
   $("#yaw").title = st.chocked ? "Chocked: an admin removes the chock over SSH" : (st.estop && st.estop.latched) ? "Clear the e-stop first" : "";
+  $("#pivot").disabled = $("#yaw").disabled; $("#pivot").title = $("#yaw").title;
   $("#events").innerHTML = st.events.slice().reverse().map(e => `<div class="${e.level === "error" ? "ru-ev-error" : e.level !== "info" ? "ru-ev-warn" : ""}">${new Date(e.wall * 1000).toLocaleTimeString()} ${e.msg}</div>`).join("");
 });
 loadDesc().then(refreshImg); loadCals(); setInterval(loadDesc, 5000);

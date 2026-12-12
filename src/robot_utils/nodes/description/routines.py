@@ -15,6 +15,14 @@ samples (``solvers.fit_motion_line``); the sign comes from correlating with the 
 measured base acceleration. Safety: limits on amplitude / speed / travel, explicit confirmation,
 abort (stop + disable + release) on yaw rate or heading drift (the robot may be tethered), lease
 loss, e-stop on either node, stalled streams, or an abort request.
+
+Pivot (``run_pivot``): MOVES THE ROBOT (turns it; untethered only). The camera's x, y in the base (ground gives its
+height, pitch and roll, yaw its heading): about each back wheel's contact point in turn, the base swings its heading
+back and forth, theta(t) = A (1 - cos w t), the other wheels on circles around it (the twist v = -omega z x c). The
+camera IMU sees ``a = b + w x (w x r) + alpha x r``: r from the pivot axis to the IMU, b the gravity reaction + bias
+(constant: the heading swing is small, so floor tilt stays in b). Linear in (r, b): least squares over the run, the
+regressors low-passed as the accelerometer (exact for the linear model). Two pivots: two estimates of the IMU's
+position, and their difference must be the known vector between the back wheels (a check of the yaw calibration).
 """
 from __future__ import annotations
 
@@ -102,7 +110,15 @@ class HttpSwerveIO:
         return self.client.control(who)
 
     def command(self, vx: float, vy: float) -> None:
-        self.client.command(vx, vy, 0.0)        # never any rotation (the robot may be tethered)
+        self.client.command(vx, vy, 0.0)        # never any rotation (the yaw routine: the robot may be tethered)
+
+    def twist(self, vx: float, vy: float, omega: float) -> None:
+        """A twist with rotation: only the pivot routine (the robot untethered)."""
+        self.client.command(vx, vy, omega)
+
+    def steer(self, vx: float, vy: float, omega: float) -> None:
+        """Wheels set for the unit twist, drive motors off."""
+        self.client.steer(vx, vy, omega)
 
     def estop(self, reason: str) -> None:
         self.client.estop(reason, "description node")
@@ -490,3 +506,315 @@ def solve_yaw(I: dict, T: dict, windows, vecs, p: YawParams, desc: dict, R_di: n
     raw["swerve_base_vel"] = vel
     raw["windows"] = np.array([[ts, te] for _, ts, te in windows])
     return meta, raw
+
+
+# -- pivot (moves and turns the robot) ---------------------------------------------------------------------------------
+
+# The defaults keep the centre of mass's acceleration far under tipping: the description's mass (41 kg, centre of
+# mass 0.62 m up, 0.085 m ahead of the base centre with the arms hanging; 0.155 m ahead and 0.68 m up with them at
+# ready, 1 cm inside the front wheels' line) pivoting about a back wheel 0.30 m from it. Forward tipping, arms down:
+# g x 0.08 / 0.62 = 1.2 m/s^2; the default peak angular acceleration 0.9 rad/s^2 gives ~0.27 m/s^2 there, half of it
+# forward (~12 %). With the arms at ready the forward margin is ~0.15 m/s^2: run it with the arms down.
+PIVOT_LIMITS = {"amplitude_max": 0.5, "frequency_min": 0.15, "frequency_max": 0.6, "omega_max": 0.8,
+                "alpha_max": 1.2, "cycles_min": 3, "cycles_max": 20,
+                "tilt_rate_abort_dps": 8.0, "tilt_window_s": 0.1, "heading_margin_deg": 10.0,
+                "stream_stall_s": 0.5}
+PIVOTS = ("RL", "RR")            # the back wheels, in turn
+
+
+@dataclass
+class PivotParams:
+    amplitude: float = 0.25            # rad (the heading swings 0 .. 2A about the wheel)
+    frequency: float = 0.3             # Hz
+    cycles: int = 10                   # per pivot (the r error ~ in-band noise / alpha / sqrt(samples): only alpha,
+                                       # capped by tipping, and the run's length help; ~5-9 mm a wheel at 10, estimated
+                                       # from the yaw runs' filtered residual)
+    align_s: float = 0.6               # wheels steered for the pivot (drives off) before each run
+    settle_s: float = 1.0
+    confirm: bool = False
+    accel_lowpass_hz: Optional[float] = None    # None: 3 x frequency (the omega^2 term is at 2 f; the regressors are
+                                                # filtered alike, so attenuation biases nothing: lower = less noise)
+
+    def lowpass_hz(self) -> float:
+        return float(self.accel_lowpass_hz or 3.0 * self.frequency)
+
+
+def validate_pivot(p: PivotParams) -> None:
+    L = PIVOT_LIMITS
+    if not p.confirm:
+        raise ValueError("this routine turns the robot about its back wheels: pass confirm=true (untethered, clear "
+                         "space around it, arms down, e-stop at hand)")
+    if not (0 < p.amplitude <= L["amplitude_max"]):
+        raise ValueError(f"amplitude must be in (0, {L['amplitude_max']}] rad")
+    if not (L["frequency_min"] <= p.frequency <= L["frequency_max"]):
+        raise ValueError(f"frequency must be in [{L['frequency_min']}, {L['frequency_max']}] Hz")
+    w = 2 * math.pi * p.frequency
+    if p.amplitude * w > L["omega_max"]:
+        raise ValueError(f"peak turn rate A·2πf = {p.amplitude * w:.2f} rad/s exceeds {L['omega_max']} rad/s")
+    if p.amplitude * w * w > L["alpha_max"]:
+        raise ValueError(f"peak angular acceleration A·(2πf)² = {p.amplitude * w * w:.2f} rad/s² exceeds "
+                         f"{L['alpha_max']} rad/s² (tipping)")
+    if not (L["cycles_min"] <= p.cycles <= L["cycles_max"]):
+        raise ValueError(f"cycles must be in [{L['cycles_min']}, {L['cycles_max']}]")
+    if not (0 < p.align_s <= 2.0 and 0 <= p.settle_s <= 3.0):
+        raise ValueError("align_s must be in (0, 2] s and settle_s in [0, 3] s")
+
+
+def pivot_points() -> dict:
+    """The back wheels' contact points (base frame, m)."""
+    by = {m.name: m for m in MODULES}
+    return {n: [float(by[n].x), float(by[n].y)] for n in PIVOTS}
+
+
+def run_pivot(cam, swerve, p: PivotParams, *, should_abort: Callable[[], Optional[str]] = lambda: None,
+              progress: Callable[[str], None] = lambda m: None, clock=time.monotonic,
+              sleep=time.sleep) -> tuple[dict, dict]:
+    validate_pivot(p)
+    st = swerve.state()
+    if st.get("state") != "running":
+        raise RuntimeError(f"swerve node is {st.get('state')!r}, not running")
+    if (st.get("estop") or {}).get("latched"):
+        raise RuntimeError("the swerve e-stop is latched")
+    if (st.get("lease") or {}).get("held"):
+        raise RuntimeError(f"the swerve lease is held by {st['lease'].get('holder')!r}")
+    desc = cam.description()
+    pts = pivot_points()
+    stop = threading.Event()
+    imu = _Recorder(cam.imu_rows, "t_sensor", stop, "rec-imu")
+    tick = _Recorder(swerve.tick_rows, "t_tick", stop, "rec-swerve")
+    imu.start()
+    tick.start()
+    L = PIVOT_LIMITS
+    w = 2 * math.pi * p.frequency
+    W = L["tilt_window_s"]
+    windows = []                       # (pivot, t_start, t_end)
+    mon = {"up": None, "bias": None, "heading": 0.0, "idx": 0, "t_last": None, "tail_t": np.zeros(0),
+           "tail_r": np.zeros(0), "tilt_peak": 0.0, "marks": [], "lo": 0.0, "hi": 0.0}
+    margin = L["heading_margin_deg"]
+
+    def monitor() -> Optional[str]:
+        """The heading (bias-corrected yaw rate about gravity, integrated) within the commanded swing ± margin; the
+        tilt rate (the gyro across gravity, mean over W: a wheel lifting) under its limit."""
+        rows = imu.rows
+        while mon["idx"] < len(rows):
+            r = rows[mon["idx"]]
+            mon["idx"] += 1
+            t = r["t_sensor"]
+            if not len(t):
+                continue
+            g = np.column_stack([r["gx"], r["gy"], r["gz"]]) - mon["bias"]
+            yaw = g @ mon["up"]
+            tilt = np.linalg.norm(g - np.outer(yaw, mon["up"]), axis=1)
+            prev = mon["t_last"] if mon["t_last"] is not None else t[0]
+            dt = np.clip(np.diff(np.concatenate([[prev], t])), 0, 0.05)
+            mon["heading"] += float(np.degrees(np.sum(yaw * dt)))
+            mon["t_last"] = t[-1]
+            tt, rr = np.concatenate([mon["tail_t"], t]), np.concatenate([mon["tail_r"], tilt])
+            c = np.concatenate([[0.0], np.cumsum(rr)])
+            i = np.arange(len(tt))
+            lo = np.searchsorted(tt, tt - W, side="left")
+            n0 = len(mon["tail_t"])
+            keep = tt > tt[-1] - W
+            mon["tail_t"], mon["tail_r"] = tt[keep], rr[keep]
+            peak = float(np.degrees(np.max(((c[i + 1] - c[lo]) / (i + 1 - lo))[n0:])))
+            mon["tilt_peak"] = max(mon["tilt_peak"], peak)
+            if peak > L["tilt_rate_abort_dps"]:
+                return f"tilt rate {peak:.1f}°/s (mean over {W * 1000:.0f} ms) > {L['tilt_rate_abort_dps']}°/s: a wheel lifting?"
+        h = mon["heading"]
+        if not (mon["lo"] - margin <= h <= mon["hi"] + margin):
+            return f"heading {h:+.1f}° outside the commanded {mon['lo']:+.1f}..{mon['hi']:+.1f}° ± {margin:g}°"
+        return None
+
+    def mark(label: str):
+        mon["marks"].append((clock(), label))
+        progress(label)
+
+    def recording() -> dict:
+        raw = {f"imu_{k}": v for k, v in imu.table().items()}
+        raw.update({f"swerve_{k}": v for k, v in tick.table().items()})
+        raw["marks_t"] = np.array([m[0] for m in mon["marks"]], float)
+        raw["marks"] = np.array([m[1] for m in mon["marks"]], str)
+        for k in ("up", "bias"):
+            if mon[k] is not None:
+                raw[f"monitor_{k}_imu"] = np.asarray(mon[k], float)
+        raw["monitor_limits"] = np.array(json.dumps(L))
+        return raw
+
+    class _Safety(Aborted):
+        pass
+
+    def check():
+        r = should_abort()
+        if r is not None:
+            raise Aborted(r)
+        now = clock()
+        for rec, nm in ((imu, "camera IMU"), (tick, "swerve")):
+            if rec.error:
+                raise _Safety(f"{nm} stream failed: {rec.error}")
+            if rec.last is None or now - rec.last > L["stream_stall_s"]:
+                raise _Safety(f"{nm} stream stalled")
+        r = monitor()
+        if r is not None:
+            raise _Safety(r)
+
+    def hold(seconds: float, send):
+        end = clock() + seconds
+        while clock() < end:
+            check()
+            send()
+            sleep(0.02)
+
+    try:
+        progress("waiting for the streams")
+        t0 = clock()
+        while (imu.last is None or tick.last is None) and clock() - t0 < 5.0:
+            sleep(0.05)
+        if imu.last is None or tick.last is None:
+            raise RuntimeError("no data from " + ("the camera IMU" if imu.last is None else "the swerve node"))
+        sleep(0.5)                                   # still: gravity and gyro-bias reference
+        tab = imu.table()
+        g = np.column_stack([tab["ax"], tab["ay"], tab["az"]]).mean(0)
+        mon["up"] = g / np.linalg.norm(g)
+        mon["bias"] = np.column_stack([tab["gx"], tab["gy"], tab["gz"]]).mean(0)
+        if np.degrees(np.linalg.norm(mon["bias"])) > 2.0:
+            raise RuntimeError(f"the robot is not still before the run: gyro reads "
+                               f"{np.degrees(np.linalg.norm(mon['bias'])):.1f}°/s")
+        mon["idx"] = len(imu.rows)
+        swing = math.degrees(2 * p.amplitude)
+        with swerve.control("description node: pivot calibration"):
+            for i, name in enumerate(PIVOTS):
+                cx, cy = pts[name]
+                h0 = mon["heading"]
+                mon["lo"], mon["hi"] = h0, h0
+                mark(f"pivot {i + 1}/{len(PIVOTS)} about {name} ({cx:+.3f}, {cy:+.3f}): steering the wheels")
+                hold(p.align_s, lambda: swerve.steer(cy, -cx, 1.0))
+                hold(p.settle_s, lambda: swerve.twist(0.0, 0.0, 0.0))
+                mark(f"pivot {i + 1}/{len(PIVOTS)} about {name}: {p.cycles} cycles at {p.frequency} Hz, "
+                     f"heading 0..{swing:.0f}°")
+                mon["hi"] = h0 + swing
+                ts = clock()
+                te = ts + p.cycles / p.frequency
+                while (now := clock()) < te:
+                    check()
+                    om = p.amplitude * w * math.sin(w * (now - ts))
+                    swerve.twist(om * cy, -om * cx, om)
+                    sleep(0.02)
+                hold(p.settle_s, lambda: swerve.twist(0.0, 0.0, 0.0))
+                windows.append((name, ts, te))
+                mark(f"pivot {i + 1}/{len(PIVOTS)} about {name}: done (heading {mon['heading'] - h0:+.1f}°, "
+                     f"peak tilt rate {mon['tilt_peak']:.1f}°/s)")
+        progress("solving")
+    except Aborted as e:
+        if isinstance(e, _Safety):
+            try:
+                swerve.estop(f"description node safety abort: {e}")
+            except Exception:
+                pass
+            e2 = Aborted(f"safety abort (swerve e-stop latched): {e}")
+        else:
+            e2 = Aborted(str(e))
+        stop.set()
+        mark(f"aborted: {e}")
+        e2.raw = recording()
+        raise e2 from None
+    finally:
+        stop.set()
+    return solve_pivot(imu.table(), tick.table(), windows, p, desc, mon["bias"], mon["up"])
+
+
+def _skew(v: np.ndarray) -> np.ndarray:
+    """(N, 3) -> (N, 3, 3) cross-product matrices."""
+    z = np.zeros(len(v))
+    return np.stack([np.stack([z, -v[:, 2], v[:, 1]], -1), np.stack([v[:, 2], z, -v[:, 0]], -1),
+                     np.stack([-v[:, 1], v[:, 0], z], -1)], 1)
+
+
+def fit_lever(t: np.ndarray, acc: np.ndarray, gyro: np.ndarray, t0: float, t1: float, fc: float,
+              rate_hz: float = 1000.0) -> dict:
+    """Least squares of ``a = b + w x (w x r) + alpha x r`` over ``t0..t1`` (IMU frame): r (the IMU from the rotation
+    axis, the part across the axis: along it is unobservable) and b. Everything is first resampled onto a uniform
+    grid (the filters work in samples: on batched, unevenly spaced stamps the derivative came out 12 % high); the
+    gyro is smoothed (10 Hz) for alpha; every regressor and the accelerometer are then low-passed at ``fc`` alike
+    (vibration out, the model exact)."""
+    tu = np.arange(t[0], t[-1], 1.0 / rate_hz)
+    acc = np.column_stack([np.interp(tu, t, acc[:, k]) for k in range(3)])
+    gyro = np.column_stack([np.interp(tu, t, gyro[:, k]) for k in range(3)])
+    t = tu
+    sel = (t >= t0) & (t <= t1)
+    gs = lowpass(gyro, t, 10.0)
+    al = np.gradient(gs, t, axis=0)
+    S = _skew(gs)
+    M = np.einsum("nij,njk->nik", S, S) + _skew(al)         # a - b = M r (einsum: matmul warns spuriously on macOS)
+    M_lp = lowpass(M.reshape(len(t), 9), t, fc).reshape(-1, 3, 3)[sel]
+    A_lp = lowpass(acc, t, fc)[sel]
+    n = len(A_lp)
+    X = np.concatenate([M_lp, np.broadcast_to(np.eye(3), (n, 3, 3))], axis=2).reshape(3 * n, 6)
+    sol, *_ = np.linalg.lstsq(X, A_lp.reshape(-1), rcond=None)
+    r, b = sol[:3], sol[3:]
+    res = A_lp.reshape(-1) - np.einsum("ij,j->i", X, sol)
+    u = np.linalg.svd(gs[sel], full_matrices=False)[2][0]   # the rotation axis (principal direction of omega)
+    r_across = r - (r @ u) * u
+    signal = np.einsum("nij,j->ni", M_lp, r_across)
+    return {"r_imu": r_across.tolist(), "axis_imu": u.tolist(), "b_imu": b.tolist(), "n": int(n),
+            "residual_rms": float(np.sqrt(np.mean(res ** 2))),
+            "signal_rms": float(np.sqrt(np.mean((signal ** 2).sum(1)))),
+            "vibration_rms": float(np.sqrt(np.mean(((acc[sel] - lowpass(acc, t, fc)[sel]) ** 2).sum(1))))}
+
+
+def solve_pivot(I: dict, T: dict, windows, p: PivotParams, desc: dict, bias: Optional[np.ndarray],
+                up_imu: Optional[np.ndarray]) -> tuple[dict, dict]:
+    """Fit each pivot's window (the first and last half cycle left out); returns (meta, raw). The IMU's position in
+    the base needs the camera's rotation: the node composes it with the active ground and yaw calibrations
+    (``pivot_xy``)."""
+    half = 0.5 / p.frequency
+    fc = p.lowpass_hz()
+    order = np.argsort(I["t_sensor"], kind="stable")
+    I = {k: np.asarray(v)[order] for k, v in I.items()}
+    t = I["t_sensor"]
+    acc = np.column_stack([I["ax"], I["ay"], I["az"]])
+    gyro = np.column_stack([I["gx"], I["gy"], I["gz"]]) - (0 if bias is None else np.asarray(bias))
+    pts = pivot_points()
+    per = []
+    for name, ts, te in windows:
+        per.append({"pivot": name, "point_base": pts[name], "t_start": float(ts), "t_end": float(te),
+                    **fit_lever(t, acc, gyro, ts + half, te - half, fc)})
+    imu = (desc.get("frames") or {}).get("imu") or {}
+    meta = {"params": dict(p.__dict__), "pivots": per, "accel_lowpass_hz": fc, "limits": PIVOT_LIMITS,
+            "imu_in_depth": {"rotation": imu.get("rotation", np.eye(3).tolist()),
+                             "translation": imu.get("translation", [0.0, 0.0, 0.0])},
+            "gravity_up_imu": None if up_imu is None else np.asarray(up_imu, float).tolist(),
+            "camera": desc, "version": __version__,
+            "summary": ", ".join(f"{x['pivot']}: |r| {np.linalg.norm(x['r_imu']):.3f} m, residual "
+                                 f"{x['residual_rms']:.3f} / signal {x['signal_rms']:.3f} m/s²" for x in per)}
+    raw = {f"imu_{k}": v for k, v in I.items()}
+    raw.update({f"swerve_{k}": T[k] for k in ("t_tick", "cmd_vx", "cmd_vy", "cmd_omega") if k in T})
+    raw["windows"] = np.array([[ts, te] for _, ts, te in windows])
+    raw["window_pivots"] = np.array([n for n, _, _ in windows], str)
+    if bias is not None:
+        raw["gyro_bias_imu"] = np.asarray(bias, float)
+    return meta, raw
+
+
+def pivot_xy(meta: dict, R_base_depth: np.ndarray) -> dict:
+    """The camera's x, y in the base from a pivot record and the camera's rotation (base <- depth_optical): each pivot
+    gives the IMU at ``c + R r``; depth_optical is the IMU minus its offset in the camera. Checks: the two estimates'
+    spread, and their r difference against the known vector between the wheels (length, angle: the yaw calibration)."""
+    R_di = np.asarray(meta["imu_in_depth"]["rotation"], float)
+    t_di = np.asarray(meta["imu_in_depth"]["translation"], float)
+    R = R_base_depth @ R_di                                        # base <- imu
+    est, rb = [], []
+    for x in meta["pivots"]:
+        r_b = R @ np.asarray(x["r_imu"], float)
+        rb.append(r_b)
+        imu_b = np.array([*x["point_base"], 0.0]) + r_b
+        est.append((imu_b - R_base_depth @ t_di)[:2])
+    xy = np.mean(est, axis=0)
+    out = {"xy": [round(float(v), 5) for v in xy], "estimates": [[round(float(v), 5) for v in e] for e in est]}
+    if len(est) == 2:
+        out["spread_m"] = round(float(np.linalg.norm(est[0] - est[1])), 5)
+        d_known = np.subtract(meta["pivots"][1]["point_base"], meta["pivots"][0]["point_base"])
+        d_meas = (rb[0] - rb[1])[:2]                                # r_i = imu - c_i: r0 - r1 = c1 - c0
+        out["wheel_vector_length_error_m"] = round(float(np.linalg.norm(d_meas) - np.linalg.norm(d_known)), 5)
+        ang = math.degrees(math.atan2(d_meas[1], d_meas[0]) - math.atan2(d_known[1], d_known[0]))
+        out["wheel_vector_angle_error_deg"] = round((ang + 180.0) % 360.0 - 180.0, 3)
+    return out

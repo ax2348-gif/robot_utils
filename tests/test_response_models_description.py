@@ -218,6 +218,16 @@ def test_every_json_endpoint_is_typed_and_lossless(api, tmp_locks_dir):
     wait_for(lambda: client.get(f"/jobs/{j['id']}").json()["raw"])   # saved just after the state turns aborted
     j = call("GET", f"/jobs/{j['id']}", route="/jobs/{jid}")
     assert j["state"] == "aborted" and j["result"] is None and j["raw"] == f"jobs/{j['id']}/raw.npz"
+    # pivot: a short run on the simulated base (the fake IMU feels nothing: refused by the gate, the shapes count)
+    j = call("POST", "/calibrate/pivot", json={"amplitude": 0.1, "frequency": 0.5, "cycles": 3, "confirm": True})
+    assert j["kind"] == "pivot" and j["params"]["camera"] == "camera"
+    j = job_done(client, j["id"], 60)
+    assert j["state"] == "done", j
+    j = call("GET", f"/jobs/{j['id']}", route="/jobs/{jid}")
+    assert [p["pivot"] for p in j["result"]["pivots"]] == ["RL", "RR"] and not j["result"]["activated"]
+    c = call("GET", "/calibrations", params={"type": "pivot"})[0]
+    rec = call("GET", f"/calibrations/pivot/{c['serial']}/{c['id']}", route="/calibrations/{kind}/{serial}/{cid}")
+    assert rec["type"] == "pivot" and rec["imu_in_depth"]["rotation"]
     assert call("POST", "/estop", json={"reason": "test", "source": "pytest"})["latched"]
     st = call("GET", "/state")                                          # e-stop latched
     assert st["estop"]["latched"]

@@ -13,7 +13,7 @@ from ..common.server import (EStopCleared, EStopState, EStopTriggered, Event, Lo
                              add_page_routes, node_meta, setup_app, sse)
 from . import __version__
 from .node import DescriptionNode
-from .routines import LIMITS, GroundParams, YawParams
+from .routines import LIMITS, PIVOT_LIMITS, GroundParams, PivotParams, YawParams
 from .store import TYPES
 
 TAGS = [
@@ -61,6 +61,20 @@ class YawIn(BaseModel):
                                                                "frequency": 1.2, "cycles": 6, "confirm": True}]})
 
 
+class PivotIn(BaseModel):
+    camera: str = Field("camera", description="Camera name in the robot description (a key of GET /description "
+                                              "`cameras`).")
+    amplitude: float = Field(0.25, gt=0, le=PIVOT_LIMITS["amplitude_max"],
+                             description="rad; the heading swings 0..2A about each back wheel.")
+    frequency: float = Field(0.3, ge=PIVOT_LIMITS["frequency_min"], le=PIVOT_LIMITS["frequency_max"], description="Hz")
+    cycles: int = Field(10, ge=PIVOT_LIMITS["cycles_min"], le=PIVOT_LIMITS["cycles_max"], description="Sine periods per wheel.")
+    accel_lowpass_hz: Optional[float] = Field(None, gt=0, le=50, description="Low-pass of the accelerometer and the "
+                                              "fit's regressors (default 3 × frequency).")
+    confirm: bool = Field(False, description="Must be true: this turns the robot.")
+    activate: bool = Field(True, description="Activate the new record if it passes the quality gate.")
+    model_config = ConfigDict(json_schema_extra={"examples": [{"confirm": True}]})
+
+
 class ResolveIn(BaseModel):
     accel_lowpass_hz: Optional[float] = Field(None, gt=0, le=50, description="Default 2 × the run's frequency.")
     activate: bool = Field(True, description="Activate the new record if it passes the quality gate.")
@@ -96,10 +110,11 @@ class Pose(BaseModel):
 
 class PoseSource(BaseModel):
     """How a camera's depth_optical pose was composed (node.compose_camera). Keys are absent when unused."""
-    nominal: bool = Field(description="Always true: x and y always come from the nominal pose, and anything not "
-                                      "calibrated.")
+    nominal: bool = Field(description="Always true: anything not calibrated comes from the nominal pose (x and y "
+                                      "unless a pivot calibration is active).")
     ground: Optional[str] = Field(None, description="Id of the active ground calibration used (roll, pitch, height).")
     yaw: Optional[str] = Field(None, description="Id of the active yaw calibration used (yaw).")
+    pivot: Optional[str] = Field(None, description="Id of the active pivot calibration used (x, y).")
     residual_deg: Optional[list[float]] = Field(None, description="deg, Wahba residual of each calibration vector pair "
                                                                   "(ground normal first, then each yaw vector); "
                                                                   "present with any calibration.")
@@ -339,6 +354,46 @@ class YawParamsOut(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+class PivotParamsOut(BaseModel):
+    """Pivot run parameters (routines.PivotParams; `camera` only in a job's params)."""
+    camera: Optional[str] = Field(None, description="Camera name.")
+    amplitude: float = Field(description="rad; the heading swings 0..2A about each back wheel.")
+    frequency: float = Field(description="Hz.")
+    cycles: int = Field(description="Sine periods per wheel.")
+    align_s: float = Field(description="s the wheels are steered for the pivot (drives off) first.")
+    settle_s: float = Field(description="s stopped before and after each run.")
+    confirm: bool = Field(description="Always true (the routine refuses to drive without it).")
+    accel_lowpass_hz: Optional[float] = Field(None, description="Hz; null = 3 × frequency.")
+    model_config = ConfigDict(extra="allow")
+
+
+class PivotFit(BaseModel):
+    """One back wheel's lever-arm fit (routines.fit_lever)."""
+    pivot: str = Field(description="The wheel pivoted about (RL, RR).")
+    point_base: list[float] = Field(description="m, its contact point [x, y] in the base frame.")
+    t_start: float = Field(description="s, start of the swing (this machine's time.monotonic()).")
+    t_end: float = Field(description="s, its end.")
+    r_imu: list[float] = Field(description="m, IMU frame: the IMU from the rotation axis (across the axis).")
+    axis_imu: list[float] = Field(description="Unit rotation axis in the IMU frame (the gyro's principal direction).")
+    b_imu: list[float] = Field(description="m/s², the fit's constant: gravity reaction + accelerometer bias, IMU frame.")
+    n: int = Field(description="Samples fitted (1 kHz resampled; the run minus half a period at each end).")
+    residual_rms: float = Field(description="m/s², rms of what the model leaves (low-passed).")
+    signal_rms: float = Field(description="m/s², rms of the modelled centripetal + tangential acceleration.")
+    vibration_rms: float = Field(description="m/s², rms of what the low-pass removed.")
+    model_config = ConfigDict(extra="allow")
+
+
+class PivotChecks(BaseModel):
+    xy: list[float] = Field(description="m, the camera's (depth_optical) x, y in the base: the mean of the wheels'.")
+    estimates: list[list[float]] = Field(description="m, each wheel's estimate of it.")
+    spread_m: Optional[float] = Field(None, description="m between the two estimates.")
+    wheel_vector_length_error_m: Optional[float] = Field(None, description="m, measured minus known distance between "
+                                                                           "the back wheels.")
+    wheel_vector_angle_error_deg: Optional[float] = Field(None, description="deg, measured minus known direction "
+                                                                            "between them (checks the yaw calibration).")
+    rotation_from: dict[str, str] = Field(description="The active calibrations whose rotation turned it into the base.")
+
+
 class _ResultCore(BaseModel):
     id: str = Field(description="Id of the saved calibration record (`YYYYmmdd-HHMMSS`, `-n` if taken).")
     serial: str = Field(description="Camera serial the record is filed under.")
@@ -359,6 +414,13 @@ class YawResult(_ResultCore):
     checks: YawChecks = Field(description=_CHECKS_DOC)
     accel_lowpass_hz: Optional[float] = Field(description="Hz, the accelerometer low-pass used.")
     vectors: list[YawVectorResult] = Field(description="One fit per vector, in the order of `params.vectors`.")
+
+
+class PivotResult(_ResultCore):
+    """A finished pivot job's result."""
+    checks: PivotChecks
+    accel_lowpass_hz: float = Field(description="Hz, the low-pass used.")
+    pivots: list[PivotFit] = Field(description="One fit per back wheel.")
 
 
 class _JobCore(BaseModel):
@@ -386,7 +448,13 @@ class YawJob(_JobCore):
     result: Optional[YawResult] = Field(description="Set once done; null otherwise.")
 
 
-JobInfo = Annotated[Union[GroundJob, YawJob], Field(discriminator="kind")]
+class PivotJob(_JobCore):
+    kind: Literal["pivot"] = Field(description="`pivot`.")
+    params: PivotParamsOut
+    result: Optional[PivotResult] = Field(description="Set once done; null otherwise.")
+
+
+JobInfo = Annotated[Union[GroundJob, YawJob, PivotJob], Field(discriminator="kind")]
 
 
 class Job(RootModel[JobInfo]):
@@ -541,14 +609,43 @@ class YawRecord(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
-class CalibrationRecord(RootModel[Annotated[Union[GroundRecord, YawRecord], Field(discriminator="type")]]):
-    """One calibration record (meta.json): a GroundRecord or a YawRecord, by `type`."""
+class ImuInDepth(BaseModel):
+    rotation: list[list[float]] = Field(description="depth_optical <- imu (3 x 3).")
+    translation: list[float] = Field(description="m, the IMU's origin in depth_optical.")
+
+
+class PivotRecord(BaseModel):
+    """A pivot calibration record (meta.json; key order as stored). Unknown keys are passed through."""
+    params: Optional[PivotParamsOut] = Field(None, description="The run's parameters.")
+    pivots: Optional[list[PivotFit]] = Field(None, description="One fit per back wheel.")
+    accel_lowpass_hz: Optional[float] = Field(None, description="Hz, the low-pass used.")
+    limits: Optional[dict[str, Union[int, float]]] = Field(None, description="The routine's safety limits at the time "
+                                                                 "(routines.PIVOT_LIMITS).")
+    imu_in_depth: Optional[ImuInDepth] = Field(None, description="The IMU's pose in depth_optical at the time.")
+    gravity_up_imu: Optional[list[float]] = Field(None, description="Unit gravity reaction (up) in the IMU frame, "
+                                                                    "from the still window before the run.")
+    camera: Optional[CameraSnapshot] = Field(None, description=_REC["camera"])
+    version: Optional[str] = Field(None, description=_REC["version"])
+    summary: Optional[str] = Field(None, description=_REC["summary"])
+    checks: Optional[PivotChecks] = Field(None, description="The x, y and checks with the rotation at save time "
+                                                            "(the camera pose recomposes them with the active one).")
+    quality: Optional[Quality] = Field(None, description=_REC["quality"])
+    camera_name: Optional[str] = Field(None, description=_REC["camera_name"])
+    id: str = Field(description=_REC["id"])
+    type: Literal["pivot"] = Field(description="`pivot`.")
+    serial: str = Field(description=_REC["serial"])
+    t_saved: float = Field(description=_REC["t_saved"])
+    model_config = ConfigDict(extra="allow")
+
+
+class CalibrationRecord(RootModel[Annotated[Union[GroundRecord, YawRecord, PivotRecord], Field(discriminator="type")]]):
+    """One calibration record (meta.json): a GroundRecord, YawRecord or PivotRecord, by `type`."""
 
 
 _ACTIVE_DOC = "Active calibrations: camera serial -> {type -> calibration id}."
 
 
-class ActiveMap(RootModel[dict[str, dict[Literal["ground", "yaw"], str]]]):
+class ActiveMap(RootModel[dict[str, dict[Literal["ground", "yaw", "pivot"], str]]]):
     """Active calibrations (active.json): camera serial -> {type (`ground` | `yaw`) -> calibration id}. A type
     with no active record is absent; a camera with none may map to {}."""
 
@@ -958,6 +1055,21 @@ def create_app(node: DescriptionNode, start: bool = True) -> FastAPI:
             return node.start_yaw(body.camera, YawParams(body.vectors, body.amplitude, body.frequency, body.cycles,
                                                          confirm=body.confirm, accel_lowpass_hz=body.accel_lowpass_hz),
                                   body.activate)
+        except (KeyError, RuntimeError, ValueError) as e:
+            raise bad(e, 409 if isinstance(e, RuntimeError) else 400)
+
+    @app.post("/calibrate/pivot", response_model=PivotJob, response_model_exclude_unset=True, tags=["calibration"],
+              summary="Camera x, y calibration: TURNS THE ROBOT about each back wheel; starts a job")
+    async def calibrate_pivot(body: PivotIn = PivotIn()):
+        """Swings the heading back and forth about each back wheel in turn (untethered, arms down) while recording
+        the camera IMU; the centripetal and tangential accelerations give the IMU's lever arm, the active ground and
+        yaw calibrations turn it into the base. Aborts on a tilt rate > 8°/s (0.1 s mean: a wheel lifting), the
+        heading leaving the commanded swing by 10°, lost streams, or `POST /estop` / `POST /jobs/abort`. Limits:
+        amplitude ≤ 0.5 rad, peak turn rate ≤ 0.8 rad/s, peak angular acceleration ≤ 1.2 rad/s²."""
+        try:
+            return node.start_pivot(body.camera, PivotParams(body.amplitude, body.frequency, body.cycles,
+                                                             confirm=body.confirm, accel_lowpass_hz=body.accel_lowpass_hz),
+                                    body.activate)
         except (KeyError, RuntimeError, ValueError) as e:
             raise bad(e, 409 if isinstance(e, RuntimeError) else 400)
 
