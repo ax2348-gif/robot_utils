@@ -21,6 +21,15 @@ docs/plans/agent_node_v1.md. On top of agent_nav's design (below):
   sign): nothing changes; otherwise pose_servo `/align` with that unit translation twist (drives
   coasting), waiting ≤ 1 s for `aligned`. Only an idle base, enabled here. The reply's `align` has
   `arms` (each moving arm's `travel_m`, `duration_s`, `v_xy`) and `mean_v_xy` on a robot with several.
+- **The arms are not obstacles.** Depth points inside an arm's boxes (from its `GET /geometry`, grown 4 cm for the
+  calibration) are the robot itself: a snapshot keeps the arms' boxes at capture and its path checks leave those
+  points out (`check.own_points_excluded`); the reflex masks them with boxes the arm thread re-reads every 0.5 s while
+  the base moves (and fresh at each goal), and uses no mask when they are over 2 s old (fail safe). Only as good as the
+  camera and arm-mount calibration: an arm's points outside its grown boxes still count. The swept footprint is still
+  the base's alone: the guide has the arms `home`d to drive.
+- **Alignment waits for the wheels.** pose_servo's `align.aligned` counts only once the swerve reports the new steer
+  twist (right after a new `/align` its rows still carried the previous one, already matched: re-alignments read
+  aligned at once and the arm moved while the wheels turned; 2026-12-12).
 - **Stop reflex: force / opt-in.** The human's `POST /reflex?force=` (default on) arms it for every
   goal; with it off, a goal's `reflex: true` arms it.
 - **`since_last_call`** first in every agent reply (not the human's): the robot turns of the

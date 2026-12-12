@@ -125,6 +125,7 @@ class Cloud:
     def __init__(self, depth_mm: np.ndarray, cam: Camera, T_bc: Optional[np.ndarray],
                  pose: Optional[tuple[float, float, float]]):
         self.cam, self.T_bc, self.pose = cam, T_bc, pose
+        self.own: Optional[np.ndarray] = None               # (H, W) the robot's own arms (own_mask): never obstacles
         z = depth_mm.astype(np.float64) / 1000.0
         z[(z <= 0) | (z > MAX_RANGE)] = np.nan
         self.z = z                                          # (H, W) m, NaN = no depth
@@ -470,9 +471,13 @@ def path_check(cloud: Cloud, start: tuple, goal: tuple, margin: float = FOOT_MAR
     if not clouds:
         return {"checked": False, "warnings": ["cannot check the path: no calibrated camera pose or no pose"]}
     Ws, pix = [], []                     # pix: per cloud, the (H, W) mask of its obstacle pixels (in W's order)
+    n_own = 0
     for c in clouds:
         P = c.p_b
         m = np.isfinite(c.z) & (P[..., 2] > OBST_Z[0]) & (P[..., 2] < OBST_Z[1])
+        if c.own is not None:
+            n_own += int((m & c.own).sum())
+            m &= ~c.own                                  # the robot's own arms
         pix.append(m)
         if m.any():
             Ws.append(c.to_world(P[m])[:, :2])
@@ -510,7 +515,7 @@ def path_check(cloud: Cloud, start: tuple, goal: tuple, margin: float = FOOT_MAR
            "obstacle_points_in_path": n_in,
            "min_clearance_m": None if not len(W) else round(float(clear.min()), 3),
            "verified_fraction": None if in_place else round(cov, 3),
-           "snapshots_used": len(clouds), "warnings": []}
+           "snapshots_used": len(clouds), "own_points_excluded": n_own, "warnings": []}
     if n_in:
         idx = np.where(inside)[0]
         near = idx[np.argsort(clear[idx])[:5]]
@@ -1026,7 +1031,8 @@ def robot_diagram(cam: Camera, T_bc: np.ndarray, wheels: Sequence[dict], facts: 
 # The robot drawn into a snapshot (planning: where a base pose + arm configuration would put it)
 
 BODY_COLOR = (0, 220, 255)          # cyan: the base
-ARM_COLOR = (255, 150, 0)           # orange: the arm
+ARM_COLOR = (255, 150, 0)           # orange: the arm (the first arm)
+ARM_COLORS = (ARM_COLOR, (170, 90, 255))   # several arms: orange, violet
 TIP_COLOR = (255, 40, 200)          # magenta: the fingertips
 _EDGES = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
 FOV_TAN = (1.0, 0.8)                # |x/z|, |y/z| drawn: just past the camera's view (about 0.88 x 0.66)
@@ -1052,6 +1058,25 @@ def box_corners(b: dict) -> np.ndarray:
 def place(b: dict, R: np.ndarray, t: np.ndarray) -> dict:
     """A box moved by the rigid transform (R, t)."""
     return {**b, "center": R @ np.asarray(b["center"]) + t, "axes": R @ np.asarray(b["axes"])}
+
+
+OWN_MARGIN = 0.04   # m added on every side of the arms' boxes before their points are taken as the robot itself: the
+                    # camera and arm-mount placements are only as good as their calibration
+
+
+@_quiet
+def own_mask(P: np.ndarray, boxes: list[dict], grow: float = OWN_MARGIN) -> Optional[np.ndarray]:
+    """(H, W) mask of the base-frame points ``P`` (H, W, 3; NaN where no depth) inside any of the robot's own arm boxes
+    (base frame: center, axes, size), each grown by ``grow``; None without boxes."""
+    if not boxes:
+        return None
+    flat = P.reshape(-1, 3)
+    m = np.zeros(len(flat), bool)
+    ok = np.isfinite(flat).all(1)
+    for b in boxes:
+        L = (flat[ok] - np.asarray(b["center"])) @ np.asarray(b["axes"])
+        m[np.where(ok)[0]] |= (np.abs(L) <= np.asarray(b["size"]) / 2 + grow).all(1)
+    return m.reshape(P.shape[:-1])
 
 
 @_quiet

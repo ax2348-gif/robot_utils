@@ -117,12 +117,18 @@ class EnableOut(Reply):
                                                                     "by name (`arm` is the first's).")
 
 
+class ArmDisabled(BaseModel):
+    enabled: bool = Field(description="Always false: its motors are off (it hangs under gravity) and its lease released.")
+    error: Optional[str] = Field(None, description="Why disabling it or releasing its lease failed.")
+
+
 class DisableOut(Reply):
     enabled: bool = Field(description="Always false.")
     latched: bool = Field(description="The human operator holds it (disabled or e-stopped on the page): the agent "
                                       "cannot enable until they release it.")
     arm_error: Optional[str] = Field(None, description="Disabling the arm or releasing its lease failed (it is forgotten "
                                                        "here either way).")
+    arms: Optional[dict[str, ArmDisabled]] = Field(None, description="Several arms: each arm's part, by name.")
 
 
 class Released(BaseModel):
@@ -409,6 +415,9 @@ class PathCheck(BaseModel):
     verified_fraction: Optional[float] = Field(None, description="Fraction (0..1) of the swept area seen; null for a "
                                                                  "turn in place.")
     snapshots_used: Optional[int] = Field(None, description="Snapshots whose points were used.")
+    own_points_excluded: Optional[int] = Field(None, description="Points 0.04-1.6 m above the floor left out as the "
+                                                                 "robot's own arms (inside their boxes at capture, "
+                                                                 "grown 4 cm for the calibration).")
     warnings: list[str] = Field(description="OBSTACLE / tight / UNVERIFIED / STALE / UNCHECKED, for the agent to "
                                             "weigh.")
     nearest_in_path_world: Optional[list[list[float]]] = Field(None, description="Up to 5 obstacle points [x, y] m "

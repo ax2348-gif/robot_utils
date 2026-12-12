@@ -162,3 +162,35 @@ def test_cartesian_moves_plan_on_the_7dof_arm_from_ready():
     assert max(d["end_err_m"]) < 1e-3
     # with the rest posture (the teleop's elbow rule) the joints end nearer the rest pose than without it
     assert d["elbow"] and all(x < 0 for x in d["toward_rest"]), d["toward_rest"]
+
+
+def test_the_arms_own_points_are_not_obstacles():
+    """A point cloud with an "arm" box ahead: inside the (grown) box it is the robot, left out of the path check."""
+    from robot_utils.nodes.agent_interface import geometry as G
+    from robot_utils.nodes.agent_interface.sim import CALIBRATION
+    cam = G.Camera.from_calibration(CALIBRATION)
+    T_bc = np.array(CALIBRATION["base_to_color"])
+    depth = np.zeros((cam.height, cam.width), np.uint16)
+    cl = G.Cloud(depth, cam, T_bc, (0.0, 0.0, 0.0))
+    # a fake obstacle cloud: points straight ahead at 0.5 m, 0.8 m up (where a forearm would be)
+    P = np.full((cam.height, cam.width, 3), np.nan)
+    P[:20, :20] = [0.45, 0.0, 0.8]
+    cl._p_b, cl.z = P, np.where(np.isfinite(P[..., 0]), 1.0, np.nan)
+    chk = G.path_check(cl, (0, 0, 0), (0.6, 0, 0))
+    assert chk["obstacle_points_in_path"] == 400 and chk["own_points_excluded"] == 0
+    box = {"center": np.array([0.47, 0.0, 0.8]), "axes": np.eye(3), "size": np.array([0.02, 0.05, 0.05])}
+    cl.own = G.own_mask(P, [box])                     # 2 cm off the box: inside its 4 cm growth
+    chk = G.path_check(cl, (0, 0, 0), (0.6, 0, 0))
+    assert chk["obstacle_points_in_path"] == 0 and chk["own_points_excluded"] == 400
+    assert G.own_mask(P, []) is None
+
+
+def test_disable_reports_each_arm(nav):
+    n, f = nav()
+    released = []
+    n._call = lambda *a, **k: {}
+    n._arm_release = lambda arm=None: released.append(arm) or ("lease gone" if arm == "arm_right" else None)
+    out = n.disable("agent")
+    assert released == ["arm_left", "arm_right"]
+    assert out["arms"] == {"arm_left": {"enabled": False}, "arm_right": {"enabled": False, "error": "lease gone"}}
+    assert out["arm_error"] == "arm_right: lease gone"

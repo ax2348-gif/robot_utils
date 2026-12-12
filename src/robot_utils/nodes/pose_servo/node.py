@@ -237,15 +237,17 @@ class PoseServoNode:
                     self._est_row({n: float(r[n]) for n in names}, offset, now)
             elif key == "swerve" and len(rows):
                 r = rows[-1]
-                steer_err = None
+                steer_err, steer_tw = None, None
                 if "steer_vx" in names and math.isfinite(float(r["steer_vx"])):   # steer-only in force: how far off
+                    steer_tw = (float(r["steer_vx"]), float(r["steer_vy"]),
+                                float(r["steer_omega"]) if "steer_omega" in names else 0.0)
                     errs = [abs(math.remainder(float(r[f"{m.name}_steer_angle"]) - float(r[f"{m.name}_steer_sp"]), 2 * math.pi))
                             for m in MODULES if f"{m.name}_steer_sp" in names]
                     steer_err = max(errs) if errs and all(math.isfinite(e) for e in errs) else None
                 with self.lock:
                     self.sw = {"t": float(r["t_tick"]) - offset, "enabled": float(r["enabled"]),
                                "estop": float(r["estop"]), "lease_id": float(r["lease_id"]), "rx": now,
-                               "steer_err": steer_err}
+                               "steer_err": steer_err, "steer_twist": steer_tw}
 
     def _est_row(self, row: dict, offset: float, now: float):
         row["t"] -= offset
@@ -438,6 +440,11 @@ class PoseServoNode:
     def align_state_locked(self) -> dict:
         sw = self.sw or {}
         err = sw.get("steer_err") if self.align is not None else None
+        # only once the swerve reports this alignment's steer twist: right after a new /align its rows still carry
+        # the previous one, which the wheels already match (2026-12-12: re-alignments read aligned at once, so the
+        # agent's arm moved while the wheels were still turning)
+        if err is not None and not _same_direction(sw.get("steer_twist"), self.align):
+            err = None
         return {"twist": list(self.align) if self.align is not None else None,
                 "aligned": bool(self.align is not None and err is not None and err < ALIGN_TOL),
                 "steer_err_deg": None if err is None else round(math.degrees(err), 2),
@@ -703,3 +710,14 @@ class PoseServoNode:
                 "latest": latest,
                 "events": self.events.list()[-30:],
             }
+
+
+def _same_direction(a, b, tol: float = 1e-3) -> bool:
+    """Two twists (vx, vy, omega) in the same direction (scale free); False if either is missing."""
+    if a is None or b is None:
+        return False
+    a, b = [float(x) for x in a], [float(x) for x in b]
+    na, nb = math.sqrt(sum(x * x for x in a)), math.sqrt(sum(x * x for x in b))
+    if na < 1e-9 or nb < 1e-9:
+        return False
+    return sum(x * y for x, y in zip(a, b)) / (na * nb) > 1.0 - tol

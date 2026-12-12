@@ -143,6 +143,10 @@ def test_align_holds_wheels_for_a_unit_twist_with_drives_coasting(stack):
     assert sw["steer_omega"] == 1.0 and sw["motors_enabled"] == 1
     for name in ("FL", "FR", "RR", "RL"):
         assert _m.isnan(sw[f"{name}_drive_sp"]) if sw[f"{name}_drive_sp"] is not None else True
+    # a new direction is not aligned until the swerve reports its steer twist (it used to read the old one's at once)
+    assert post(url, "/align", {"twist": [1, 0, 0]}).status_code == 200
+    assert not state(stack)["align"]["aligned"]
+    wait_for(lambda: state(stack)["align"]["aligned"], 5)
     assert post(url, "/align", {"twist": [0, 0, 0]}).status_code == 422                    # no direction
     g = post(url, "/goal", {"x": 0.1})
     assert g.status_code == 200 and state(stack)["align"]["twist"] is None                # a goal ends it
@@ -305,3 +309,10 @@ def test_estimator_health_judges_the_pose_age_not_only_arrival():
     assert "old" in n.estimator_health(now)
     n.est.row["t"], n.est.row["theta"] = now - 0.05, math.nan
     assert "not finite" in n.estimator_health(now)
+
+
+def test_same_direction_is_scale_free_and_needs_both():
+    from robot_utils.nodes.pose_servo.node import _same_direction
+    assert _same_direction((1, 0, 0), (0.3, 0, 0)) and _same_direction((0.6, -0.8, 0), (1.2, -1.6, 0))
+    assert not _same_direction((1, 0, 0), (0, 1, 0)) and not _same_direction((1, 0, 0), (-1, 0, 0))
+    assert not _same_direction(None, (1, 0, 0)) and not _same_direction((0, 0, 0), (1, 0, 0))

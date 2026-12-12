@@ -1,14 +1,16 @@
 # Agent MoMa: driving the robot and its arm as an agent
 
-You are about to drive a real robot: a swerve-drive base with an RGB-D camera and an arm, in a room
-with people and things. This guide is all you need. Every call is plain HTTP + JSON. `N` below is
+You are about to drive a real robot: a swerve-drive base with an RGB-D camera and one or two arms, in
+a room with people and things. This guide is all you need. Every call is plain HTTP + JSON. `N` below is
 this node's base URL, e.g. `http://botcore/nodes/agent_interface` (all paths in replies are relative to it).
 
-An arm stands on the base's front-right corner. You move it through this node (`/arm/...`, step 5):
-it holds the arm's lease for your session, so you never keep a lease alive yourself. `GET
-/arm/geometry` says where its fingertips and every part are, in its own frame and in the base frame.
-`/plan/check` draws the arm with the base, and anything the robot holds or reaches past its front
-edge counts as an obstacle for the stop reflex (keep a carried object behind the bumper while driving).
+`GET /arms` lists the arms (one on the reBot, `arm_left` and `arm_right` on the bimanual robot; `GET
+/robot` says where they stand). You move them through this node (`/arm/...` is the first arm,
+`/arms/{name}/...` each one; step 5): it holds each arm's lease for your session, so you never keep a
+lease alive yourself. `GET /arms/{name}/geometry` says where an arm's TCP, fingertips and every part
+are, in its own frame and in the base frame. `/plan/check` draws the arms with the base. The arms'
+own points are left out of the path checks and the stop reflex, but **anything the robot holds, and
+the arms themselves, are not in the swept footprint**: drive with the arms in (step 5, "Driving").
 
 ## Principles (read these)
 
@@ -51,9 +53,11 @@ curl -s -X POST $N/session -H 'content-type: application/json' -d '{"agent": "Cl
 curl -s -X POST $N/enable  -H 'content-type: application/json' -d '{"comment": "starting the task"}'
 ```
 
-`POST /enable` enables the base and the arm (`{"arm": false}` or `{"base": false}` for one only).
-The arm then floats (gravity compensated) until a move engages it; its first enable after power-up
-closes the gripper once to check it, so keep the jaws clear. `POST /disable` disables both.
+`POST /enable` enables the base and every arm (`{"arm": false}` or `{"base": false}` for one only).
+An arm then floats (gravity compensated) until a move engages it; its first enable after power-up
+closes the gripper once to check it, so keep the jaws clear. `POST /disable` disables the base and
+every arm: **an arm's motors go off and it drops under gravity**, so bring the arms down first
+(`POST /arms/{name}/home`, below).
 
 **0. Know your body.** `GET $N/robot` returns the footprint, the wheels, the frames, the limits
 and the camera: where it is (about 1.13 m up), where it points (pitch and yaw), its field of view,
@@ -245,8 +249,27 @@ Goal options (each within the caps):
 - **Find a thin thing on the floor (a cable):** depth doesn't see it, but a point or small disk on
   its pixels returns the floor under it, which is its position. Trace it with a sequence of disks.
 
-**5. The arm.** Poses are TCP poses in the arm frame (axes parallel to the base; `GET
-/arm/geometry` `frames.arm_in_base` places it): `{"pos": [x, y, z], "rpy": [r, p, y]}` (or `quat`).
+**5. The arms.** Poses are **TCP** poses in the arm's own frame (axes parallel to the base; `GET
+/arms/{name}/geometry` `frames.arm_in_base` places it): `{"pos": [x, y, z], "rpy": [r, p, y]}` (or
+`quat`). The TCP is not the fingertips: `geometry` gives both (`tcp`, `fingertips`; `tcp.offset_in_end_link`
+says how far apart). On the OpenArm the TCP is the wrist centre, **0.20 m behind the fingertips**
+along the approach axis (end_link x): to put the fingertips at a point, command that point minus
+0.20 m along the approach direction. The examples below use `/arm/...` (the first arm); every call
+is also `/arms/{name}/...`.
+
+**Relative moves.** There is no "move by" call: read the TCP now (`GET /arms/{name}/geometry` →
+`tcp.arm`: `pos`, `quat`), add your offset to `pos`, keep `quat`, and servo there. Offsets are in the
+arm frame, so +x is forward and +z up, as for the base.
+
+**Named poses** (joint-space moves, `{"name": ...}` in place of `pose`): `GET /arms/{name}/state`
+`named_poses` lists them. On the OpenArm: `ready` (upper arm down, forearm forward: the working
+posture) and `home` (`POST /arms/{name}/home`: hanging straight down, the driving and resting
+posture).
+
+**Driving.** The swept footprint and the stop reflex cover the base only; an arm reaching forward
+(at `ready` the hands are ~0.4 m past the front) can hit what the base passes. Before a base goal,
+`home` the arms (they then reach ~1 cm past the front), or check the reach yourself:
+`/plan/check` `robot.arms.<name>.past_footprint_m`.
 
 ```bash
 curl -s -X POST $N/arm/ik -H 'content-type: application/json' \
@@ -269,8 +292,11 @@ curl -s -X POST $N/arm/gripper -H 'content-type: application/json' -d '{"gap_mm"
   directions (they cancel). The reply's `align` says what was done (`arms`: each arm's part,
   `mean_v_xy`). Your next base goal ends the alignment.
 - **Several arms** (`GET /arms`; a bimanual robot): `/arm/...` is the first arm, `/arms/{name}/...`
-  the same calls for each arm. `POST /enable` takes them all. Two arms may move at once: start the
-  second servo while the first runs. Replies and refusals name the arm.
+  the same calls for each arm. `POST /enable` and `POST /disable` take them all. Each call moves one
+  arm and returns as the move starts: to move both together, send the second servo while the first
+  runs (it starts one call later, or up to 1 s later if the wheels re-align first). Replies and
+  refusals name the arm. The drawing shows the first arm orange and the second violet, fingertips
+  labelled by arm and jaw (`left L`, `left R`, ...).
 - **Jams.** If the arm stops moving but keeps pushing (a static arm whose joint torque stays over a
   band for a second), it stops pushing and holds where it is; a move in progress ends `jammed`, and
   the jam arrives in `since_last_call` (`source: arm`, the joint and its torque). Back off along the
@@ -283,7 +309,7 @@ curl -s -X POST $N/arm/gripper -H 'content-type: application/json' -d '{"gap_mm"
 **6. Remember.** `POST /memory/note {"text"}` and `POST /memory/place {"name", ...}` (default: here),
 then `GET /memory`. Places are lost when the estimator resets.
 
-**7. Finish.** `POST /disable`, then `DELETE /session`.
+**7. Finish.** `home` the arms, `POST /disable`, then `DELETE /session`.
 
 ## Limits and caps
 
@@ -323,6 +349,7 @@ then `GET /memory`. Places are lost when the estimator resets.
 | `POST /arm/home`, `POST /arm/gripper {gap_mm, max_force_n?}`, `POST /arm/cancel` | arm home / gripper / end the move |
 | `POST /arm/enable`, `POST /arm/disable` | the arm alone on / off (lease released) |
 | `POST /arm/ik {pose, render?}`, `GET`/`POST /arm/geometry`, `GET /arm/state` | read-only: IK check, geometry, state |
+| `GET /arms`; `/arms/{name}/...` (enable, disable, servo, home, gripper, cancel, ik, geometry, state) | the arms; the same calls for each arm |
 | `GET /images/{name}`, `GET /images/{snapshot}/grid.jpg` | rendered images |
 | `GET /memory`, `POST /memory/note`, `POST /memory/place` | per-session memory |
 | `GET /state`, `GET /log?since=`, `GET /sessions` | status, live transcript, stored transcripts |

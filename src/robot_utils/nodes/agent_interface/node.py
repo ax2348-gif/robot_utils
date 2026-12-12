@@ -59,6 +59,8 @@ REFLEX_MARGIN_MAX = 1.0      # m: a goal may set its margin anywhere in (0, this
 ALIGN_DEADZONE_M = 0.02      # defensive alignment: horizontal arm travel under this changes nothing
 ALIGN_HYSTERESIS_DEG = 15.0  # nor a direction within this of the current alignment (an axis: no sign)
 ALIGN_WAIT_S = 1.0           # wait at most this for the wheels to align before the arm moves
+OWN_BOXES_MAX_AGE = 0.5      # s: the arm thread re-reads the arms' boxes (the reflex's self-mask) this often
+OWN_BOXES_STALE = 2.0        # s: an older self-mask is not used (the arms' points count as obstacles: fail safe)
 ALIGN_CANCEL = 0.25          # several arms: a mean horizontal velocity under this share of the fastest arm's is no
                              # direction (opposite moves cancel): the wheels stay as they are
 ANOMALY_M = 0.01             # base anomaly: moved this far ...
@@ -109,12 +111,15 @@ class Snapshot:
     mode: str
     moving: bool
     T_bc_desc: Optional[np.ndarray] = None      # the camera pose as described (T_bc: with the session's correction)
+    own_boxes: Optional[list] = None             # the arms' boxes (base frame) at capture: their points are the robot
     _cloud: Optional[G.Cloud] = None
 
     @property
     def cloud(self) -> G.Cloud:
         if self._cloud is None:
             self._cloud = G.Cloud(self.depth, self.cam, self.T_bc, self.pose)
+            if self.own_boxes and self._cloud.p_b is not None:
+                self._cloud.own = G.own_mask(self._cloud.p_b, self.own_boxes)
         return self._cloud
 
 
@@ -177,6 +182,7 @@ class AgentNav:
                           "last": None}
         self.arm_states = {a: {"token": None, "lease_id": None, "heartbeat": 1.0, "enabled": False, "jams_seen": None,
                                "error": None} for a in (self.arm_names or ["arm"])}
+        self._own_cache = (-1e9, [], [])          # (monotonic s, arm boxes in base, arms unread): _own_boxes
         self._arm_rot: dict = {}                # arm name -> its frame's rotation in the base frame (alignment)
         self.anomaly = {"checking": False, "ref": None, "push": None, "count": 0, "last": None}
         self._base_busy_t = 0.0                 # monotonic s the base was last driven (goal, braking, holding, stop)
@@ -525,13 +531,18 @@ class AgentNav:
                 self.enabled_by = None
                 if actor == "human":
                     self.latch = {"why": "disabled on the page", "t": time.time()}
-            arm_err = self._arm_release()
-            for a in self.arm_names[1:]:                  # the other arms too (a bimanual robot)
+            errs = {}
+            for a in (self.arm_names or [None]):          # every arm (a bimanual robot: both)
                 e = self._arm_release(a)
-                arm_err = arm_err or (e and f"{a}: {e}")
+                if e:
+                    errs[a] = e
+            first = self.arm_names[0] if self.arm_names else None
+            arm_err = errs.get(first) or next((f"{a}: {e}" for a, e in errs.items()), None)
         reply = {"enabled": False, "latched": self.latch is not None}
         if arm_err:
             reply["arm_error"] = arm_err
+        if len(self.arm_names) > 1:                       # each arm's part: motors off, lease released
+            reply["arms"] = {a: {"enabled": False, **({"error": errs[a]} if a in errs else {})} for a in self.arm_names}
         self.turn(actor, "disable", {}, reply, comment, level="warn" if arm_err else "info")
         return reply
 
@@ -684,11 +695,12 @@ class AgentNav:
         T_bc = self.corrected("camera", T_desc)
         p = self.pose_at(h["t_color"])
         moving = self._servo_moving()
+        own, own_missing = self._own_boxes(max_age=0.0)
         with self.lock:
             self._n_snap += 1
             sid = f"s{self._n_snap}"
             snap = Snapshot(sid, h["t_color"], p[:3] if p else None, p[3] if p else None, jpeg, depth, cam, T_bc,
-                            h.get("mode", "?"), moving, T_desc)
+                            h.get("mode", "?"), moving, T_desc, own)
             self.snapshots[sid] = snap
             while len(self.snapshots) > KEEP_SNAPSHOTS:
                 self.snapshots.popitem(last=False)
@@ -709,6 +721,8 @@ class AgentNav:
             warnings.append("the robot was moving (motion-compensated registration; geometry less exact)")
         if self._corr_active("camera"):
             warnings.append("session camera correction active (GET /session/geometry): base/world coordinates use it")
+        if own_missing:
+            warnings.append(f"no geometry from {', '.join(own_missing)}: its points count as obstacles in checks")
         out = {"snapshot": sid, "image": f"images/{img}", "bev": f"images/{bev}",
                "image_size": [cam.color_w, cam.color_h], "depth_size": [cam.width, cam.height],
                "pose_world": None if p is None else [round(v, 4) for v in p[:3]], "mode": snap.mode,
@@ -1021,6 +1035,27 @@ class AgentNav:
         self.turn(actor, "geometry_set", {"camera": camera, "arm": arm}, out, comment, level="warn")
         return out
 
+    def _own_boxes(self, max_age: float = OWN_BOXES_MAX_AGE) -> tuple[list, list]:
+        """The arms' boxes now (base frame: center, axes, size) for masking the robot out of depth, read at most every
+        ``max_age`` s; and the arms whose geometry could not be read (their points stay obstacles)."""
+        t, boxes, missing = self._own_cache
+        if time.monotonic() - t <= max_age:
+            return boxes, missing
+        boxes, missing = [], []
+        for name in self.arm_names:
+            try:
+                geo = self._call(self._arm_key(name), "GET", "/geometry", timeout=1.0)
+                T = self.corrected("arm", np.asarray(geo["frames"]["arm_in_base"]["matrix"], float))
+                R_desc = np.asarray(geo["frames"]["arm_in_base"]["matrix"], float)[:3, :3]
+                for b in geo["boxes"]:
+                    axes_arm = R_desc.T @ np.array(b["axes_base"]).T
+                    boxes.append({"center": T[:3, :3] @ np.asarray(b["center"]["arm"]) + T[:3, 3],
+                                  "axes": T[:3, :3] @ axes_arm, "size": np.asarray(b["size_m"], float)})
+            except (RequestError, KeyError, TypeError, ValueError):
+                missing.append(self._arm_label(name))
+        self._own_cache = (time.monotonic(), boxes, missing)
+        return boxes, missing
+
     def _arm_geometry(self, arm: Optional[dict], name: Optional[str] = None) -> dict:
         """An arm node's geometry (``name``: which arm; None the primary): now (arm None) or at a TCP pose / joint
         angles (arm dict)."""
@@ -1064,6 +1099,7 @@ class AgentNav:
             P = P.reshape(-1, 3)
             P = P[np.isfinite(P).all(1)]
         per_arm, all_hits = {}, []
+        color_of = {n: G.ARM_COLORS[i % len(G.ARM_COLORS)] for i, n in enumerate(names)}
         for name in names:
             tag_arm = f"{name}: " if several else ""
             try:
@@ -1084,11 +1120,11 @@ class AgentNav:
                 bb = {"name": (f"{name}/" if several else "") + b["name"], "center": to_snap(b["center"]["arm"]),
                       "axes": Rg @ T_ab[:3, :3] @ axes_arm, "size": np.array(b["size_m"])}
                 arm_boxes.append(bb)
-                boxes.append((bb, G.ARM_COLOR))
+                boxes.append((bb, color_of[name]))
             ft = geo["fingertips"]
             tips = {"left": ft["left"]["arm"], "right": ft["right"]["arm"], "center": ft["center"]["arm"]["pos"]}
             P_tips = {k: to_snap(v) for k, v in tips.items()}
-            pre = (name.split("_")[-1][:1] if several else "")
+            pre = f"{name.split('_')[-1]} " if several else ""           # "left L": the left arm's left jaw
             pts += [(P_tips["left"], pre + "L", G.TIP_COLOR), (P_tips["right"], pre + "R", G.TIP_COLOR)]
             one = {"arm": {"which": geo["which"], "q": geo["q"], "gap_mm": geo["gap_mm"], "ik": geo.get("ik"),
                            "arm_in_base": {**geo["frames"]["arm_in_base"],
@@ -1121,7 +1157,8 @@ class AgentNav:
             W.append("depth points inside the arm's boxes at this pose: an object would be in the way, or it is "
                      "the arm itself where it is now (" + ", ".join(f"{h['box']}: {h['points']}" for h in all_hits) + ")")
         jpg, info = G.robot_view_image(s.jpeg, s.cam, s.T_bc, boxes, pts,
-                                       label=f"{tag}: the robot at the goal, drawn into {s.sid} (cyan base, orange arm)")
+                                       label=f"{tag}: the robot at the goal, drawn into {s.sid} (cyan base, "
+                                             + (", ".join(f"{c} {n}" for c, n in zip(("orange", "violet"), names)) if len(names) > 1 else "orange arm") + ")")
         out.update(info)
         if info["boxes_partly_out_of_view"]:
             W.append(f"{info['boxes_partly_out_of_view']} of {len(boxes)} parts are partly outside {s.sid}'s view")
@@ -1183,6 +1220,8 @@ class AgentNav:
         if margin is not None and not (0 < float(margin) <= REFLEX_MARGIN_MAX):
             raise ValueError(f"reflex_margin_m must be > 0 and <= {REFLEX_MARGIN_MAX:g} m")
         margin = REFLEX_MARGIN if margin is None else float(margin)
+        if self.arm_names:
+            self._own_boxes(max_age=0.0)                       # the reflex's self-mask, fresh for the start
         want = options.pop("reflex", None)                     # the agent's opt-in (the operator may force it on)
         reflex_on = bool(self.reflex["force"] or want)
         reflex_why = ("forced on by the operator" + (" (your reflex: false is overridden)" if want is False else "")
@@ -1360,6 +1399,8 @@ class AgentNav:
             return
         cl = G.Cloud(depth, cam, np.array(cal["base_to_color"]), None)
         P = cl.p_b                                     # (H, W, 3); NaN where there is no depth
+        t_own, own_boxes, _ = self._own_cache          # refreshed by the arm thread; never fetched here
+        own = G.own_mask(P, own_boxes) if time.monotonic() - t_own < OWN_BOXES_STALE else None   # stale: no mask
         with np.errstate(invalid="ignore"):
             c, s = math.cos(ang), math.sin(ang)
             a = c * P[..., 0] + s * P[..., 1]          # along the motion
@@ -1367,6 +1408,8 @@ class AgentNav:
             h_ = G.HALF + 0.03
             hit = ((P[..., 2] > G.OBST_Z[0]) & (P[..., 2] < G.OBST_Z[1])
                    & (a > G.HALF) & (a < G.HALF + dist) & (np.abs(b) < h_))   # (H, W) on the depth grid
+            if own is not None:
+                hit &= ~own
         n = int(hit.sum())
         self.reflex["last"] = {"t": time.time(), "v": round(v, 3), "lookahead_m": round(dist, 3),
                                "margin_m": round(margin, 3), "tick_s": round(tick, 3), "points": n}
@@ -1478,6 +1521,8 @@ class AgentNav:
         clients: dict = {}  # one client per arm for this thread's polls; dropped when that arm is unreachable (503)
         while not self.stop_ev.is_set():
             time.sleep(ARM_POLL_S)
+            if self.arm_names and self._servo_moving():
+                self._own_boxes()                       # the reflex's self-mask while the base moves
             for a, st in self.arm_states.items():
                 key = self._arm_key(a)
                 label = self._arm_label(a)
