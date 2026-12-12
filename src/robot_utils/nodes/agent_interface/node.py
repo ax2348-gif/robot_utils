@@ -1759,7 +1759,7 @@ class AgentNav:
             footprint_why = None
             if len(behind):
                 i = int(behind[0])
-                footprint_why = (f"the TCP is at base x {tcp_b[i, 0]:.3f} m at t {t[i]:.2f} s, behind {front:.3f} m (the "
+                footprint_why = (f"the TCP is at base x {tcp_b[i, 0]:.4f} m at t {t[i]:.2f} s, behind {front:.4f} m (the "
                                  f"front edge {G.HALF:.3f} m + {lim['min_tcp_past_front_m']:g} m, the limit): "
                                  "move the hand further out first (a servo), then run it")
                 summary["allowed"] = False
