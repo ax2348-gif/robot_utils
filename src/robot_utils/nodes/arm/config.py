@@ -307,8 +307,25 @@ def config_path() -> Path:
     return Path(base) / "robot_utils" / name
 
 
-def load_settings(path: Optional[Path] = None) -> NodeSettings:
-    s = NodeSettings()
+def arm_poses(s: NodeSettings, named_poses: Optional[dict], home_via, who: str) -> NodeSettings:
+    """The robot profile's poses of this arm (joint degrees) over the packaged ones, and its home_via (the admin file,
+    read after, overrides both). Changes ``s`` in place and returns it."""
+    for name, deg in (named_poses or {}).items():
+        v = np.radians(np.asarray(deg, dtype=float))
+        if v.shape != (N,) or not np.all(np.isfinite(v)):
+            raise ValueError(f"{who}: named pose {name!r} must be {N} joint angles in degrees")
+        s.named_poses[str(name)] = v
+    if home_via is not None:
+        s.home_via = [str(n) for n in home_via]
+        for n in s.home_via:
+            if n not in s.named_poses:
+                raise ValueError(f"{who}: home_via names an unknown pose {n!r}")
+    return s
+
+
+def load_settings(path: Optional[Path] = None, base: Optional[NodeSettings] = None) -> NodeSettings:
+    """``base`` (default: the packaged settings) with the admin file over it."""
+    s = base or NodeSettings()
     p = path or config_path()
     if not p.is_file():
         return s
@@ -319,7 +336,8 @@ def load_settings(path: Optional[Path] = None) -> NodeSettings:
         if v.shape != (N,) or not np.all(np.isfinite(v)):
             raise ValueError(f"{p}: named pose {name!r} must be {N} joint angles in degrees")
         s.named_poses[str(name)] = v
-    s.home_via = [str(n) for n in raw.get("home_via") or []]
+    if "home_via" in raw:
+        s.home_via = [str(n) for n in raw.get("home_via") or []]
     for n in s.home_via:
         if n not in s.named_poses:
             raise ValueError(f"{p}: home_via names an unknown pose {n!r}")

@@ -97,6 +97,10 @@ class ArmSpec:
     # the arm's hardware file for the arm node on the real arm (rebot_ctl's RebotArm format, ``<package>:<path>``;
     # robots/arm_types.py hw_config); None: the reBot's own (rebot_ctl's gain profile files), or no hardware driver
     hw: Optional[str] = None
+    # this arm's own named poses (joint degrees) over its type's, and the poses `home` passes through: per arm, as a
+    # mirrored pair's joints turn the opposite way (the OpenArm's retract); the admin file still overrides both
+    named_poses: Optional[dict] = None
+    home_via: Optional[tuple] = None
 
     @property
     def dof(self) -> int:
@@ -180,7 +184,8 @@ def arms_of(description: dict) -> list[ArmSpec]:
                            base_link=a.get("base_link", "base_link"), side=_side(name, a.get("side")),
                            type=str(a.get("type", "rebot")),
                            posture=None if a.get("posture") is None else tuple(float(v) for v in a["posture"]),
-                           hw=a.get("hw")))
+                           hw=a.get("hw"), named_poses=a.get("named_poses"),
+                           home_via=None if a.get("home_via") is None else tuple(str(n) for n in a["home_via"])))
     return out
 
 

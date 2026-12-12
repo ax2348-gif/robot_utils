@@ -592,6 +592,12 @@ profiles are `soft` (production, the default) and `safe` (the file's `profiles:`
 - `named_poses:` (joint degrees) with `home`, and `home_via:` (optional list of names). Another arm type's packaged
   poses come from its `arm_type.yaml` `named_poses` (the OpenArm: `ready`, the elbow bent forward 90°); the admin
   file adds to or replaces them.
+- Per arm, the robot profile's arm entry may add `named_poses` and `home_via` over the type's (a mirrored pair's
+  joints turn opposite ways); the admin file still overrides them. The OpenArm bimanual's `home` goes through a
+  retract, `retract_fold` (shoulder 70° back, elbow 125°: the hand moves back and up) then `retract_drop` (elbow 90°):
+  straight from `ready` the forearm swings down through whatever is in front (the sim's 0.70 m table stopped it); via
+  the retract every arm point more than 0.25 m ahead of the base centre stays above 0.75 m (straight: 0.46 m). The
+  reverse, `ready` from `home`, still swings up through the front.
 
 ## Companion page
 
