@@ -160,7 +160,7 @@ def test_pivot_recovers_the_camera_xy_and_checks_the_wheels(rig):
     assert [x["pivot"] for x in meta["pivots"]] == ["RL", "RR"] and base.steered and not base.estops
     xy = pivot_xy(meta, R_BD)
     assert np.allclose(xy["xy"], CAM_XY, atol=0.01), xy
-    assert xy["spread_m"] < 0.02 and abs(xy["wheel_vector_length_error_m"]) < 0.02
+    assert xy["ray_angle_deg"] > 20 and all(abs(s - 1) < 0.05 for s in xy["scale"])
     assert abs(xy["wheel_vector_angle_error_deg"]) < 5.0
     # the camera pose takes x, y from it, z from the ground run, the rotation from the others
     nominal = {"xyz": [0.1, 0.0, 0.8], "rpy": [0, 0, 0]}
@@ -183,13 +183,27 @@ def test_pivot_aborts_and_estops_on_tilt():
         base.stop.set()
 
 
+def test_bearings_triangulate_through_a_distance_scale_error():
+    """The robot's case: the measured distances 4-5 % long (chassis roll / gyro scale). c + R r estimates disagree;
+    the bearings' intersection doesn't care."""
+    c = {"RL": [-0.1656, 0.1656], "RR": [-0.1656, -0.1656]}
+    cam = np.array([0.155, 0.079])
+    meta = {"imu_in_depth": {"rotation": np.eye(3).tolist(), "translation": [0, 0, 0]},
+            "pivots": [{"pivot": n, "point_base": c[n], "r_imu": (np.array([*(cam - c[n]), 0.0]) * k).tolist()}
+                       for n, k in (("RL", 1.057), ("RR", 1.040))]}
+    xy = pivot_xy(meta, np.eye(3))
+    assert np.allclose(xy["xy"], cam, atol=1e-6) and xy["spread_m"] > 0.01
+    assert xy["scale"] == pytest.approx([1 / 1.057, 1 / 1.040], abs=1e-3)
+
+
 def test_quality_gate():
     fit = {"pivot": "RL", "residual_rms": 0.01, "signal_rms": 0.2}
-    good = {"xy": [0.1, 0], "spread_m": 0.004, "wheel_vector_length_error_m": 0.002, "wheel_vector_angle_error_deg": 0.5}
+    good = {"xy": [0.1, 0], "ray_angle_deg": 55.0, "distances_m": [0.32, 0.39], "scale": [0.95, 0.96],
+            "wheel_vector_angle_error_deg": 0.5}
     assert not pivot_quality({"pivots": [fit, {**fit, "pivot": "RR"}]}, good)
     bad = pivot_quality({"pivots": [{**fit, "residual_rms": 0.15}, fit]},
-                        {**good, "spread_m": 0.03, "wheel_vector_angle_error_deg": 5.0})
-    assert len(bad) == 3 and "yaw calibration" in bad[-1]
+                        {**good, "ray_angle_deg": 10.0, "scale": [0.9, 1.0], "wheel_vector_angle_error_deg": 5.0})
+    assert len(bad) == 4 and "yaw calibration" in bad[-1]
     assert pivot_quality({"pivots": [fit]}, {"xy": [0, 0]}) == ["needs both back wheels"]
 
 

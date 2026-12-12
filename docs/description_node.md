@@ -118,13 +118,19 @@ Solve: the IMU sees `a = b + ω × (ω × r) + α × r`, r from the pivot axis t
 last half cycle left out), everything resampled to 1 kHz (the filters work in samples: on unevenly stamped batches the
 derivative came out 12 % high), ω from the gyro (bias from the still window before), α its derivative, every regressor
 and the accelerometer low-passed alike at `accel_lowpass_hz` (default 3 × f: the vibration out, the linear model stays
-exact, so the attenuation biases nothing). Only r across the axis is observable. The IMU's position is `c + R r` (R:
-the camera rotation from the active ground and yaw calibrations, with the camera's IMU extrinsic); depth_optical is
-the IMU minus its offset in the camera. The camera pose recomposes it with the rotation in force, so a later yaw run
-turns it along.
+exact, so the attenuation biases nothing). Only r across the axis is observable. The IMU's position: the **bearings**
+from the two wheels (r turned into the base by R, the camera rotation from the active ground and yaw calibrations
+with the camera's IMU extrinsic) intersected; the measured distances |r| drop out. (The robot's first run, 2026-12-12:
+both distances 4–5 % long, chassis roll under the lateral load or the gyro's scale; the two `c + R r` estimates
+disagreed by 16 mm, the bearings put the camera at x 0.155, y 0.079 m, crossing at 55°.) depth_optical is the IMU
+minus its offset in the camera. The camera pose recomposes it with the rotation in force, so a later yaw run turns it
+along. `POST /calibrations/pivot/{serial}/{id}/resolve` (page: Re-solve) checks a stored run again with the current
+solver and the active rotation: a new record, nothing moves.
 
-Checks: the two wheels' estimates (`spread_m`), and the measured vector between the wheels (r_RL − r_RR) against the
-known one: its length, and its direction, which checks the yaw calibration independently. Precision: the r error is
+Checks: the bearings' angle (`ray_angle_deg`), each wheel's implied distance scale (`scale`: triangulated / measured),
+each wheel's `c + R r` estimate and their `spread_m` (diagnostics), and the measured vector between the wheels
+(r_RL − r_RR) against the known one: its direction checks the yaw calibration independently (a uniform scale leaves
+it). Precision: the r error is
 in-band noise ÷ α ÷ √samples, so only α (capped by tipping) and the run's length help; ~5–9 mm a wheel at 10 cycles,
 estimated from the yaw runs' filtered residual (unverified on the robot).
 
@@ -139,8 +145,9 @@ estimated from the yaw runs' filtered residual (unverified on the robot).
 - **Aborts** on: tilt rate (the gyro across gravity) > 8°/s averaged over 0.1 s (a wheel lifting), the heading leaving
   the commanded swing by 10°, a lost or stalled stream, `POST /jobs/abort` or `POST /estop`; safety aborts latch the
   swerve e-stop. An aborted run keeps its recording.
-- Quality gate (first values, to be tuned on the robot): residual ≤ 0.5 of the signal per wheel, the wheels' estimates
-  within 10 mm, the wheel vector's length within 10 mm and its direction within 3°, and an active yaw calibration.
+- Quality gate (first values, to be tuned on the robot): residual ≤ 0.5 of the signal per wheel, the bearings crossing
+  at ≥ 20°, the two wheels' distance scales within 5 % of each other, the wheel vector's direction within 3°, and an
+  active yaw calibration.
 
 ### Jobs and records
 

@@ -228,6 +228,10 @@ def test_every_json_endpoint_is_typed_and_lossless(api, tmp_locks_dir):
     c = call("GET", "/calibrations", params={"type": "pivot"})[0]
     rec = call("GET", f"/calibrations/pivot/{c['serial']}/{c['id']}", route="/calibrations/{kind}/{serial}/{cid}")
     assert rec["type"] == "pivot" and rec["imu_in_depth"]["rotation"]
+    res = call("POST", f"/calibrations/pivot/{c['serial']}/{c['id']}/resolve",
+               route="/calibrations/pivot/{serial}/{cid}/resolve", json={"activate": False})
+    rec = call("GET", f"/calibrations/pivot/{c['serial']}/{res['id']}", route="/calibrations/{kind}/{serial}/{cid}")
+    assert rec["resolved_from"] == c["id"]
     assert call("POST", "/estop", json={"reason": "test", "source": "pytest"})["latched"]
     st = call("GET", "/state")                                          # e-stop latched
     assert st["estop"]["latched"]

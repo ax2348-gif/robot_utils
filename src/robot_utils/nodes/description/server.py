@@ -384,9 +384,15 @@ class PivotFit(BaseModel):
 
 
 class PivotChecks(BaseModel):
-    xy: list[float] = Field(description="m, the camera's (depth_optical) x, y in the base: the mean of the wheels'.")
-    estimates: list[list[float]] = Field(description="m, each wheel's estimate of it.")
-    spread_m: Optional[float] = Field(None, description="m between the two estimates.")
+    xy: list[float] = Field(description="m, the camera's (depth_optical) x, y in the base: with two wheels the "
+                                        "bearings' intersection (the measured distances drop out).")
+    estimates: list[list[float]] = Field(description="m, each wheel's c + R r estimate (uses the measured distance; "
+                                                     "a diagnostic).")
+    ray_angle_deg: Optional[float] = Field(None, description="deg between the two bearings (conditioning).")
+    distances_m: Optional[list[float]] = Field(None, description="m, each wheel to the IMU, triangulated.")
+    scale: Optional[list[float]] = Field(None, description="Triangulated / measured distance per wheel (the "
+                                                           "measurement's scale error).")
+    spread_m: Optional[float] = Field(None, description="m between the two c + R r estimates.")
     wheel_vector_length_error_m: Optional[float] = Field(None, description="m, measured minus known distance between "
                                                                            "the back wheels.")
     wheel_vector_angle_error_deg: Optional[float] = Field(None, description="deg, measured minus known direction "
@@ -626,10 +632,11 @@ class PivotRecord(BaseModel):
                                                                     "from the still window before the run.")
     camera: Optional[CameraSnapshot] = Field(None, description=_REC["camera"])
     version: Optional[str] = Field(None, description=_REC["version"])
-    summary: Optional[str] = Field(None, description=_REC["summary"])
+    resolved_from: Optional[str] = Field(None, description="Id of the record this was re-solved from (POST .../resolve).")
     checks: Optional[PivotChecks] = Field(None, description="The x, y and checks with the rotation at save time "
                                                             "(the camera pose recomposes them with the active one).")
     quality: Optional[Quality] = Field(None, description=_REC["quality"])
+    summary: Optional[str] = Field(None, description=_REC["summary"])
     camera_name: Optional[str] = Field(None, description=_REC["camera_name"])
     id: str = Field(description=_REC["id"])
     type: Literal["pivot"] = Field(description="`pivot`.")
@@ -1133,6 +1140,16 @@ def create_app(node: DescriptionNode, start: bool = True) -> FastAPI:
     async def resolve_yaw(serial: str, cid: str, body: ResolveIn = ResolveIn()):
         try:
             return await asyncio.to_thread(node.resolve_yaw, serial, cid, body.accel_lowpass_hz, body.activate)
+        except KeyError as e:
+            raise bad(e, 404)
+
+    @app.post("/calibrations/pivot/{serial}/{cid}/resolve", response_model=PivotResult, response_model_exclude_unset=True,
+              tags=["calibration"],
+              summary="Check a stored pivot run again with the current solver and the active rotation (nothing moves); "
+                      "saves a new record")
+    async def resolve_pivot(serial: str, cid: str, body: ResolveIn = ResolveIn()):
+        try:
+            return await asyncio.to_thread(node.resolve_pivot, serial, cid, body.activate)
         except KeyError as e:
             raise bad(e, 404)
 

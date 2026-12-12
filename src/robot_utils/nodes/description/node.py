@@ -46,7 +46,8 @@ QUALITY = {"ground_rms_max": 0.02, "ground_inliers_min": 2000,
            "yaw_linearity_max": 0.3, "yaw_sign_corr_min": 0.5, "yaw_angle_error_max_deg": 3.0,
            # pivot (first values, to be tuned on the robot): the fit explains the motion, the two wheels agree, and
            # the measured vector between the wheels is the known one (its angle checks the yaw calibration)
-           "pivot_residual_ratio_max": 0.5, "pivot_spread_max_m": 0.01, "pivot_wheel_length_error_max_m": 0.01,
+           # the x, y are triangulated from the bearings (pivot_xy): the distances only have to agree between the wheels
+           "pivot_residual_ratio_max": 0.5, "pivot_ray_angle_min_deg": 20.0, "pivot_scale_mismatch_max": 0.05,
            "pivot_wheel_angle_error_max_deg": 3.0}
 
 
@@ -82,13 +83,22 @@ def pivot_quality(meta: dict, xy: dict) -> list[str]:
     if len(meta["pivots"]) < 2:
         out.append("needs both back wheels")
         return out
-    if xy["spread_m"] > q["pivot_spread_max_m"]:
-        out.append(f"the two wheels' estimates {xy['spread_m'] * 1000:.1f} mm apart > {q['pivot_spread_max_m'] * 1000:.0f} mm")
-    if abs(xy["wheel_vector_length_error_m"]) > q["pivot_wheel_length_error_max_m"]:
-        out.append(f"wheel-to-wheel length off by {xy['wheel_vector_length_error_m'] * 1000:+.1f} mm")
+    if xy.get("ray_angle_deg", 0.0) < q["pivot_ray_angle_min_deg"] or not xy.get("distances_m"):
+        out.append(f"the bearings cross at {xy.get('ray_angle_deg', 0.0):.0f}° < {q['pivot_ray_angle_min_deg']:.0f}° (ill-conditioned)")
+    sc = xy.get("scale")
+    if sc and abs(sc[0] / sc[1] - 1.0) > q["pivot_scale_mismatch_max"]:
+        out.append(f"the wheels' distance scales disagree: {sc[0]:.3f} vs {sc[1]:.3f}")
     if abs(xy["wheel_vector_angle_error_deg"]) > q["pivot_wheel_angle_error_max_deg"]:
         out.append(f"wheel-to-wheel direction off by {xy['wheel_vector_angle_error_deg']:+.1f}° (the yaw calibration?)")
     return out
+
+
+def pivot_summary(xy: dict) -> str:
+    s = f"x {xy['xy'][0]:+.4f} y {xy['xy'][1]:+.4f} m"
+    if xy.get("scale"):
+        s += (f" (bearings crossing at {xy['ray_angle_deg']:.0f}°, distance scales {xy['scale'][0]:.3f} / "
+              f"{xy['scale'][1]:.3f}, wheel vector {xy['wheel_vector_angle_error_deg']:+.2f}°)")
+    return s
 
 
 def compose_camera(nominal: dict, ground: Optional[dict], yaw: Optional[dict],
@@ -477,25 +487,45 @@ class DescriptionNode:
             cam = self._camera(camera)
             swerve = self.swerve_io(self.swerve_url)
             meta, raw = run_pivot(cam, swerve, params, should_abort=lambda: job.abort_reason, progress=progress)
-            serial = meta["camera"]["device"]["serial"]
-            self.store.set_override(["cameras", camera, "last_serial"], serial)
-            nominal = self.store.description()["cameras"][camera]["nominal"]
-            act = self.active_calibrations(serial)
-            T, _ = compose_camera(nominal, act.get("ground"), act.get("yaw"))
-            xy = pivot_xy(meta, T[:3, :3])
-            meta["checks"] = {**xy, "rotation_from": {k: act[k]["id"] for k in ("ground", "yaw") if k in act}}
-            bad = pivot_quality(meta, xy)
-            if "yaw" not in act:
-                bad.append("no active yaw calibration: the x, y would turn with the nominal heading")
-            meta["quality"] = {"ok": not bad, "problems": bad}
-            meta["summary"] = f"x {xy['xy'][0]:+.4f} y {xy['xy'][1]:+.4f} m" + (
-                f", wheels {xy['spread_m'] * 1000:.1f} mm apart, wheel vector {xy['wheel_vector_length_error_m'] * 1000:+.1f} mm "
-                f"{xy['wheel_vector_angle_error_deg']:+.2f}°" if "spread_m" in xy else "") + "; " + meta["summary"]
-            cid = self.store.save("pivot", serial, {**meta, "camera_name": camera}, raw, activate=activate and not bad)
-            return {"id": cid, "serial": serial, "summary": meta["summary"], "activated": activate and not bad,
-                    "quality": meta["quality"], "checks": meta["checks"], "accel_lowpass_hz": meta["accel_lowpass_hz"],
-                    "pivots": meta["pivots"]}
+            self.store.set_override(["cameras", camera, "last_serial"], meta["camera"]["device"]["serial"])
+            return self._save_pivot(camera, meta, raw, activate)
         return self._start_job("pivot", {"camera": camera, **params.__dict__}, fn)
+
+    def _save_pivot(self, camera: str, meta: dict, raw: dict, activate: bool) -> dict:
+        """Checks and the gate with the active ground + yaw rotation, then save (a run, or a re-solve)."""
+        serial = meta["camera"]["device"]["serial"]
+        nominal = self.store.description()["cameras"][camera]["nominal"]
+        act = self.active_calibrations(serial)
+        T, _ = compose_camera(nominal, act.get("ground"), act.get("yaw"))
+        xy = pivot_xy(meta, T[:3, :3])
+        for k in ("summary", "checks", "quality"):          # one key order for a run and a re-solve
+            meta.pop(k, None)
+        meta["checks"] = {**xy, "rotation_from": {k: act[k]["id"] for k in ("ground", "yaw") if k in act}}
+        bad = pivot_quality(meta, xy)
+        if "yaw" not in act:
+            bad.append("no active yaw calibration: the x, y would turn with the nominal heading")
+        meta["quality"] = {"ok": not bad, "problems": bad}
+        fits = ", ".join(f"{x['pivot']}: |r| {np.linalg.norm(x['r_imu']):.3f} m, residual {x['residual_rms']:.3f} / "
+                         f"signal {x['signal_rms']:.3f} m/s²" for x in meta["pivots"])
+        meta["summary"] = pivot_summary(xy) + "; " + fits
+        cid = self.store.save("pivot", serial, {**meta, "camera_name": camera}, raw, activate=activate and not bad)
+        return {"id": cid, "serial": serial, "summary": meta["summary"], "activated": activate and not bad,
+                "quality": meta["quality"], "checks": meta["checks"], "accel_lowpass_hz": meta["accel_lowpass_hz"],
+                "pivots": meta["pivots"]}
+
+    def resolve_pivot(self, serial: str, cid: str, activate: bool = True) -> dict:
+        """Check a stored pivot run again with the current solver and the active rotation (nothing moves): a new
+        record, the fits and raw data carried over."""
+        old = self.store.get("pivot", serial, cid)
+        path = self.store.raw_path("pivot", serial, cid)
+        raw = {}
+        if path.exists():
+            with np.load(path) as z:
+                raw = {k: z[k] for k in z.files}
+        meta = {k: v for k, v in old.items() if k not in ("id", "type", "serial", "t_saved", "checks", "quality",
+                                                         "summary", "camera_name", "resolved_from")}
+        meta["resolved_from"] = cid
+        return self._save_pivot(old.get("camera_name") or "camera", meta, raw, activate)
 
     def _save_yaw(self, camera: str, meta: dict, raw: dict, activate: bool) -> dict:
         serial = meta["camera"]["device"]["serial"]

@@ -143,6 +143,7 @@ class Store:
                                 "t_saved": meta.get("t_saved"), "summary": meta.get("summary"),
                                 "quality": meta.get("quality"),
                                 "has_raw": (cdir / "raw.npz").exists()})
+        out.sort(key=lambda c: c["t_saved"] or 0.0, reverse=True)    # newest first across types
         return out
 
     def get(self, kind: str, serial: str, cid: str) -> dict:

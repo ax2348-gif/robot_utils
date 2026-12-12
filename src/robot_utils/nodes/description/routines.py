@@ -796,25 +796,37 @@ def solve_pivot(I: dict, T: dict, windows, p: PivotParams, desc: dict, bias: Opt
 
 
 def pivot_xy(meta: dict, R_base_depth: np.ndarray) -> dict:
-    """The camera's x, y in the base from a pivot record and the camera's rotation (base <- depth_optical): each pivot
-    gives the IMU at ``c + R r``; depth_optical is the IMU minus its offset in the camera. Checks: the two estimates'
-    spread, and their r difference against the known vector between the wheels (length, angle: the yaw calibration)."""
+    """The camera's x, y in the base from a pivot record and the camera's rotation (base <- depth_optical).
+
+    Two pivots: triangulated from the bearings alone, the rays from each wheel along its r (in the base) intersected;
+    the measured distances |r| drop out (on the robot they came out 4-5 % long, chassis roll or the gyro's scale: two
+    c + R r estimates disagreed by 16 mm, the bearings agree). One pivot: c + R r. depth_optical is the IMU minus its
+    offset in the camera. Diagnostics: each wheel's c + R r estimate, the implied scale (triangulated / measured
+    distance) per wheel, and the measured wheel-to-wheel vector r_0 - r_1 against the known one (its direction checks
+    the yaw calibration; a uniform scale leaves it)."""
     R_di = np.asarray(meta["imu_in_depth"]["rotation"], float)
     t_di = np.asarray(meta["imu_in_depth"]["translation"], float)
     R = R_base_depth @ R_di                                        # base <- imu
-    est, rb = [], []
-    for x in meta["pivots"]:
-        r_b = R @ np.asarray(x["r_imu"], float)
-        rb.append(r_b)
-        imu_b = np.array([*x["point_base"], 0.0]) + r_b
-        est.append((imu_b - R_base_depth @ t_di)[:2])
-    xy = np.mean(est, axis=0)
-    out = {"xy": [round(float(v), 5) for v in xy], "estimates": [[round(float(v), 5) for v in e] for e in est]}
-    if len(est) == 2:
-        out["spread_m"] = round(float(np.linalg.norm(est[0] - est[1])), 5)
-        d_known = np.subtract(meta["pivots"][1]["point_base"], meta["pivots"][0]["point_base"])
-        d_meas = (rb[0] - rb[1])[:2]                                # r_i = imu - c_i: r0 - r1 = c1 - c0
-        out["wheel_vector_length_error_m"] = round(float(np.linalg.norm(d_meas) - np.linalg.norm(d_known)), 5)
-        ang = math.degrees(math.atan2(d_meas[1], d_meas[0]) - math.atan2(d_known[1], d_known[0]))
-        out["wheel_vector_angle_error_deg"] = round((ang + 180.0) % 360.0 - 180.0, 3)
+    off = (R_base_depth @ t_di)[:2]
+    c = [np.asarray(x["point_base"], float) for x in meta["pivots"]]
+    rb = [(R @ np.asarray(x["r_imu"], float))[:2] for x in meta["pivots"]]
+    est = [ci + ri - off for ci, ri in zip(c, rb)]
+    r3 = lambda v: [round(float(x), 5) for x in v]
+    out = {"xy": r3(np.mean(est, axis=0)), "estimates": [r3(e) for e in est]}
+    if len(est) != 2:
+        return out
+    u = [r / np.linalg.norm(r) for r in rb]
+    out["ray_angle_deg"] = round(math.degrees(math.acos(min(1.0, abs(float(u[0] @ u[1]))))), 2)
+    try:
+        dist = np.linalg.solve(np.column_stack([u[0], -u[1]]), c[1] - c[0])     # c0 + d0 u0 = c1 + d1 u1
+        out["xy"] = r3(c[0] + dist[0] * u[0] - off)
+        out["distances_m"] = r3(dist)
+        out["scale"] = [round(float(d / np.linalg.norm(r)), 4) for d, r in zip(dist, rb)]
+    except np.linalg.LinAlgError:
+        out["distances_m"] = None                                  # parallel bearings: the mean of the estimates
+    out["spread_m"] = round(float(np.linalg.norm(est[0] - est[1])), 5)
+    d_known, d_meas = c[1] - c[0], rb[0] - rb[1]                   # r_i = imu - c_i: r0 - r1 = c1 - c0
+    out["wheel_vector_length_error_m"] = round(float(np.linalg.norm(d_meas) - np.linalg.norm(d_known)), 5)
+    ang = math.degrees(math.atan2(d_meas[1], d_meas[0]) - math.atan2(d_known[1], d_known[0]))
+    out["wheel_vector_angle_error_deg"] = round((ang + 180.0) % 360.0 - 180.0, 3)
     return out
