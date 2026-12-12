@@ -175,7 +175,7 @@ class ArmAt(BaseModel):
         {"pose": {"pos": [0.3, 0.0, 0.45], "rpy": [0, 0, 0]}, "gap_mm": 40}]})
     pose: Optional[ArmPose] = Field(None, description="TCP pose in the arm frame (the arm node's GET /geometry says where "
                                                       "its TCP and fingertips are).")
-    q: Optional[list[float]] = Field(None, min_length=6, max_length=6, description="Joint angles, rad.")
+    q: Optional[list[float]] = Field(None, min_length=6, max_length=7, description="Joint angles, rad (one per joint of that arm: 6 on the reBot, 7 on the OpenArm; the arm node checks the count).")
     gap_mm: Optional[float] = Field(None, ge=0, le=60, description="Gripper gap (default: as measured).")
     max_rot_deg: Optional[float] = Field(None, ge=0, le=30, description="As for the arm node's POST /ik.")
 
@@ -190,6 +190,9 @@ class CheckIn(PoseIn):
 
 class PlanCheckIn(CheckIn):
     arm: Optional[ArmAt] = Field(None, description="Imagine the arm at this configuration (default: as it is now).")
+    arms: Optional[dict[str, ArmAt]] = Field(None, description="Several arms (GET /arms): imagine each named arm at its "
+                                                               "configuration (default: every arm as it is now; `arm` "
+                                                               "is the first arm's).")
     view: bool = Field(True, description="Draw the whole robot (base and arm) at the goal into the snapshot (`robot`).")
 
 
@@ -302,7 +305,7 @@ class ArmIKIn(Commented):
 
 
 class ArmGeometryIn(Commented):
-    q: Optional[list[float]] = Field(None, min_length=6, max_length=6, description="Joint angles (rad): the geometry there.")
+    q: Optional[list[float]] = Field(None, min_length=6, max_length=7, description="Joint angles (rad), one per joint of the arm: the geometry there.")
     pose: Optional[ArmPose] = Field(None, description="A TCP pose: the geometry at its IK solution. Nothing moves.")
     seed: Literal["command", "measured"] = Field("measured", description="IK start for `pose`.")
     max_rot_deg: Optional[float] = Field(None, ge=0, le=30, description="As for servo.")
@@ -573,7 +576,8 @@ def create_app(node: AgentNav, start: bool = True) -> FastAPI:
     @app.post("/plan/check", response_model=M.PlanCheckOut, response_model_exclude_unset=True, tags=["planning"], summary="Check a straight move against a snapshot (loud, advisory)")
     async def plan_check(body: PlanCheckIn, x_operator: Optional[str] = Operator):
         return await run(node.plan_check, actor(x_operator), body.frame, body.x, body.y, body.theta, body.snapshot, body.comment,
-                         None if body.arm is None else body.arm.model_dump(exclude_none=True), body.view, body.also_use)
+                         None if body.arm is None else body.arm.model_dump(exclude_none=True), body.view, body.also_use,
+                         None if body.arms is None else {k: v.model_dump(exclude_none=True) for k, v in body.arms.items()})
 
     @app.post("/plan/approach", response_model=M.ApproachOut, response_model_exclude_unset=True, tags=["planning"], summary="Propose a goal in front of a queried surface (moves nothing)")
     async def plan_approach(body: ApproachIn, x_operator: Optional[str] = Operator):

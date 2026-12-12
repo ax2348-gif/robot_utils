@@ -143,14 +143,67 @@ def _ik_path(kin: ArmKinematics, poses: list, seed: np.ndarray) -> np.ndarray:
 # rebot_ctl's end-pose controller (RebotArmEndPose.move_to_traj), as tested on the arm
 SERVO_DT = 0.01
 CLIK = ClikIKParams(max_iter=200, tolerance=1e-4, damping=1e-6, step_size=0.8)
-NULL_GAIN = 0.1
+# the tracker's null-space joint-limit gradient: only on a 6-DoF arm, whose null space is empty, so it does nothing
+# there (rebot_ctl's setting, kept). On a redundant arm (the OpenArm, 7) rebot_ctl applies it at every CLIK iteration
+# and it swings the swivel joints by tenths of a radian per 10 ms sample (2026-12-12: every Cartesian move from the
+# OpenArm's ready pose was refused, "joint3 would need 13x its speed limit"). A redundant arm with a rest posture
+# tracks with _track_posture instead: the IK teleop's elbow rule (robots/rest.py).
+NULL_GAIN = 0.1 if N <= 6 else 0.0
 MJ_PEAK_VEL = 1.875          # min-jerk: peak speed = 1.875·D/T
 MJ_PEAK_ACC = 5.7735         # min-jerk: peak acceleration = 5.7735·D/T²
 
 
+def _track_posture(kin: ArmKinematics, cart, q_start: np.ndarray, rest: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
+    """The CLIK tracker (rebot_ctl's track_trajectory: the same damped steps, tolerance and iterations; no joint-limit
+    gradient) with the IK teleop's elbow rule after each sample (ik_wbc, elbow_mode anvil): one posture step
+    ``g (I - J+ J)(rest - q)`` in the exact null space, g = Anvil's 0.02 per 2 ms at the sample period, nothing below
+    their deadband, scaled so no joint origin moves faster than their floor (0.09 m/s); the next sample's CLIK takes
+    up its second-order drift. (times, joint samples, unconverged samples)."""
+    from ...robots.rest import FLOOR_MPS, POSTURE_DEADBAND, REST_LOOP_HZ, matched_gain
+    m, d, f = kin.model, kin._data(), kin.tcp
+    lo, hi = kin.lo, kin.hi
+    p = CLIK
+    q = np.asarray(q_start, float)[:N].copy()
+    origins = lambda qq: np.array([T.translation for T in kin.frames(qq)])
+    ts, qs, bad = [], [], 0
+    prev_t = None
+    for pt in cart.points():
+        ok = False
+        for _ in range(p.max_iter):
+            full = kin._full(q)
+            pin.computeJointJacobians(m, d, full)
+            pin.updateFramePlacements(m, d)
+            err = pin.log6(d.oMf[f].inverse() * pt.pose).vector
+            en = float(np.linalg.norm(err))
+            if en < p.tolerance:
+                ok = True
+                break
+            J = pin.getFrameJacobian(m, d, f, pin.ReferenceFrame.LOCAL)[:, :N]
+            JJT = J @ J.T
+            JJT[np.diag_indices_from(JJT)] += p.damping * max(1.0, en * 10.0)
+            q = np.clip(q + p.step_size * J.T @ np.linalg.solve(JJT, err), lo, hi)
+        bad += not ok
+        dt = SERVO_DT if prev_t is None else max(pt.time - prev_t, 1e-6)
+        prev_t = pt.time
+        J = kin.jacobian(q, "tcp")
+        ln = matched_gain(dt) * (np.eye(N) - np.linalg.pinv(J, rcond=1e-6) @ J) @ (rest - q)
+        if float(np.max(np.abs(ln))) >= POSTURE_DEADBAND * REST_LOOP_HZ * dt:
+            o0, k, lim = origins(q), 1.0, FLOOR_MPS * dt
+            for _ in range(3):                          # the chord cap, as the teleop's (two refinements)
+                c = float(np.max(np.linalg.norm(origins(q + k * ln) - o0, axis=1)))
+                if c <= lim * (1 + 1e-9) or c <= 0:
+                    break
+                k *= lim / c
+            q = np.clip(q + min(k, 1.0) * ln, lo, hi)
+        ts.append(pt.time)
+        qs.append(q.copy())
+    return np.array(ts), np.array(qs), bad
+
+
 def plan_servo(kin: ArmKinematics, q_start, goal: pin.SE3, *, lin_vel: float, lin_acc: float,
                ang_vel: float, ang_acc: float, joint_vel: np.ndarray,
-               duration: Optional[float] = None, rot_tol: Optional[float] = None) -> Trajectory:
+               duration: Optional[float] = None, rot_tol: Optional[float] = None,
+               rest: Optional[np.ndarray] = None) -> Trajectory:
     """rebot_ctl's end-pose controller pipeline (RebotArmEndPose.move_to_traj): IK for the goal from
     ``q_start``; a min-jerk SE(3) geodesic from FK(q_start) to FK(IK solution); CLIK
     (``track_trajectory``, null-space joint-limit avoidance) into joint samples; finite-difference
@@ -194,14 +247,19 @@ def plan_servo(kin: ArmKinematics, q_start, goal: pin.SE3, *, lin_vel: float, li
                         f"({MAX_SAMPLES * SERVO_DT:.0f} s)", code="move_too_long",
                         hint="split it into shorter moves, or give a higher speed")
     cart = plan_cartesian_geodesic_trajectory(T_start, T_end, T, TrajPlanParams(dt=SERVO_DT, profile=TrajProfile.MIN_JERK))
-    full = np.zeros(kin.model.nq)
-    full[:N] = q_start
-    pts = track_trajectory(kin.model, kin.tcp, cart.trajectory, full, CLIK, null_gain=NULL_GAIN, controlled_joints=N)
-    if not pts:
+    if rest is not None:                        # a redundant arm: the teleop's elbow rule along the path
+        t, q, unconverged = _track_posture(kin, cart.trajectory, q_start, np.asarray(rest, float))
+    else:
+        full = np.zeros(kin.model.nq)
+        full[:N] = q_start
+        pts = track_trajectory(kin.model, kin.tcp, cart.trajectory, full, CLIK, null_gain=NULL_GAIN,
+                               controlled_joints=N)
+        t = np.array([p.time for p in pts])
+        q = np.array([p.q[:N] for p in pts]) if pts else np.zeros((0, N))
+        unconverged = int(sum(not p.ik_success for p in pts))
+    if not len(t):
         raise PlanError("the path tracker returned no samples", code="planner_empty",
                         hint="retry; if it repeats, use a goal slightly nearer the arm")
-    t = np.array([p.time for p in pts])
-    q = np.array([p.q[:N] for p in pts])
     # finite-difference velocity feedforward, zero at the end (as RebotArmEndPose, but over the
     # samples' actual spacing: it divided T by the number of points, not of intervals)
     qd = np.zeros_like(q)
@@ -219,7 +277,7 @@ def plan_servo(kin: ArmKinematics, q_start, goal: pin.SE3, *, lin_vel: float, li
                         hint=None if retry else "route around the singularity: go through an intermediate pose to "
                                                 "one side, or use a joint-space move (a named pose or POST /home)")
     info = {"distance_m": round(d, 5), "angle_rad": round(th, 5),
-            "clik_unconverged": int(sum(not p.ik_success for p in pts))}
+            "clik_unconverged": unconverged, **({"elbow": "rest pull (as the IK teleop)"} if rest is not None else {})}
     if requested:
         info["requested"] = requested   # the goal was not exactly reachable: this is what was asked for
     return Trajectory("servo", t, q, qd, goal=goal, info=info)

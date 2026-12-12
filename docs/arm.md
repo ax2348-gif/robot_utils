@@ -265,7 +265,12 @@ on the arm. "Reached" only makes sense here.
 1. **Plan** (planner process), as the end-pose controller: IK for the goal from the measured pose
    (200 iterations, tolerance 1e-4, rotation weight 0.02); a min-jerk SE(3) geodesic from the
    measured TCP to the IK solution's pose; `track_trajectory` (CLIK with null-space joint-limit
-   avoidance, gain 0.1) into joint samples every 10 ms; finite-difference velocities, zero at the
+   avoidance, gain 0.1: a no-op on the 6-DoF reBot, whose null space is empty) into joint samples every
+   10 ms. A redundant arm (the OpenArm) tracks with the same CLIK steps and no limit gradient, then
+   after each sample the IK teleop's elbow rule (ik_wbc `elbow_mode` anvil, robots/rest.py): one step
+   `g (I - J⁺J)(rest - q)` toward Anvil's rest posture, g 0.02 per 2 ms at the sample period, every joint
+   origin ≤ 0.09 m/s (rebot_ctl's limit gradient, applied at every CLIK iteration, refused every
+   Cartesian move from the OpenArm's ready pose: 2026-12-12); finite-difference velocities, zero at the
    end. The node adds the duration: from the TCP speed and acceleration limits (per request, never
    above the node's: min-jerk peaks 1.875·d/T and 5.77·d/T², linear and angular parts of the
    geodesic), or a requested duration, refused if it breaks them.

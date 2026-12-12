@@ -12,10 +12,15 @@ docs/plans/agent_node_v1.md. On top of agent_nav's design (below):
   node's), and refusals keep their status and fields. Not forwarded: track, chunk, profiles, TCP
   offset, limits.
 - **Defensive wheel alignment** on `/arm/servo` (`align_wheels`, default true; the human's
-  `POST /alignment?force=` overrides): from the measured TCP to the target, the horizontal direction
-  in base axes (the arm frame's axes are the base's); under 0.02 m of travel or within 15° of the
-  alignment in force (axis, no sign) nothing changes; otherwise pose_servo `/align` with that unit
-  translation twist (drives coasting), waiting ≤ 1 s for `aligned`. Only an idle base, enabled here.
+  `POST /alignment?force=` overrides): along the grippers' mean horizontal velocity in base axes (each
+  arm frame's rotation from its `GET /geometry` `arm_in_base`): this move's (measured TCP to the target
+  over the duration the arm will plan: the requested one, else its soft TCP limits with min-jerk peaks)
+  and every other arm's move still executing (its goal from the measured TCP over the rest of its
+  planned duration). Moving arms under 0.02 m of horizontal travel don't count; all under it, a mean
+  under 0.25 of the fastest arm's (opposite moves), or within 15° of the alignment in force (axis, no
+  sign): nothing changes; otherwise pose_servo `/align` with that unit translation twist (drives
+  coasting), waiting ≤ 1 s for `aligned`. Only an idle base, enabled here. The reply's `align` has
+  `arms` (each moving arm's `travel_m`, `duration_s`, `v_xy`) and `mean_v_xy` on a robot with several.
 - **Stop reflex: force / opt-in.** The human's `POST /reflex?force=` (default on) arms it for every
   goal; with it off, a goal's `reflex: true` arms it.
 - **`since_last_call`** first in every agent reply (not the human's): the robot turns of the
@@ -254,7 +259,10 @@ See `guide.md` (Reference) and `/docs`. In addition:
 Several arms (a bimanual robot, `--robot rebot_bimanual`): `/arm/*` is the first arm (`arm_left`), and
 `/arms/{name}/*` (enable, disable, servo, home, gripper, cancel, ik, geometry, state) drives each arm with its own
 lease held here; `GET /arms` lists them; `POST /enable`, `/disable` and the e-stop cover every arm (`arms` in the
-replies and in `/state`).
+replies and in `/state`). Replies and refusals name each arm (`arm_left: ...`); `/plan/check` draws every arm
+(`robot.arms`; `arms: {name: {pose | q}}` imagines each; `arm` is the first's); `q` takes one angle per joint
+(7 on the OpenArm). On the robot the landing page starts it with `--robot openarm_bimanual`
+(deploy/openarm_bench/nodes.yaml; without it, it drove the reBot's `arm`).
 
 ## Options
 

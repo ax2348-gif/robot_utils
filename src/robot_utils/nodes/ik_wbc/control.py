@@ -68,9 +68,8 @@ PINV_RCOND = 1e-6          # the elbow pull's exact null space drops directions 
 STEP_RTOL = 1e-3           # the stepped solve has converged within this share of the step (weighted metric)
 LIMIT_HOLD = 1e-3          # rad: a joint this close to its range is held when the elbow pull pushes it further
 POSTURE_EVERY = 4          # ticks: the human-like attractor's refresh (25 Hz at 100 Hz)
-POSTURE_DEADBAND = 1e-6    # rad: no posture step below this (Anvil, measured)
-# Anvil's OpenArm v2 rest posture (their shipped OpenArm v2 bimanual workcell, ik rest_pose_deg; read 2026-12-03)
-ANVIL_REST = {"left": np.radians([0, -10, 0, 90, 0, 0, 0]), "right": np.radians([0, 10, 0, 90, 0, 0, 0])}
+# Anvil's OpenArm v2 rest posture and posture deadband (robots/rest.py: the arm node's planner pulls the same way)
+from ...robots.rest import ANVIL_REST, POSTURE_DEADBAND  # noqa: E402
 
 
 @dataclass

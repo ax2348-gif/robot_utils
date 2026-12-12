@@ -124,7 +124,8 @@ class ArmRequests:
                               kind="pose", name=name)
         else:
             rot_tol = None if max_rot_deg is None else math.radians(max_rot_deg)
-            traj = self._plan("servo", q0, pose, joint_vel=s.joint_vel, duration=duration, rot_tol=rot_tol, **lim)
+            traj = self._plan("servo", q0, pose, joint_vel=s.joint_vel, duration=duration, rot_tol=rot_tol,
+                              rest=getattr(self, "posture_rest", None), **lim)
         return self._start(traj, "servo", q0)
 
     def _home_traj(self, kind: str):

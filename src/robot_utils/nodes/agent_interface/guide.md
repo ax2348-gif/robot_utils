@@ -164,7 +164,9 @@ seen. Proposals are suggestions. Verify them and adjust them yourself.
 **Imagine the whole robot.** `/plan/check` also draws the robot at the goal into the snapshot
 (`robot.view`: the base in cyan, the arm in orange, the fingertips L/R in magenta), with the arm as
 it is now, or at `"arm": {"pose": {pos, rpy}, "gap_mm": 40}` (a TCP pose in the arm frame, solved as
-the arm node's `POST /ik`) or `{"q": [...]}`. It returns the fingertips in the goal's base frame,
+the arm node's `POST /ik`) or `{"q": [...]}` (joint angles, one per joint: only to imagine; the arm moves only by poses and named
+poses). With several arms every arm is drawn, `"arms": {"arm_right": {...}}` imagines each, and
+`robot.arms` gives each arm's fingertips and reach. It returns the fingertips in the goal's base frame,
 the snapshot's and the world, how far the arm reaches past the frame, and the depth points that
 would be inside the arm (`depth_points_in_arm`: something in the way, or the arm itself where it
 is now). One call checks a base move, an arm pose, or both; nothing moves. Only what lies in the
@@ -258,12 +260,17 @@ curl -s -X POST $N/arm/gripper -H 'content-type: application/json' -d '{"gap_mm"
 
 - **Replies are the arm node's**, unchanged, after `since_last_call`; so are its refusals (a move
   that can't be planned is `422` with `code`, `retry` and `nearest`: nothing moved).
-- **Defensive wheel alignment.** Before an arm servo, the wheels are turned along the move's
-  horizontal direction with the drive motors coasting, so if the arm pushes against something the
-  base rolls back instead of dragging its tyres. It is on by default (`"align_wheels": false` turns it
-  off; the operator may force it). Mostly vertical moves (under 2 cm sideways) and named poses
-  change nothing, nor do directions within 15° of the current alignment (the axis has no sign). The
-  reply's `align` says what was done. Your next base goal ends the alignment.
+- **Defensive wheel alignment.** Before an arm servo, the wheels are turned along the grippers'
+  mean horizontal velocity with the drive motors coasting, so if the arms push against something the
+  base rolls back instead of dragging its tyres: this move, and with several arms every other arm's
+  move still running. It is on by default (`"align_wheels": false` turns it off; the operator may
+  force it). Mostly vertical moves (under 2 cm sideways) and named poses change nothing, nor do
+  directions within 15° of the current alignment (the axis has no sign), nor arms moving in opposite
+  directions (they cancel). The reply's `align` says what was done (`arms`: each arm's part,
+  `mean_v_xy`). Your next base goal ends the alignment.
+- **Several arms** (`GET /arms`; a bimanual robot): `/arm/...` is the first arm, `/arms/{name}/...`
+  the same calls for each arm. `POST /enable` takes them all. Two arms may move at once: start the
+  second servo while the first runs. Replies and refusals name the arm.
 - **Jams.** If the arm stops moving but keeps pushing (a static arm whose joint torque stays over a
   band for a second), it stops pushing and holds where it is; a move in progress ends `jammed`, and
   the jam arrives in `since_last_call` (`source: arm`, the joint and its torque). Back off along the

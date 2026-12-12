@@ -140,6 +140,9 @@ def main() -> None:
     node.events.add(f"timing {settings.timing}: a {settings.stale_on * 1e3:.0f} ms reading gap or a "
                     f"{settings.ctl_heartbeat:g} s silent control process faults")
     node.mirror = arm.mirror                       # GET /links says so (the pages mirror the arm's boxes)
+    from ...robots.rest import rest_for
+    from .config import N
+    node.posture_rest = rest_for(arm.side, N)      # a redundant arm's servo moves bend the elbow as the IK teleop
     app = create_app(node, sim=bool(args.sim))
     kind = {None: "hardware", "toy": "sim"}.get(args.sim, f"sim {args.sim}")
     serve(app, args, banner=f"arm node {args.name!r} (robot {robot.name}, arm {arm.name}{' (mirrored)' if arm.mirror else ''}; "

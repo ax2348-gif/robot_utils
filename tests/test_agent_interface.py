@@ -479,13 +479,13 @@ def test_plan_check_draws_the_robot_and_counts_depth_in_the_arm(stack):
     r = post(st, "/plan/check", {"frame": "local", "x": 0.5, "y": 0.0, "theta": 0.0}).json()
     rv = r["robot"]
     assert rv["view"].startswith("images/") and rv["goal_in_snapshot_base"][:2] == pytest.approx([0.5, 0.0], abs=0.02)
-    assert any("arm node unavailable" in w for w in rv["warnings"])
+    assert any("arm node unavailable" in w for w in rv["warnings"]), rv["warnings"]
     assert get(st, "/" + rv["view"]).headers["content-type"] == "image/jpeg"
     # a stand-in arm: one box (the "jaw") reaching 2.5 m ahead of the arm frame, i.e. into the board 3 m ahead
     T = np.eye(4); T[:3, 3] = [0.1159, -0.1459, 0.22225]
     seen = {}
 
-    def fake_geometry(arm):
+    def fake_geometry(arm, name=None):
         seen["arm"] = arm
         return {"which": "ik" if arm else "measured", "q": [0.0] * 6, "gap_mm": 40.0, "ik": {"ok": True, "exact": True} if arm else None,
                 "frames": {"arm_in_base": {"matrix": T.tolist(), "xyz": [0.1159, -0.1459, 0.22225], "source": "test"}},

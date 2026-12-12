@@ -59,6 +59,8 @@ REFLEX_MARGIN_MAX = 1.0      # m: a goal may set its margin anywhere in (0, this
 ALIGN_DEADZONE_M = 0.02      # defensive alignment: horizontal arm travel under this changes nothing
 ALIGN_HYSTERESIS_DEG = 15.0  # nor a direction within this of the current alignment (an axis: no sign)
 ALIGN_WAIT_S = 1.0           # wait at most this for the wheels to align before the arm moves
+ALIGN_CANCEL = 0.25          # several arms: a mean horizontal velocity under this share of the fastest arm's is no
+                             # direction (opposite moves cancel): the wheels stay as they are
 ANOMALY_M = 0.01             # base anomaly: moved this far ...
 ANOMALY_DEG = 1.0            # ... or turned this much from where an idle stretch began
 ANOMALY_QUIET_S = 1.0        # an idle stretch starts this long after the last goal / stop (braking settles)
@@ -175,6 +177,7 @@ class AgentNav:
                           "last": None}
         self.arm_states = {a: {"token": None, "lease_id": None, "heartbeat": 1.0, "enabled": False, "jams_seen": None,
                                "error": None} for a in (self.arm_names or ["arm"])}
+        self._arm_rot: dict = {}                # arm name -> its frame's rotation in the base frame (alignment)
         self.anomaly = {"checking": False, "ref": None, "push": None, "count": 0, "last": None}
         self._base_busy_t = 0.0                 # monotonic s the base was last driven (goal, braking, holding, stop)
         self._swerve_lease = (0.0, None)        # (monotonic s read, holder or None)
@@ -208,6 +211,10 @@ class AgentNav:
         """The targets key of an arm: ``arm`` for the primary, ``arm:<name>`` for the others."""
         name = self._arm_name(arm)
         return "arm" if name == next(iter(self.arm_states)) else f"arm:{name}"
+
+    def _arm_label(self, arm: Optional[str]) -> str:
+        """How replies name an arm: ``arm`` on a one-arm robot, else its name (the primary's too)."""
+        return "arm" if len(self.arm_names) <= 1 else self._arm_name(arm)
 
     def _client(self, key: str, timeout: float = 5.0) -> NodeClient:
         t = self.targets.get(key)
@@ -613,9 +620,7 @@ class AgentNav:
                      "drive": "swerve (holonomic): it can translate in any direction while turning, and turn in place",
                      "wheels": [{"name": w["name"], "x": round(w["x"], 4), "y": round(w["y"], 4)} for w in wheels],
                      "turn_in_place_sweep_radius_m": round(math.hypot(G.HALF, G.HALF), 3),
-                     "height_note": "low base (top surface 0.22 m) with a camera mast (the tallest part); the arm "
-                                    "stands on the front-right corner and its gripper can reach past the front: the arm "
-                                    "node's GET /geometry gives where it is, and /plan/check draws it"},
+                     "height_note": self._height_note()},
             "camera": camera,
             "limits": {"profile": self.profile, "caps": caps, "wheel_speed_max_m_s": WHEEL_SPEED_MAX,
                        "steer_rate_max_rad_s": round(STEER_RATE_MAX, 3)},
@@ -631,6 +636,15 @@ class AgentNav:
         if log_turn:
             self.turn(actor, "robot", {}, {k: out[k] for k in ("body", "camera", "diagram")}, comment, [img] if img else [])
         return out
+
+    def _height_note(self) -> str:
+        if len(self.arm_names) > 1:
+            return (f"low base (top surface 0.22 m) with {len(self.arm_names)} arms ({', '.join(self.arm_names)}) on "
+                    "a raised mount; their grippers can reach past the front: GET /arms/{name}/geometry gives where "
+                    "each is, and /plan/check draws them all")
+        return ("low base (top surface 0.22 m) with a camera mast (the tallest part); the arm stands on the "
+                "front-right corner and its gripper can reach past the front: the arm node's GET /geometry gives where "
+                "it is, and /plan/check draws it")
 
     # -- perception (read-only) -------------------------------------------------------------------
 
@@ -909,19 +923,20 @@ class AgentNav:
 
     def plan_check(self, actor: str, frame: str, x: float, y: float, theta: float, snapshot: Optional[str] = None,
                    comment: str = "", arm: Optional[dict] = None, view: bool = True,
-                   also_use: Optional[list] = None) -> dict:
+                   also_use: Optional[list] = None, arms: Optional[dict] = None) -> dict:
         self._need_session(actor)
         r = self.resolve(frame, x, y, theta)
         chk, s = self._check(r, snapshot, also_use)
         tag = f"check{self.n_turn + 1}"
         imgs = self._check_images(chk, s, r, tag)
         out = {"goal": r, "check": _public(chk), "bev": f"images/{imgs[0]}" if imgs else None}
-        if view or arm is not None:
-            robot, vimg = self._robot_view(s, r, arm, tag)
+        if view or arm is not None or arms:
+            robot, vimg = self._robot_view(s, r, arm, tag, arms)
             out["robot"] = robot
             if vimg:
                 imgs.append(vimg)
         req = {"frame": frame, "x": x, "y": y, "theta": theta, **({"arm": arm} if arm is not None else {}),
+               **({"arms": arms} if arms else {}),
                **({"also_use": also_use} if also_use is not None else {})}
         self.turn(actor, "plan_check", req, out, comment, imgs,
                   level="warn" if chk.get("warnings") or (out.get("robot") or {}).get("warnings") else "info")
@@ -1006,15 +1021,18 @@ class AgentNav:
         self.turn(actor, "geometry_set", {"camera": camera, "arm": arm}, out, comment, level="warn")
         return out
 
-    def _arm_geometry(self, arm: Optional[dict]) -> dict:
-        """The arm node's geometry: now (arm None) or at a TCP pose / joint angles (arm dict)."""
+    def _arm_geometry(self, arm: Optional[dict], name: Optional[str] = None) -> dict:
+        """An arm node's geometry (``name``: which arm; None the primary): now (arm None) or at a TCP pose / joint
+        angles (arm dict)."""
+        key = self._arm_key(name) if self.arm_names else "arm"
         if arm is None:
-            return self._call("arm", "GET", "/geometry", timeout=5)
+            return self._call(key, "GET", "/geometry", timeout=5)
         body = {k: arm[k] for k in ("pose", "q", "gap_mm", "max_rot_deg") if arm.get(k) is not None}
         body["seed"] = "measured"
-        return self._call("arm", "POST", "/geometry", body, timeout=8)
+        return self._call(key, "POST", "/geometry", body, timeout=8)
 
-    def _robot_view(self, s: Optional[Snapshot], resolved: dict, arm: Optional[dict], tag: str) -> tuple[dict, Optional[str]]:
+    def _robot_view(self, s: Optional[Snapshot], resolved: dict, arm: Optional[dict], tag: str,
+                    arms: Optional[dict] = None) -> tuple[dict, Optional[str]]:
         """The whole robot (base + arm) at the goal pose, drawn into the snapshot, with the fingertips
         and the depth points inside the arm's boxes. Imagination only: nothing moves."""
         out: dict = {"warnings": []}
@@ -1031,53 +1049,77 @@ class AgentNav:
         out["goal_in_snapshot_base"] = [round(v, 4) for v in gb]
         boxes = [(G.place(b, Rg, tg), G.BODY_COLOR) for b in G.body_boxes()]
         pts = []
-        try:
-            geo = self._arm_geometry(arm)
-        except RequestError as e:
-            if e.status < 500:
-                raise                                   # a bad arm request: the agent's to fix
-            geo = None
-            W.append(f"arm node unavailable ({e}): base only")
-        if geo is not None:
+        names = self.arm_names or [None]
+        several = len(names) > 1
+        imagined = dict(arms or {})
+        if arm is not None:
+            imagined.setdefault(names[0], arm)
+        unknown = [n for n in imagined if n not in names]
+        if unknown:
+            raise RequestError(404, f"no arm {unknown[0]!r} (arms: {', '.join(n for n in names if n) or 'none'})")
+        wx = lambda p: list(s.cloud.base_to_world_xy(p[0], p[1])) + [p[2]]
+        back = lambda p: Rg.T @ (np.asarray(p) - tg)                                   # snapshot base -> goal base
+        P = s.cloud.p_b
+        if P is not None:
+            P = P.reshape(-1, 3)
+            P = P[np.isfinite(P).all(1)]
+        per_arm, all_hits = {}, []
+        for name in names:
+            tag_arm = f"{name}: " if several else ""
+            try:
+                geo = self._arm_geometry(imagined.get(name), name)
+            except RequestError as e:
+                if e.status < 500:
+                    raise                                   # a bad arm request: the agent's to fix
+                W.append(f"{self._arm_label(name) if name else 'arm'} node unavailable ({e}): "
+                         + ("not drawn" if several else "base only"))
+                continue
             T_desc_ab = np.asarray(geo["frames"]["arm_in_base"]["matrix"], float)  # arm frame -> base (description)
             R_desc = T_desc_ab[:3, :3]
             T_ab = self.corrected("arm", T_desc_ab)                                # with the session's correction
-            to_snap = lambda p_arm: Rg @ (T_ab[:3, :3] @ np.asarray(p_arm) + T_ab[:3, 3]) + tg
+            to_snap = lambda p_arm, T_ab=T_ab: Rg @ (T_ab[:3, :3] @ np.asarray(p_arm) + T_ab[:3, 3]) + tg
             arm_boxes = []
             for b in geo["boxes"]:
                 axes_arm = R_desc.T @ np.array(b["axes_base"]).T                     # columns = box axes, arm frame
-                bb = {"name": b["name"], "center": to_snap(b["center"]["arm"]), "axes": Rg @ T_ab[:3, :3] @ axes_arm,
-                      "size": np.array(b["size_m"])}
+                bb = {"name": (f"{name}/" if several else "") + b["name"], "center": to_snap(b["center"]["arm"]),
+                      "axes": Rg @ T_ab[:3, :3] @ axes_arm, "size": np.array(b["size_m"])}
                 arm_boxes.append(bb)
                 boxes.append((bb, G.ARM_COLOR))
             ft = geo["fingertips"]
             tips = {"left": ft["left"]["arm"], "right": ft["right"]["arm"], "center": ft["center"]["arm"]["pos"]}
             P_tips = {k: to_snap(v) for k, v in tips.items()}
-            pts += [(P_tips["left"], "L", G.TIP_COLOR), (P_tips["right"], "R", G.TIP_COLOR)]
-            wx = lambda p: list(s.cloud.base_to_world_xy(p[0], p[1])) + [p[2]]
-            back = lambda p: Rg.T @ (np.asarray(p) - tg)                               # snapshot base -> goal base
-            out["arm"] = {"which": geo["which"], "q": geo["q"], "gap_mm": geo["gap_mm"], "ik": geo.get("ik"),
-                          "arm_in_base": {**geo["frames"]["arm_in_base"], "effective": [[round(float(v), 6) for v in row] for row in T_ab],
-                                          "session_correction": self.geom_corr["arm"] if self._corr_active("arm") else None}}
-            if self._corr_active("arm"):
-                W.append("session arm-mount correction active (GET /session/geometry): the arm is drawn with it; the arm "
-                         "node's own replies (and every motion command) use the description")
-            out["fingertips"] = {k: {"base": [round(float(v), 4) for v in back(p)],
-                                     "snapshot_base": [round(float(v), 4) for v in p],
-                                     "world": [round(float(v), 4) for v in wx(p)]} for k, p in P_tips.items()}
-            out["past_footprint_m"] = geo["extent_base"]["past_footprint_m"]
+            pre = (name.split("_")[-1][:1] if several else "")
+            pts += [(P_tips["left"], pre + "L", G.TIP_COLOR), (P_tips["right"], pre + "R", G.TIP_COLOR)]
+            one = {"arm": {"which": geo["which"], "q": geo["q"], "gap_mm": geo["gap_mm"], "ik": geo.get("ik"),
+                           "arm_in_base": {**geo["frames"]["arm_in_base"],
+                                           "effective": [[round(float(v), 6) for v in row] for row in T_ab],
+                                           "session_correction": self.geom_corr["arm"] if self._corr_active("arm") else None}},
+                   "fingertips": {k: {"base": [round(float(v), 4) for v in back(p)],
+                                      "snapshot_base": [round(float(v), 4) for v in p],
+                                      "world": [round(float(v), 4) for v in wx(p)]} for k, p in P_tips.items()},
+                   "past_footprint_m": geo["extent_base"]["past_footprint_m"]}
             ik = geo.get("ik")
             if ik is not None and not ik.get("exact", ik.get("ok")):
-                W.append("the arm pose is not exactly reachable: drawn at the nearest reachable configuration (`arm.ik`)")
-            P = s.cloud.p_b
+                W.append(f"{tag_arm}the arm pose is not exactly reachable: drawn at the nearest reachable configuration "
+                         "(`arm.ik`)")
             if P is not None:
-                P = P.reshape(-1, 3)
-                P = P[np.isfinite(P).all(1)]
                 hits = [{"box": b["name"], "points": n} for b in arm_boxes if (n := G.points_in_box(P, b)) > 0]
-                out["depth_points_in_arm"] = hits
-                if hits:
-                    W.append("depth points inside the arm's boxes at this pose: an object would be in the way, or it is "
-                             "the arm itself where it is now (" + ", ".join(f"{h['box']}: {h['points']}" for h in hits) + ")")
+                one["depth_points_in_arm"] = hits
+                all_hits += hits
+            per_arm[name] = one
+        if per_arm and self._corr_active("arm"):
+            W.append("session arm-mount correction active (GET /session/geometry): the arm is drawn with it; the arm "
+                     "node's own replies (and every motion command) use the description"
+                     + (" (applied to every arm)" if several else ""))
+        if names[0] in per_arm:
+            out.update(per_arm[names[0]])                       # the primary arm under the one-arm names
+        if several and per_arm:
+            out["arms"] = per_arm
+            if P is not None:
+                out["depth_points_in_arm"] = all_hits
+        if all_hits:
+            W.append("depth points inside the arm's boxes at this pose: an object would be in the way, or it is "
+                     "the arm itself where it is now (" + ", ".join(f"{h['box']}: {h['points']}" for h in all_hits) + ")")
         jpg, info = G.robot_view_image(s.jpeg, s.cam, s.T_bc, boxes, pts,
                                        label=f"{tag}: the robot at the goal, drawn into {s.sid} (cyan base, orange arm)")
         out.update(info)
@@ -1370,7 +1412,7 @@ class AgentNav:
         arm (None: the primary)."""
         headers = {}
         st, key = self.arm_states[self._arm_name(arm)], self._arm_key(arm)
-        label = "arm" if key == "arm" else self._arm_name(arm)
+        label = self._arm_label(arm)
         if lease:
             tok = st["token"]
             if tok is None:
@@ -1438,7 +1480,7 @@ class AgentNav:
             time.sleep(ARM_POLL_S)
             for a, st in self.arm_states.items():
                 key = self._arm_key(a)
-                label = "arm" if key == "arm" else a
+                label = self._arm_label(a)
                 if not self.targets.get(key) or st["token"] is None:
                     continue
                 c = clients.get(a)
@@ -1476,7 +1518,7 @@ class AgentNav:
 
     def _jam_events(self, j: dict, arm: Optional[str] = None) -> None:
         st = self.arm_states[self._arm_name(arm)]
-        label = "arm" if self._arm_key(arm) == "arm" else self._arm_name(arm)
+        label = self._arm_label(arm)
         count = int(j.get("count") or 0)
         seen = st["jams_seen"]
         st["jams_seen"] = count
@@ -1539,8 +1581,10 @@ class AgentNav:
         """POST /arm/servo: defensive wheel alignment first (unless off and not forced), then the arm's planned move."""
         self._need_arm_motion(actor)
         if self.arm_states[self._arm_name(arm)]["token"] is None:
-            raise RequestError(409, "the arm is not enabled through agent_interface: POST /enable (or /arm/enable)")
-        align = self._defend(body.get("pose"), align_wheels, arm)
+            route = "/arm" if self._arm_key(arm) == "arm" else f"/arms/{self._arm_name(arm)}"
+            raise RequestError(409, f"{self._arm_label(arm)} is not enabled through agent_interface: POST /enable (or "
+                                    f"{route}/enable)")
+        align = self._defend(body.get("pose"), align_wheels, arm, body)
         req = self._with_arm({**body, "align_wheels": align_wheels}, arm)
         try:
             out = self._arm_call("POST", "/servo", body, lease=True, timeout=15, arm=arm)
@@ -1555,9 +1599,12 @@ class AgentNav:
 
     # -- defensive wheel alignment ------------------------------------------------------------------------
 
-    def _defend(self, pose: Optional[dict], requested: bool, arm: Optional[str] = None) -> dict:
-        """Set the wheels (drives coasting) along the arm move's horizontal direction, so a push from the arm rolls
-        the base instead of dragging the tyres sideways. Skipped (and said) when it can't or needn't."""
+    def _defend(self, pose: Optional[dict], requested: bool, arm: Optional[str] = None,
+                body: Optional[dict] = None) -> dict:
+        """Set the wheels (drives coasting) along the grippers' mean horizontal velocity, so a push from the arms rolls
+        the base instead of dragging the tyres sideways: this move's (its target from the TCP now, over its expected
+        duration) and every other arm's move still executing (its goal from the TCP now, over its remaining time), in
+        the base frame. Skipped (and said) when it can't or needn't."""
         a = self.alignment
         res = {"requested": requested, "forced": bool(a["force"] and not requested), "done": False}
 
@@ -1574,14 +1621,27 @@ class AgentNav:
         ps = self._call("pose_servo", "GET", "/state", timeout=2)
         if ps.get("status") != "idle":
             return skip(f"the base is {ps.get('status')}: only an idle base is aligned")
-        tcp = self._arm_call("GET", "/kinematics", timeout=3, arm=arm)["tcp"]["pos"]   # arm frame: axes parallel to the base's
-        dx, dy = pose["pos"][0] - tcp[0], pose["pos"][1] - tcp[1]
-        d = math.hypot(dx, dy)
-        res["travel_m"] = round(d, 3)
-        if d < a["deadzone_m"]:
-            return skip(f"horizontal travel {d:.3f} m < the deadzone {a['deadzone_m']:g} m (mostly vertical)")
-        axis = math.degrees(math.atan2(dy, dx)) % 180.0
-        res["axis_deg"] = round(axis, 1)
+        name = self._arm_name(arm)
+        moves = {name: self._move_velocity(name, pose, body or {})}
+        for other in self.arm_names:
+            if other != name:
+                mv = self._other_move(other)
+                if mv is not None:
+                    moves[other] = mv
+        res["travel_m"] = moves[name]["travel_m"]
+        if len(self.arm_names) > 1:
+            res["arms"] = {k: {kk: v[kk] for kk in ("travel_m", "v_xy", "duration_s")} for k, v in moves.items()}
+        if all(m["travel_m"] < a["deadzone_m"] for m in moves.values()):
+            return skip(f"horizontal travel {res['travel_m']:.3f} m < the deadzone {a['deadzone_m']:g} m (mostly "
+                        "vertical)" + (" for every moving arm" if len(moves) > 1 else ""))
+        vs = np.array([m["v_xy"] for m in moves.values() if m["travel_m"] >= a["deadzone_m"]])
+        mean = vs.mean(axis=0)
+        res["mean_v_xy"] = [round(float(v), 4) for v in mean]
+        if np.linalg.norm(mean) < ALIGN_CANCEL * np.linalg.norm(vs, axis=1).max():
+            return skip("the arms' horizontal motions cancel (mean velocity under "
+                        f"{ALIGN_CANCEL:g} of the fastest arm's): no direction to align for, the wheels stay as they are")
+        axis = round(math.degrees(math.atan2(mean[1], mean[0])) % 180.0, 1) % 180.0   # an axis: 179.95 is 0
+        res["axis_deg"] = axis
         cur = (ps.get("align") or {}).get("twist")
         if cur is not None and abs(cur[2]) < 1e-6:
             cur_axis = math.degrees(math.atan2(cur[1], cur[0])) % 180.0
@@ -1607,6 +1667,58 @@ class AgentNav:
             res["why"] = f"not aligned within {ALIGN_WAIT_S:g} s: the arm moves anyway"
         a["last"] = {"t": time.time(), **res}
         return res
+
+    def _arm_rotation(self, name: str) -> np.ndarray:
+        """The arm frame's rotation in the base frame (the description's, as the arm's own motion uses; cached)."""
+        R = self._arm_rot.get(name)
+        if R is None:
+            try:
+                geo = self._arm_call("GET", "/geometry", timeout=5, arm=name)
+                R = self._arm_rot[name] = np.asarray(geo["frames"]["arm_in_base"]["matrix"], float)[:3, :3]
+            except (RequestError, KeyError, TypeError, ValueError):
+                return np.eye(3)                        # unknown (not cached): the arm frame's axes as the base's
+        return R
+
+    def _move_velocity(self, name: str, pose: dict, body: dict) -> dict:
+        """The commanded move's mean horizontal TCP velocity in the base frame: its travel over the duration the arm
+        will plan for it (the requested one, else the arm's soft TCP speed and acceleration limits with min-jerk
+        peaks, as its planner; the rotation's share included)."""
+        k = self._arm_call("GET", "/kinematics", timeout=3, arm=name)["tcp"]
+        d_arm = np.asarray(pose["pos"], float) - np.asarray(k["pos"], float)
+        try:
+            lim = (self._arm_call("GET", "/limits", timeout=3, arm=name) or {}).get("soft") or {}
+        except RequestError:
+            lim = {}                                    # the defaults below
+        lv, la = body.get("lin_vel") or lim.get("lin_vel") or 0.1, body.get("lin_acc") or lim.get("lin_acc") or 0.5
+        av, aa = body.get("ang_vel") or lim.get("ang_vel") or 1.0, body.get("ang_acc") or lim.get("ang_acc") or 3.0
+        d = float(np.linalg.norm(d_arm))
+        th = _rot_angle(k, pose)
+        T = max(1.875 * d / lv, math.sqrt(5.7735 * d / la), 1.875 * th / av, math.sqrt(5.7735 * th / aa), 1e-3)
+        if body.get("duration"):
+            T = max(T, float(body["duration"]))
+        return self._velocity(name, d_arm, T)
+
+    def _other_move(self, name: str) -> Optional[dict]:
+        """Another arm's move still executing: its mean horizontal velocity over what is left (its goal from the TCP
+        now, over the rest of its planned duration); None if it isn't moving (or can't be read)."""
+        try:
+            st = self._arm_call("GET", "/state", timeout=2, arm=name) or {}
+            m = st.get("motion") or {}
+            if m.get("phase") != "executing" or not m.get("goal"):
+                return None
+            left = (1.0 - float(m.get("progress") or 0.0)) * float(m.get("duration") or 0.0)
+            if left < 0.05:
+                return None
+            k = self._arm_call("GET", "/kinematics", timeout=2, arm=name)["tcp"]
+        except RequestError:
+            return None
+        return self._velocity(name, np.asarray(m["goal"]["pos"], float) - np.asarray(k["pos"], float), left)
+
+    def _velocity(self, name: str, d_arm: np.ndarray, T: float) -> dict:
+        d_b = self._arm_rotation(name) @ d_arm
+        travel = float(math.hypot(d_b[0], d_b[1]))
+        return {"travel_m": round(travel, 3), "duration_s": round(T, 2),
+                "v_xy": [round(float(d_b[0] / T), 4), round(float(d_b[1] / T), 4)]}
 
     # -- base movement anomalies (something moved the base while nothing drove it) ----------------------
 
@@ -1822,6 +1934,23 @@ class AgentNav:
 
 CORR_MAX_M = 0.05          # m per axis: session placement corrections
 CORR_MAX_DEG = 3.0         # degrees per axis
+
+
+def _rot_angle(tcp: dict, pose: dict) -> float:
+    """Rotation angle (rad) from a TCP pose (``quat`` x, y, z, w) to a pose given by ``quat`` or ``rpy`` (0 if neither)."""
+    def mat(p):
+        if p.get("quat") is not None:
+            x, y, z, w = p["quat"]
+            return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                             [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                             [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        if p.get("rpy") is not None:
+            return _rpy(*p["rpy"])
+        return None
+    A, B = mat(tcp), mat(pose)
+    if A is None or B is None:
+        return 0.0
+    return float(math.acos(max(-1.0, min(1.0, (np.trace(A.T @ B) - 1.0) / 2.0))))
 
 
 def _zero_corr() -> dict:

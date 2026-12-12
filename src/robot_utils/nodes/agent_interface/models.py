@@ -503,6 +503,14 @@ class BoxHits(BaseModel):
     points: int = Field(description="Depth points of the snapshot inside it.")
 
 
+class RobotViewArm(BaseModel):
+    """One arm of a robot with several, as drawn (the primary's is also under the one-arm names)."""
+    arm: ArmDrawn
+    fingertips: Fingertips
+    past_footprint_m: PastFootprint
+    depth_points_in_arm: Optional[list[BoxHits]] = None
+
+
 class RobotView(BaseModel):
     """The whole robot at the goal, imagined: the base, and the arm (as it is now, or at `arm`), drawn into the
     snapshot. Nothing moves."""
@@ -517,6 +525,10 @@ class RobotView(BaseModel):
     depth_points_in_arm: Optional[list[BoxHits]] = Field(None, description="Depth points of the snapshot inside each "
                                                          "arm part at the goal: an obstacle in the way, or the arm itself "
                                                          "where it is now.")
+    arms: Optional[dict[str, RobotViewArm]] = Field(None, description="Several arms: each arm drawn, by name (`arm`, "
+                                                                     "`fingertips` and `past_footprint_m` above are the "
+                                                                     "first arm's; `depth_points_in_arm` covers all, "
+                                                                     "boxes named <arm>/<part>).")
     boxes_in_view: Optional[int] = Field(None, description="Robot parts (boxes) with any corner in the image.")
     boxes_partly_out_of_view: Optional[int] = Field(None, description="Parts with some corner outside the image.")
     view: Optional[str] = Field(None, description="Relative URL of the snapshot with the robot drawn in (cyan base, "
@@ -759,6 +771,11 @@ class AlignResult(BaseModel):
     done: bool = Field(description="The wheels are set for this move (now or kept from before).")
     why: Optional[str] = Field(None, description="Why it was skipped, kept, or not aligned in time.")
     travel_m: Optional[float] = Field(None, description="m: the move's horizontal travel (TCP now to the target).")
+    arms: Optional[dict[str, dict[str, Any]]] = Field(None, description="Several arms: each moving arm's part, by name: "
+                                                                        "`travel_m`, `duration_s` (this move's expected, "
+                                                                        "another arm's remaining), `v_xy` (m/s, base frame).")
+    mean_v_xy: Optional[list[float]] = Field(None, description="m/s, base frame: the grippers' mean horizontal velocity "
+                                                               "(the moving arms') the wheels are aligned with.")
     axis_deg: Optional[float] = Field(None, description="Degrees, base frame, [0, 180): the wheels' axis (no sign).")
     kept: Optional[bool] = Field(None, description="Within the hysteresis of the alignment already in force.")
     aligned: Optional[bool] = Field(None, description="Every wheel within 3 degrees of its setting.")
