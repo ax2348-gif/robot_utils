@@ -101,6 +101,7 @@ class ArmSpec:
     # mirrored pair's joints turn the opposite way (the OpenArm's retract); the admin file still overrides both
     named_poses: Optional[dict] = None
     home_via: Optional[tuple] = None
+    pose_via: Optional[dict] = None   # {target: {from: pose, via: [poses]}}: a named pose's waypoints from another
 
     @property
     def dof(self) -> int:
@@ -185,7 +186,8 @@ def arms_of(description: dict) -> list[ArmSpec]:
                            type=str(a.get("type", "rebot")),
                            posture=None if a.get("posture") is None else tuple(float(v) for v in a["posture"]),
                            hw=a.get("hw"), named_poses=a.get("named_poses"),
-                           home_via=None if a.get("home_via") is None else tuple(str(n) for n in a["home_via"])))
+                           home_via=None if a.get("home_via") is None else tuple(str(n) for n in a["home_via"]),
+                           pose_via=a.get("pose_via")))
     return out
 
 

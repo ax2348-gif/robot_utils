@@ -13,6 +13,8 @@ file::
       home: [0, 0, 0, 0, 0, 0]
       ready: [0, -40, -60, 0, 30, 0]
     home_via: [ready]     # optional: poses `home` passes through, in order
+    pose_via:             # optional: a named pose's waypoints when the move starts at another named pose
+      ready: {from: home, via: [retract_drop, retract_fold]}   # (within VIA_FROM_DEG of it on every joint)
     joint_vel_max: [2, 2, 2, 6, 6, 6]   # rad/s, hard caps of the step limit
     gripper:              # the contact detector of the squeeze limit (GripperContact; defaults shown)
       stall_vel: 0.5      # rad/s motor
@@ -260,6 +262,7 @@ def _packaged_poses() -> dict:
 class NodeSettings:
     named_poses: dict = field(default_factory=_packaged_poses)   # rad
     home_via: list = field(default_factory=list)
+    pose_via: dict = field(default_factory=dict)   # target -> {"from": pose, "via": [poses]} (pose_way)
     hard: Limits = field(default_factory=HARD.copy)
     # servo / home abort: output-side TCP error from the command beyond these for ABORT_HOLD_S
     abort_pos: float = 0.10            # m (soft gains track loosely; 30 mm tripped named-pose moves)
@@ -307,7 +310,30 @@ def config_path() -> Path:
     return Path(base) / "robot_utils" / name
 
 
-def arm_poses(s: NodeSettings, named_poses: Optional[dict], home_via, who: str) -> NodeSettings:
+VIA_FROM_DEG = 25.0      # a pose_via applies when every joint starts within this of its `from` pose
+
+
+def _pose_via(s: NodeSettings, raw: dict, who: str) -> None:
+    for target, spec in (raw or {}).items():
+        via = [str(n) for n in (spec or {}).get("via") or []]
+        frm = str((spec or {}).get("from", ""))
+        for n in [str(target), frm, *via]:
+            if n not in s.named_poses:
+                raise ValueError(f"{who}: pose_via names an unknown pose {n!r}")
+        s.pose_via[str(target)] = {"from": frm, "via": via}
+
+
+def pose_way(s: NodeSettings, name: str, q0) -> list:
+    """The waypoints of a move to the named pose ``name`` from ``q0``: its pose_via's poses first when the arm starts
+    at that via's `from` pose (every joint within VIA_FROM_DEG), then the pose."""
+    spec = s.pose_via.get(name)
+    if spec and np.max(np.abs(np.asarray(q0, float)[:N] - s.named_poses[spec["from"]])) <= math.radians(VIA_FROM_DEG):
+        return [s.named_poses[n] for n in spec["via"]] + [s.named_poses[name]]
+    return [s.named_poses[name]]
+
+
+def arm_poses(s: NodeSettings, named_poses: Optional[dict], home_via, who: str,
+              pose_via: Optional[dict] = None) -> NodeSettings:
     """The robot profile's poses of this arm (joint degrees) over the packaged ones, and its home_via (the admin file,
     read after, overrides both). Changes ``s`` in place and returns it."""
     for name, deg in (named_poses or {}).items():
@@ -320,6 +346,7 @@ def arm_poses(s: NodeSettings, named_poses: Optional[dict], home_via, who: str) 
         for n in s.home_via:
             if n not in s.named_poses:
                 raise ValueError(f"{who}: home_via names an unknown pose {n!r}")
+    _pose_via(s, pose_via, who)
     return s
 
 
@@ -338,6 +365,9 @@ def load_settings(path: Optional[Path] = None, base: Optional[NodeSettings] = No
         s.named_poses[str(name)] = v
     if "home_via" in raw:
         s.home_via = [str(n) for n in raw.get("home_via") or []]
+    if "pose_via" in raw:
+        s.pose_via = {}
+        _pose_via(s, raw.get("pose_via"), str(p))
     for n in s.home_via:
         if n not in s.named_poses:
             raise ValueError(f"{p}: home_via names an unknown pose {n!r}")

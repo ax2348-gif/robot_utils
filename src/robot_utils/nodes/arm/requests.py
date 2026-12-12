@@ -120,7 +120,8 @@ class ArmRequests:
             raise RequestError(422, f"unknown named pose {name!r} (have: {', '.join(self.settings.named_poses)})")
         q0 = self._arm_start_now()
         if name is not None:
-            traj = self._plan("joint", q0, [self.settings.named_poses[name]], s.home_vel, s.joint_vel,
+            from .config import pose_way
+            traj = self._plan("joint", q0, pose_way(self.settings, name, q0), s.home_vel, s.joint_vel,
                               kind="pose", name=name)
         else:
             rot_tol = None if max_rot_deg is None else math.radians(max_rot_deg)

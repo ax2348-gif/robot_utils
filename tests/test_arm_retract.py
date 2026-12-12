@@ -31,9 +31,13 @@ a = robots.load("openarm_bimanual").arm("arm_right")
 t = a.arm_type()
 os.environ[arm_types.ENV] = json.dumps(t.public())
 from robot_utils.nodes.arm import config as C
-s = C.load_settings(Path("/nonexistent"), C.arm_poses(C.NodeSettings(), a.named_poses, a.home_via, "test"))
+import numpy as np
+s = C.load_settings(Path("/nonexistent"), C.arm_poses(C.NodeSettings(), a.named_poses, a.home_via, "test", a.pose_via))
 out = {"via": s.home_via, "fold_deg": [round(float(v) * 57.29578, 3) for v in s.named_poses["retract_fold"]],
-       "ready": "ready" in s.named_poses}
+       "ready": "ready" in s.named_poses,
+       "from_home": len(C.pose_way(s, "ready", np.radians([10, 0, 5, 20, 0, 0, 0]))),      # near home: the retract
+       "from_elsewhere": len(C.pose_way(s, "ready", np.radians([0, -20, 0, 60, 0, 0, 0]))),
+       "other_pose": len(C.pose_way(s, "retract_drop", np.zeros(7)))}
 f = Path(tempfile.mkdtemp()) / "arm_openarm_v2.yaml"
 f.write_text("home_via: []\n")                      # the admin file still overrides
 s2 = C.load_settings(f, C.arm_poses(C.NodeSettings(), a.named_poses, a.home_via, "test"))
@@ -50,6 +54,7 @@ def test_arm_node_settings_take_the_profile_poses_under_the_admin_file():
     d = json.loads(r.stdout.strip().splitlines()[-1])
     assert d["via"] == ["retract_fold", "retract_drop"] and d["fold_deg"][:4] == [-70, 0, 0, 125] and d["ready"]
     assert d["admin_via"] == []
+    assert (d["from_home"], d["from_elsewhere"], d["other_pose"]) == (3, 1, 1)
 
 
 CLEARANCE = r"""

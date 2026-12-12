@@ -117,10 +117,14 @@ description:
         # 125 deg (the forearm stays near level: the hand moves back and up), the elbow drops to 90, then home. Every
         # arm point more than 0.25 m ahead of the base centre stays above 0.753 m (straight: 0.457); the hand goes at
         # most 0.10 m behind it. Joint 1 is mirrored between the arms (+ is back on the left); 10 deg from its stop.
+        # And ready from home (every joint within 25 deg of it) the same way back: straight, the forearm swings up
+        # through the front.
         named_poses:
           retract_fold: [70, 0, 0, 125, 0, 0, 0]
           retract_drop: [70, 0, 0, 90, 0, 0, 0]
         home_via: [retract_fold, retract_drop]
+        pose_via:
+          ready: {from: home, via: [retract_drop, retract_fold]}
       arm_right:
         side: right
         type: openarm_v2
@@ -132,6 +136,8 @@ description:
           retract_fold: [-70, 0, 0, 125, 0, 0, 0]
           retract_drop: [-70, 0, 0, 90, 0, 0, 0]
         home_via: [retract_fold, retract_drop]
+        pose_via:
+          ready: {from: home, via: [retract_drop, retract_fold]}
 sim:
   scene:
     # the work surface (table top, rings) at human scale: a standing light-work surface 10-15 cm below the elbow
