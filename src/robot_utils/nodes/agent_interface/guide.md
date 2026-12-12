@@ -57,7 +57,7 @@ curl -s -X POST $N/enable  -H 'content-type: application/json' -d '{"comment": "
 An arm then floats (gravity compensated) until a move engages it; its first enable after power-up
 closes the gripper once to check it, so keep the jaws clear. `POST /disable` disables the base and
 every arm: **an arm's motors go off and it drops under gravity**, so bring the arms down first
-(`POST /arms/{name}/home`, below).
+(`ready`, then the `tuck` trajectory, below).
 
 **0. Know your body.** `GET $N/robot` returns the footprint, the wheels, the frames, the limits
 and the camera: where it is (about 1.13 m up), where it points (pitch and yaw), its field of view,
@@ -292,14 +292,21 @@ has ended (`done`, `motion.phase`: reached, not_reached, aborted, jammed, ...), 
 **Named poses** (joint-space moves, `{"name": ...}` in place of `pose`): `GET /arms/{name}/state`
 `named_poses` lists them. On the OpenArm: `ready` (upper arm down, forearm forward: the working
 posture) and `home` (`POST /arms/{name}/home`: hanging straight down, the driving and resting
-posture). Both are joint-space moves: the hand does not travel in a straight line. On the OpenArm `home` goes
-through a retract (the shoulder pitches back and the elbow folds first, ~13 s from `ready`) so the
-forearm doesn't sweep down through what is in front, and `ready` from `home` takes the retract back;
-the arm still swings through the space beside and behind the hand, so keep it clear.
+posture). A named pose is one joint-space move from wherever the arm is: the hand does not travel in a
+straight line (from `ready`, `home` swings the forearm down through whatever is under the hands, a
+table for instance).
+
+**Named trajectories** (`{"trajectory": ...}`: `GET /arms/{name}/state` `named_trajectories`): fixed,
+checked paths between named poses. On the OpenArm: `tuck` (`ready` → `home` through a retract: the
+shoulder pitches back and the elbow folds first, so the forearm never sweeps down through what is in
+front; ~11 s) and `untuck` (`home` → `ready` the same way back). Each starts only from its `from` pose
+(every joint within 7°); elsewhere it is refused (`409`, `code: not_at_start`, which joint and how far)
+and nothing moves: go to the `from` pose first. **The usual way down:** `ready`, then `tuck`; up:
+`untuck`.
 
 **Driving.** The swept footprint and the stop reflex cover the base only; an arm reaching forward
 (at `ready` the hands are ~0.4 m past the front) can hit what the base passes. Before a base goal,
-`home` the arms (they then reach ~1 cm past the front), or check the reach yourself:
+bring the arms down (`tuck`: they then reach ~1 cm past the front), or check the reach yourself:
 `/plan/check` `robot.arms.<name>.past_footprint_m`.
 
 ```bash
@@ -342,7 +349,7 @@ curl -s -X POST $N/arm/gripper -H 'content-type: application/json' -d '{"gap_mm"
 **6. Remember.** `POST /memory/note {"text"}` and `POST /memory/place {"name", ...}` (default: here),
 then `GET /memory`. Places are lost when the estimator resets.
 
-**7. Finish.** `home` the arms, `POST /disable`, then `DELETE /session`.
+**7. Finish.** Bring the arms down (`ready`, then `tuck`), `POST /disable`, then `DELETE /session`.
 
 ## Limits and caps
 

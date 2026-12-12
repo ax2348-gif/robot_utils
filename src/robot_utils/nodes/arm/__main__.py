@@ -126,7 +126,7 @@ def main() -> None:
         factory = hardware_factory(C.PROFILES[profile], args.channel)
     try:
         base = C.arm_poses(C.NodeSettings(), arm.named_poses, arm.home_via, f"robot {robot.name}, arm {arm.name}",
-                           arm.pose_via)
+                           arm.named_trajectories)
         settings = C.apply_timing(C.load_settings(base=base), args.timing, bool(args.sim), sys.platform)
     except ValueError as e:
         p.error(str(e))

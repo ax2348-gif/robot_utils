@@ -13,8 +13,8 @@ file::
       home: [0, 0, 0, 0, 0, 0]
       ready: [0, -40, -60, 0, 30, 0]
     home_via: [ready]     # optional: poses `home` passes through, in order
-    pose_via:             # optional: a named pose's waypoints when the move starts at another named pose
-      ready: {from: home, via: [retract_drop, retract_fold]}   # (within VIA_FROM_DEG of it on every joint)
+    named_trajectories:   # optional: fixed paths that start only near their `from` pose (POST /servo {trajectory})
+      tuck: {from: ready, via: [retract_fold, retract_drop], to: home, start_tol_deg: 7}
     joint_vel_max: [2, 2, 2, 6, 6, 6]   # rad/s, hard caps of the step limit
     gripper:              # the contact detector of the squeeze limit (GripperContact; defaults shown)
       stall_vel: 0.5      # rad/s motor
@@ -262,7 +262,7 @@ def _packaged_poses() -> dict:
 class NodeSettings:
     named_poses: dict = field(default_factory=_packaged_poses)   # rad
     home_via: list = field(default_factory=list)
-    pose_via: dict = field(default_factory=dict)   # target -> {"from": pose, "via": [poses]} (pose_way)
+    named_trajectories: dict = field(default_factory=dict)   # name -> {from, via, to, start_tol_deg} (trajectory_way)
     hard: Limits = field(default_factory=HARD.copy)
     # servo / home abort: output-side TCP error from the command beyond these for ABORT_HOLD_S
     abort_pos: float = 0.10            # m (soft gains track loosely; 30 mm tripped named-pose moves)
@@ -311,32 +311,41 @@ def config_path() -> Path:
     return Path(base) / "robot_utils" / name
 
 
-VIA_FROM_DEG = 25.0      # a pose_via applies when every joint starts within this of its `from` pose
+START_TOL_DEG = 7.0      # a named trajectory starts only with every joint within this of its `from` pose (default)
 
 
-def _pose_via(s: NodeSettings, raw: dict, who: str) -> None:
-    for target, spec in (raw or {}).items():
-        via = [str(n) for n in (spec or {}).get("via") or []]
-        frm = str((spec or {}).get("from", ""))
-        for n in [str(target), frm, *via]:
+def _named_trajectories(s: NodeSettings, raw: dict, who: str) -> None:
+    for name, spec in (raw or {}).items():
+        spec = spec or {}
+        frm, to = str(spec.get("from", "")), str(spec.get("to", ""))
+        via = [str(n) for n in spec.get("via") or []]
+        for n in [frm, *via, to]:
             if n not in s.named_poses:
-                raise ValueError(f"{who}: pose_via names an unknown pose {n!r}")
-        s.pose_via[str(target)] = {"from": frm, "via": via}
+                raise ValueError(f"{who}: named trajectory {name!r} names an unknown pose {n!r}")
+        tol = float(spec.get("start_tol_deg", START_TOL_DEG))
+        if not (0 < tol <= 30):
+            raise ValueError(f"{who}: named trajectory {name!r}: start_tol_deg must be in (0, 30]")
+        if str(name) in s.named_poses:
+            raise ValueError(f"{who}: named trajectory {name!r} has the name of a named pose")
+        s.named_trajectories[str(name)] = {"from": frm, "via": via, "to": to, "start_tol_deg": tol}
 
 
-def pose_way(s: NodeSettings, name: str, q0) -> list:
-    """The waypoints of a move to the named pose ``name`` from ``q0``: its pose_via's poses first when the arm starts
-    at that via's `from` pose (every joint within VIA_FROM_DEG), then the pose."""
-    spec = s.pose_via.get(name)
-    if spec and np.max(np.abs(np.asarray(q0, float)[:N] - s.named_poses[spec["from"]])) <= math.radians(VIA_FROM_DEG):
-        return [s.named_poses[n] for n in spec["via"]] + [s.named_poses[name]]
-    return [s.named_poses[name]]
+def trajectory_way(s: NodeSettings, name: str, q0) -> list:
+    """The waypoints of the named trajectory ``name`` (its via poses, then its `to` pose), if the arm starts within
+    its start tolerance of its `from` pose on every joint; ValueError (which joint, how far) otherwise."""
+    spec = s.named_trajectories[name]
+    off = np.degrees(np.abs(np.asarray(q0, float)[:N] - s.named_poses[spec["from"]]))
+    j = int(np.argmax(off))
+    if off[j] > spec["start_tol_deg"]:
+        raise ValueError(f"{name} starts only at {spec['from']!r} (every joint within {spec['start_tol_deg']:g}°): "
+                         f"joint{j + 1} is {off[j]:.1f}° away. Go to {spec['from']!r} first")
+    return [s.named_poses[n] for n in spec["via"]] + [s.named_poses[spec["to"]]]
 
 
 def arm_poses(s: NodeSettings, named_poses: Optional[dict], home_via, who: str,
-              pose_via: Optional[dict] = None) -> NodeSettings:
-    """The robot profile's poses of this arm (joint degrees) over the packaged ones, and its home_via (the admin file,
-    read after, overrides both). Changes ``s`` in place and returns it."""
+              named_trajectories: Optional[dict] = None) -> NodeSettings:
+    """The robot profile's poses of this arm (joint degrees) over the packaged ones, its home_via and its named
+    trajectories (the admin file, read after, overrides them). Changes ``s`` in place and returns it."""
     for name, deg in (named_poses or {}).items():
         v = np.radians(np.asarray(deg, dtype=float))
         if v.shape != (N,) or not np.all(np.isfinite(v)):
@@ -347,7 +356,7 @@ def arm_poses(s: NodeSettings, named_poses: Optional[dict], home_via, who: str,
         for n in s.home_via:
             if n not in s.named_poses:
                 raise ValueError(f"{who}: home_via names an unknown pose {n!r}")
-    _pose_via(s, pose_via, who)
+    _named_trajectories(s, named_trajectories, who)
     return s
 
 
@@ -366,9 +375,9 @@ def load_settings(path: Optional[Path] = None, base: Optional[NodeSettings] = No
         s.named_poses[str(name)] = v
     if "home_via" in raw:
         s.home_via = [str(n) for n in raw.get("home_via") or []]
-    if "pose_via" in raw:
-        s.pose_via = {}
-        _pose_via(s, raw.get("pose_via"), str(p))
+    if "named_trajectories" in raw:
+        s.named_trajectories = {}
+        _named_trajectories(s, raw.get("named_trajectories"), str(p))
     for n in s.home_via:
         if n not in s.named_poses:
             raise ValueError(f"{p}: home_via names an unknown pose {n!r}")

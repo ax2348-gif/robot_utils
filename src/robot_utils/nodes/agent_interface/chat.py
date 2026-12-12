@@ -11,6 +11,7 @@
     note <text>                    place <name> [x y theta [frame]]
     arms                           arm [<arm>] enable | disable | home | cancel | state
     arm [<arm>] servo x,y,z,r,p,y [tips] [key=value ...] | servo x,y,z tips | servo <named pose>
+    arm [<arm>] run <named trajectory>                        (tuck, untuck: only from their start pose)
     arm [<arm>] move dx,dy,dz[,r,p,y] [tool] [tips] [key=value ...]
     arm [<arm>] grip <gap_mm> [force_N]                       arm [<arm>] wait [timeout_s]
     arm [<arm>] traj t:dx,dy,dz[,r,p,y] [t:...] [tool] [tips] [preview [on <snapshot>]]
@@ -57,9 +58,9 @@ def _shape(tok: list, i: int) -> tuple[dict, int]:
     raise ValueError(f"unknown shape {k!r} (point | disk | box | poly)")
 
 
-ARM_CMDS = ("enable", "disable", "home", "cancel", "state", "servo", "move", "grip", "wait", "traj", "ik", "geometry")
+ARM_CMDS = ("enable", "disable", "home", "cancel", "state", "servo", "run", "move", "grip", "wait", "traj", "ik", "geometry")
 MOVE_OPTS = ("lin_vel", "lin_acc", "ang_vel", "ang_acc", "duration", "max_rot_deg")
-ARM_USAGE = "arm [<arm>] enable|disable|home|cancel|state|servo|move|grip|wait|traj|ik|geometry ...; try 'help'"
+ARM_USAGE = "arm [<arm>] enable|disable|home|cancel|state|servo|run|move|grip|wait|traj|ik|geometry ...; try 'help'"
 
 
 def _arm_name(s: str, arms) -> str:
@@ -127,6 +128,10 @@ def _arm_cmd(a: list, arms) -> tuple[str, dict]:
         else:
             body = {"name": a[0]}
         return "arm_servo", {"arm": arm, "body": {**body, **kv}}
+    if sub == "run":
+        if len(a) != 1:
+            raise ValueError("arm [<arm>] run <named trajectory> (e.g. tuck, untuck)")
+        return "arm_servo", {"arm": arm, "body": {"trajectory": a[0]}}
     if sub == "move":
         u = "arm [<arm>] move dx,dy,dz[,r,p,y] [tool] [tips] [key=value ...]"
         if not a or "," not in a[0]:

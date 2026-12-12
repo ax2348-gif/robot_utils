@@ -76,7 +76,11 @@ class TrackIn(BaseModel):
 
 class ServoIn(BaseModel):
     pose: Optional[Pose] = Field(None, description="TCP goal pose, arm frame (a Cartesian move); or give `name`.")
-    name: Optional[str] = Field(None, description="A named pose (joint-space move) instead of `pose`.")
+    name: Optional[str] = Field(None, description="A named pose (one joint-space move from anywhere) instead of `pose`.")
+    trajectory: Optional[str] = Field(None, description="A named trajectory (GET /state `named_trajectories`): a fixed "
+                                                        "joint-space path through its via poses, refused (nothing "
+                                                        "moves) unless every joint starts within its start tolerance of "
+                                                        "its `from` pose.")
     lin_vel: Optional[float] = Field(None, gt=0, allow_inf_nan=False, description="m/s (default: the soft limit).")
     lin_acc: Optional[float] = Field(None, gt=0, allow_inf_nan=False, description="m/s².")
     ang_vel: Optional[float] = Field(None, gt=0, allow_inf_nan=False, description="rad/s.")
@@ -96,8 +100,8 @@ class ServoIn(BaseModel):
 
     @model_validator(mode="after")
     def _one_target(self):
-        if (self.pose is None) == (self.name is None):
-            raise ValueError("give exactly one of pose or name")
+        if sum(x is not None for x in (self.pose, self.name, self.trajectory)) != 1:
+            raise ValueError("give exactly one of pose, name or trajectory")
         return self
 
 
@@ -401,7 +405,7 @@ def create_app(node: ArmNode, start: bool = True, sim: bool = False) -> FastAPI:
     async def servo(body: ServoIn, token: LeaseToken = None):
         return await asyncio.to_thread(node.servo_cmd, token, body.pose.se3() if body.pose else None, body.name,
                                        body.lin_vel, body.lin_acc, body.ang_vel, body.ang_acc, body.duration,
-                                       body.max_rot_deg, body.stop_on_contact_mm)
+                                       body.max_rot_deg, body.stop_on_contact_mm, trajectory=body.trajectory)
 
     @app.post("/home", response_model=M.MotionOut, response_model_exclude_unset=True, tags=["motion"], summary="Slow joint-space move to the home pose (through home_via)")
     async def home(token: LeaseToken = None):

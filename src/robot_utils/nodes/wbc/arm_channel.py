@@ -27,7 +27,7 @@ from ..common import fastpath as F
 N = F.NJ
 # the arm node's telemetry enums (nodes/arm/telemetry.py STATES / SOURCES), by index
 ARM_STATES = ["connecting", "uninitialized", "initializing", "off", "disabled", "floating", "servoing", "fault"]
-ARM_SOURCES = ["none", "hold", "track", "servo", "pose", "home", "stow", "chunk", "stream"]
+ARM_SOURCES = ["none", "hold", "track", "servo", "pose", "home", "stow", "chunk", "stream", "trajectory"]
 
 
 def joint_socket_path(arm: str = "arm") -> Path:

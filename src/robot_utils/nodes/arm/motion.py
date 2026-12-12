@@ -283,28 +283,60 @@ def plan_servo(kin: ArmKinematics, q_start, goal: pin.SE3, *, lin_vel: float, li
     return Trajectory("servo", t, q, qd, goal=goal, info=info)
 
 
+# via poses: each segment starts before the previous one ends, by up to this share of the previous one's duration (the
+# largest that keeps every joint within its speed cap): the arm flows through the corners instead of stopping at each
+# via pose, cutting them a little (2026-12-12: the OpenArm's home through its retract, 12.8 -> 11.0 s, ready back
+# 12.8 -> 11.3 s; the arm's lowest point ahead of the base 0.750 -> 0.745 m, above the sim's 0.70 m table)
+VIA_BLEND = 0.25
+
+
 def plan_joint(q_start, waypoints: list, vel: float, joint_vel: np.ndarray, kin: ArmKinematics,
                kind: str = "pose", name: Optional[str] = None) -> Trajectory:
     """Min-jerk joint-space segments through ``waypoints`` (each within limits), the fastest joint
-    of each segment at no more than ``vel`` (and every joint within ``joint_vel``)."""
+    of each segment at no more than ``vel`` (and every joint within ``joint_vel``). With via poses (several waypoints)
+    the segments overlap (VIA_BLEND, superposed: velocity continuous, at rest only at the ends): the via poses are
+    passed near, not exactly; the last waypoint is reached exactly."""
     pts = [np.asarray(q_start, float)] + [np.asarray(w, float) for w in waypoints]
     for i, w in enumerate(pts[1:], 1):
         if not kin.within_limits(w):
             raise PlanError(f"waypoint {i} is outside the joint limits", code="waypoint_outside_limits")
-    ts, qs, t0 = [], [], 0.0
-    for a, b in zip(pts[:-1], pts[1:]):
-        dq = b - a
-        peak = 1.875                                    # min-jerk peak speed / mean speed
-        T = max(float(np.max(np.abs(dq) * peak / np.minimum(vel, joint_vel))), PLAN_DT)
-        n = max(2, int(math.ceil(T / PLAN_DT)) + 1)
-        tt = np.linspace(0.0, T, n)
-        seg = a + np.outer(min_jerk(tt / T), dq)
-        if ts:
-            tt, seg = tt[1:], seg[1:]
-        ts.append(t0 + tt)
-        qs.append(seg)
-        t0 += T
-    t, q = np.concatenate(ts), np.concatenate(qs)
+    cap = np.minimum(vel, joint_vel)
+    D = [b - a for a, b in zip(pts[:-1], pts[1:])]
+    T = [max(float(np.max(np.abs(d) * 1.875 / cap)), PLAN_DT) for d in D]   # min-jerk peak speed = 1.875 x mean
+
+    def build(starts):
+        n = len(starts)
+        end = max(s0 + Ti for s0, Ti in zip(starts, T[:n]))
+        steps = max(2, int(math.ceil(end / PLAN_DT)) + 1)
+        tt = np.linspace(0.0, end, steps)
+        q = np.tile(pts[0], (steps, 1))
+        for d, s0, Ti in zip(D[:n], starts, T[:n]):
+            q += np.outer(min_jerk(np.clip((tt - s0) / Ti, 0.0, 1.0)), d)
+        return tt, q
+
+    def speed_ok(starts):
+        tt, q = build(starts)
+        return bool(np.all(np.abs(np.diff(q, axis=0)) / np.diff(tt)[:, None] <= cap * (1 + 1e-3)))
+
+    def plain():                                           # each segment after the previous: stops at the vias
+        out = [0.0]
+        for i in range(1, len(T)):
+            out.append(out[-1] + T[i - 1])
+        return out
+
+    blend = len(T) > 1 and kin.within_limits(pts[0])      # a start outside the limits (coming back in): no blending
+    starts = [0.0]
+    for i in range(1, len(T) if blend else 1):
+        s_end = starts[-1] + T[i - 1]
+        for b in np.arange(VIA_BLEND, 0.0, -0.05):
+            if speed_ok(starts + [s_end - b * T[i - 1]]):
+                s_end -= b * T[i - 1]
+                break
+        starts.append(s_end)
+    t, q = build(starts if blend else plain())
+    if blend and not all(kin.within_limits(x) for x in q):  # a corner cut out of the limits: the plain path
+        t, q = build(plain())
+    q[-1] = pts[-1]
     if len(t) > MAX_SAMPLES:
         raise PlanError(f"the move would take {t[-1]:.1f} s, longer than one planned move can be",
                         code="move_too_long", hint="go through fewer or nearer waypoints")

@@ -106,7 +106,8 @@ class ArmRequests:
 
     def servo_cmd(self, token, pose: Optional[pin.SE3] = None, name: Optional[str] = None,
                   lin_vel=None, lin_acc=None, ang_vel=None, ang_acc=None, duration=None,
-                  max_rot_deg: Optional[float] = None, stop_on_contact_mm: Optional[float] = None) -> dict:
+                  max_rot_deg: Optional[float] = None, stop_on_contact_mm: Optional[float] = None,
+                  trajectory: Optional[str] = None) -> dict:
         """Blocking (planning): call from a worker thread."""
         self._ready(token)
         h, s = self.settings.hard, self.soft
@@ -118,10 +119,19 @@ class ArmRequests:
             lim[k] = min(float(v), cap) if v is not None else cap
         if name is not None and name not in self.settings.named_poses:
             raise RequestError(422, f"unknown named pose {name!r} (have: {', '.join(self.settings.named_poses)})")
+        if trajectory is not None and trajectory not in self.settings.named_trajectories:
+            raise RequestError(422, f"unknown named trajectory {trajectory!r} (have: "
+                                    f"{', '.join(self.settings.named_trajectories) or 'none'})")
         q0 = self._arm_start_now()
-        if name is not None:
-            from .config import pose_way
-            traj = self._plan("joint", q0, pose_way(self.settings, name, q0), s.home_vel, s.joint_vel,
+        if trajectory is not None:
+            from .config import trajectory_way
+            try:
+                way = trajectory_way(self.settings, trajectory, q0)
+            except ValueError as e:
+                raise RequestError(409, f"not started (nothing moved): {e}", extra={"code": "not_at_start"})
+            traj = self._plan("joint", q0, way, s.home_vel, s.joint_vel, kind="trajectory", name=trajectory)
+        elif name is not None:
+            traj = self._plan("joint", q0, [self.settings.named_poses[name]], s.home_vel, s.joint_vel,
                               kind="pose", name=name)
         else:
             rot_tol = None if max_rot_deg is None else math.radians(max_rot_deg)

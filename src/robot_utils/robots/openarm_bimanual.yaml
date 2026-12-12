@@ -112,19 +112,20 @@ description:
         # the real arm's hardware file (the arm node without --sim: motors, bus can0, the safe gains;
         # robots/openarm/README.md "Running the real arm")
         hw: robot_utils:robots/openarm/hw/openarm_v2_left.yaml
-        # home through a retract (2026-12-12): straight from ready the forearm swings down through whatever is in front
-        # (the sim's 0.70 m table stopped it, "obstructed?"). The shoulder pitches 70 deg back while the elbow folds to
-        # 125 deg (the forearm stays near level: the hand moves back and up), the elbow drops to 90, then home. Every
-        # arm point more than 0.25 m ahead of the base centre stays above 0.753 m (straight: 0.457); the hand goes at
-        # most 0.10 m behind it. Joint 1 is mirrored between the arms (+ is back on the left); 10 deg from its stop.
-        # And ready from home (every joint within 25 deg of it) the same way back: straight, the forearm swings up
-        # through the front.
+        # the retract (2026-12-12): straight from ready the forearm swings down through whatever is in front (the sim's
+        # 0.70 m table stopped it, "obstructed?"). The shoulder pitches 70 deg back while the elbow folds to 125 deg
+        # (the forearm stays near level: the hand moves back and up), the elbow drops to 90, then home. Named poses stay
+        # plain single joint-space moves (home too); the retract is the named trajectories `tuck` (ready -> home) and
+        # `untuck` (home -> ready): fixed paths that start only within 7 deg of their `from` pose on every joint, so
+        # the path is the one checked (tests/test_arm_retract.py: blended, from the start pose and its tolerance
+        # corners: above the table in front, clear of the torso, shoulders, base, head camera and the other arm).
+        # Joint 1 is mirrored between the arms (+ is back on the left); 10 deg from its stop.
         named_poses:
           retract_fold: [70, 0, 0, 125, 0, 0, 0]
           retract_drop: [70, 0, 0, 90, 0, 0, 0]
-        home_via: [retract_fold, retract_drop]
-        pose_via:
-          ready: {from: home, via: [retract_drop, retract_fold]}
+        named_trajectories:
+          tuck: {from: ready, via: [retract_fold, retract_drop], to: home, start_tol_deg: 7}
+          untuck: {from: home, via: [retract_drop, retract_fold], to: ready, start_tol_deg: 7}
       arm_right:
         side: right
         type: openarm_v2
@@ -135,9 +136,9 @@ description:
         named_poses:                       # the left arm's retract, mirrored (joint 1)
           retract_fold: [-70, 0, 0, 125, 0, 0, 0]
           retract_drop: [-70, 0, 0, 90, 0, 0, 0]
-        home_via: [retract_fold, retract_drop]
-        pose_via:
-          ready: {from: home, via: [retract_drop, retract_fold]}
+        named_trajectories:
+          tuck: {from: ready, via: [retract_fold, retract_drop], to: home, start_tol_deg: 7}
+          untuck: {from: home, via: [retract_drop, retract_fold], to: ready, start_tol_deg: 7}
 sim:
   scene:
     # the work surface (table top, rings) at human scale: a standing light-work surface 10-15 cm below the elbow

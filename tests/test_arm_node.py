@@ -973,7 +973,7 @@ def test_twist_reference_is_zero_without_a_twist(rig):
         assert np.all(n.qd_ff == 0.0)
 
 
-def test_home_trajectory_is_a_proper_min_jerk_move(rig):
+def test_home_trajectory_is_a_proper_min_jerk_move_blended_through_via_poses(rig):
     n = ready(rig).node
     from robot_utils.nodes.arm.motion import plan_joint
     with n._lock:
@@ -985,11 +985,20 @@ def test_home_trajectory_is_a_proper_min_jerk_move(rig):
     assert np.all(np.diff(tr.t) > 0)
     v = np.diff(tr.q, axis=0) / np.diff(tr.t)[:, None]
     assert np.abs(v).max() <= vel * 1.001                                   # never faster than the home speed
-    i_via = int(np.argmin(np.linalg.norm(tr.q - via, axis=1)))
-    assert np.allclose(tr.q[i_via], via, atol=1e-9)                         # passes exactly through the via pose
     assert np.allclose(tr.qd[0], 0) and np.allclose(tr.qd[-1], 0)           # at rest at both ends
-    assert np.abs(v[i_via - 1]).max() < 0.02 * vel and np.abs(v[i_via]).max() < 0.02 * vel   # and at the via
+    # via blending: it flows past the via pose (near, not through it) without stopping, and is quicker than stopping
+    near = np.linalg.norm(tr.q - via, axis=1).min()
+    assert 0 < near < 0.15, near
+    inner = np.abs(v[len(v) // 10: -len(v) // 10]).max(axis=1)
+    assert inner.min() > 0.02 * vel
+    one = plan_joint(q0, [via], vel, n.soft.joint_vel, n.kin)
+    two = plan_joint(via, [np.zeros(6)], vel, n.soft.joint_vel, n.kin)
+    assert tr.t[-1] < one.t[-1] + two.t[-1] - 0.05
     assert all(n.kin.within_limits(q) for q in tr.q[1:])
+    # one waypoint: the plain min-jerk move it always was
+    single = plan_joint(q0, [np.zeros(6)], vel, n.soft.joint_vel, n.kin)
+    s = single.t / single.t[-1]
+    assert np.allclose(single.q, q0 + np.outer(10 * s**3 - 15 * s**4 + 6 * s**5, -q0), atol=1e-12)
 
 
 def test_servo_uses_the_geodesic_and_clik(rig):

@@ -10,7 +10,7 @@ Time stamps are server time.monotonic() s (the clock of GET /time `mono`).
 """
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, create_model
 
@@ -477,7 +477,7 @@ class MotionInfo(BaseModel):
 class MotionOut(BaseModel):
     """A planned motion (servo, named pose, home, stow, chunk)."""
     id: int = Field(description="Motion id (increasing).")
-    kind: Literal["servo", "pose", "home", "stow", "chunk"] = Field(description="`pose`: a named pose (POST /servo "
+    kind: Literal["servo", "pose", "home", "stow", "chunk", "trajectory"] = Field(description="`pose`: a named pose (POST /servo "
                                                                                 "with `name`).")
     name: Optional[str] = Field(description="Named pose (pose, home, stow); null otherwise.")
     phase: Phase = Field(description="executing → settling → reached | not_reached (chunk: done); or aborted "
@@ -760,6 +760,10 @@ class ArmStateOut(BaseModel):
     tcp_offset: Optional[list[float]] = Field(description="TCP offset in end_link (m); null before connecting.")
     named_poses: dict[str, list[float]] = Field(description="Named poses (POST /servo `name`): name → 6 joint angles "
                                                             "in DEGREES.")
+    named_trajectories: Optional[dict[str, dict[str, Any]]] = Field(None, description="Named trajectories (POST /servo "
+                                                              "`trajectory`): name -> {from, via, to, start_tol_deg}: "
+                                                              "a fixed path through the via poses, started only within "
+                                                              "start_tol_deg of `from` on every joint.")
     stow_near_deg: float = Field(description="Stow turns the motors off at once if every joint is this close to "
                                              "home (degrees).")
     limits: LimitsOut

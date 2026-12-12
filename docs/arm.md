@@ -592,19 +592,29 @@ profiles are `soft` (production, the default) and `safe` (the file's `profiles:`
 - `named_poses:` (joint degrees) with `home`, and `home_via:` (optional list of names). Another arm type's packaged
   poses come from its `arm_type.yaml` `named_poses` (the OpenArm: `ready`, the elbow bent forward 90°); the admin
   file adds to or replaces them.
-- Per arm, the robot profile's arm entry may add `named_poses` and `home_via` over the type's (a mirrored pair's
-  joints turn opposite ways); the admin file still overrides them. The OpenArm bimanual's `home` goes through a
-  retract, `retract_fold` (shoulder 70° back, elbow 125°: the hand moves back and up) then `retract_drop` (elbow 90°):
-  straight from `ready` the forearm swings down through whatever is in front (the sim's 0.70 m table stopped it); via
-  the retract every arm point more than 0.25 m ahead of the base centre stays above 0.75 m (straight: 0.46 m).
+- Per arm, the robot profile's arm entry may add `named_poses`, `home_via` and `named_trajectories` over the type's
+  (a mirrored pair's joints turn opposite ways); the admin file still overrides them.
+- **Named poses are plain:** `POST /servo {"name"}` (and `/home` without a `home_via`) is one joint-space min-jerk
+  move from wherever the arm is.
+- **Named trajectories** (`named_trajectories: {<name>: {from, via: [...], to, start_tol_deg: 7}}`; `POST /servo
+  {"trajectory": <name>}`; `/state` `named_trajectories`; the page's buttons, enabled only at the start): a fixed
+  joint-space path through the via poses, refused (409, `code: not_at_start`, nothing moves) unless every joint
+  starts within `start_tol_deg` of `from`: the path is then the one that was checked (2026-12-12, the owner: named
+  poses stay poses; a path that depends on where it starts is a trajectory with its own start). Motion kind
+  `trajectory` (telemetry source `trajectory`, appended). The OpenArm bimanual's: `tuck` (`ready` → `retract_fold`
+  (shoulder 70° back, elbow 125°: the hand back and up) → `retract_drop` (elbow 90°) → `home`) and `untuck` (back):
+  straight from `ready` to `home` the forearm swings down through whatever is in front (the sim's 0.70 m table
+  stopped it). tests/test_arm_retract.py checks both on the planned trajectory, both arms at once, from the start pose
+  and its tolerance corners (joints 1 and 4): arm points ahead of the base above 0.72 m (the sim's table 0.70; the
+  worst, tuck from ready with the forearm 7° low: 0.728; at 10° it would be 0.706, so 7°), and every moving link at
+  least 2 cm (measured: ≥ 6 cm) from the torso, shoulders, base, head camera and the other arm (hpp-fcl distances).
+- **Via blending** (`plan_joint`, several waypoints): each segment starts before the previous ends, by up to
+  `VIA_BLEND` (0.25) of its duration, the largest that keeps every joint within its speed cap: no stop at the via
+  poses (passed near, not exactly; the last is exact). `tuck` 12.8 → 11.0 s, `untuck` 12.8 → 11.3 s.
 - An arm type's `reach: {pos_mm, rot_deg}` (arm_type.yaml) sets the "reached" band of servo and named-pose moves
   (default 2 mm / 1°). The OpenArm's is 6 mm / 3°: its state is the output encoders' (2026-12-12) while each motor
   servos its own encoder, so a move holds 0.7–3.9 mm / 1.0–1.8° off (backlash, which can flip, and a ~1° zero
   difference on left J5).
-- `pose_via: {<pose>: {from: <pose>, via: [...]}}` (profile arm entry or admin file): a named pose's waypoints when
-  the move starts at its `from` pose (every joint within 25°); otherwise it goes straight. The OpenArm's `ready`
-  from `home` takes the retract back (`retract_drop`, `retract_fold`). Sim, both arms at once with the table: home
-  and ready each 12.8 s planned, reached, worst lag 0.033 rad.
 
 ## Companion page
 

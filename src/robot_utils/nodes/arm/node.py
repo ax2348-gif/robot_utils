@@ -1397,6 +1397,7 @@ def compose_state(core: dict, now: float, settings: C.NodeSettings, info, e, ch:
         "profile": core["profile"], "profiles": list(C.PROFILES),
         "tcp_offset": core["tcp_offset"],
         "named_poses": {k: np.degrees(v).round(3).tolist() for k, v in settings.named_poses.items()},
+        "named_trajectories": {k: dict(v) for k, v in settings.named_trajectories.items()},
         "stow_near_deg": math.degrees(STOW_NEAR),
         "limits": core["limits"],
         "twist_timeout": TWIST_TIMEOUT, "lease_heartbeat": LEASE_HEARTBEAT,

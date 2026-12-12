@@ -1845,7 +1845,7 @@ class AgentNav:
         if not (requested or a["force"]):
             return skip("off: align_wheels false (the operator doesn't force it)")
         if pose is None:
-            return skip("a named pose: no target position to align for")
+            return skip("a named pose or trajectory: no target position to align for")
         if self.enabled_by is None:
             return skip("the base is not enabled through agent_interface (POST /enable with base)")
         ps = self._call("pose_servo", "GET", "/state", timeout=2)

@@ -331,7 +331,11 @@ class ArmServoIn(Commented):
                                                                    "the wrist centre, 0.20 m behind the fingertips) or "
                                                                    "`fingertips` (midway between the jaw tips: "
                                                                    "`geometry.fingertips.center`).")
-    name: Optional[str] = Field(None, description="A named pose (joint-space move) instead of `pose`.")
+    name: Optional[str] = Field(None, description="A named pose (one joint-space move from anywhere) instead of `pose`.")
+    trajectory: Optional[str] = Field(None, description="A named trajectory (the arm's `GET /arms/{name}/state` "
+                                                        "`named_trajectories`, e.g. tuck: ready -> home through the "
+                                                        "retract): a fixed path, refused unless the arm starts at its "
+                                                        "`from` pose (within its tolerance).")
     lin_vel: Optional[float] = Field(None, gt=0, allow_inf_nan=False, description="m/s (default: the soft limit).")
     lin_acc: Optional[float] = Field(None, gt=0, allow_inf_nan=False, description="m/s².")
     ang_vel: Optional[float] = Field(None, gt=0, allow_inf_nan=False, description="rad/s.")
@@ -351,10 +355,10 @@ class ArmServoIn(Commented):
 
     @model_validator(mode="after")
     def _one_target(self):
-        if sum(x is not None for x in (self.pose, self.delta, self.name)) != 1:
-            raise ValueError("give exactly one of pose, delta or name")
-        if self.name is not None and self.point != "tcp":
-            raise ValueError("point applies to pose and delta, not to a named pose")
+        if sum(x is not None for x in (self.pose, self.delta, self.name, self.trajectory)) != 1:
+            raise ValueError("give exactly one of pose, delta, name or trajectory")
+        if (self.name is not None or self.trajectory is not None) and self.point != "tcp":
+            raise ValueError("point applies to pose and delta, not to a named pose or trajectory")
         return self
 
 
