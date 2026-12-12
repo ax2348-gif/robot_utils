@@ -21,6 +21,11 @@ docs/plans/agent_node_v1.md. On top of agent_nav's design (below):
   sign): nothing changes; otherwise pose_servo `/align` with that unit translation twist (drives
   coasting), waiting ≤ 1 s for `aligned`. Only an idle base, enabled here. The reply's `align` has
   `arms` (each moving arm's `travel_m`, `duration_s`, `v_xy`) and `mean_v_xy` on a robot with several.
+- **Arm targets and waiting.** `/arm/servo` (and `/arms/{name}/servo`) also takes `delta` ({pos, rpy?, frame: arm |
+  tool}: from the measured pose) and `point: fingertips` (the pose, or the delta's turn, is the fingertips' centre =
+  end_link; the TCP is `tcp.offset_in_end_link` from it): resolved here into the TCP pose the arm node takes, from the
+  arm's `GET /geometry` (reply `target`). `GET /arm/wait?timeout=` (≤ 60 s; `/arms/{name}/wait`) long-polls the arm's
+  state every 0.1 s until its motion leaves executing / settling.
 - **The arms are not obstacles.** Depth points inside an arm's boxes (from its `GET /geometry`, grown 4 cm for the
   calibration) are the robot itself: a snapshot keeps the arms' boxes at capture and its path checks leave those
   points out (`check.own_points_excluded`); the reflex masks them with boxes the arm thread re-reads every 0.5 s while

@@ -272,8 +272,27 @@ class ArmPose(BaseModel):
                                                                                   "(or `quat`).")
 
 
+class ArmDelta(BaseModel):
+    """A move relative to where the arm is now (measured)."""
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    pos: list[float] = Field([0.0, 0.0, 0.0], min_length=3, max_length=3, description="m: the offset.")
+    rpy: Optional[list[float]] = Field(None, min_length=3, max_length=3,
+                                       description="[roll, pitch, yaw] rad, fixed X-Y-Z: also turn by this, about `point`.")
+    frame: Literal["arm", "tool"] = Field("arm", description="Axes of the offset and the turn: `arm` (the arm frame's: "
+                                                             "axes as the base, +x forward, +z up) or `tool` (the "
+                                                             "gripper's own: +x the approach direction, out between the "
+                                                             "jaws; +y toward the left jaw).")
+
+
 class ArmServoIn(Commented):
-    pose: Optional[ArmPose] = Field(None, description="TCP goal pose (a Cartesian move); or give `name`.")
+    pose: Optional[ArmPose] = Field(None, description="Goal pose (a Cartesian move) of `point`; or give `delta` or `name`.")
+    delta: Optional[ArmDelta] = Field(None, description="A Cartesian move relative to the pose now (measured), instead "
+                                                        "of `pose`: e.g. {\"pos\": [0, 0, 0.05]} raises the hand 5 cm.")
+    point: Literal["tcp", "fingertips"] = Field("tcp", description="Which point `pose` places and `delta` turns about: "
+                                                                   "`tcp` (the arm's TCP: `geometry.tcp`; on the OpenArm "
+                                                                   "the wrist centre, 0.20 m behind the fingertips) or "
+                                                                   "`fingertips` (midway between the jaw tips: "
+                                                                   "`geometry.fingertips.center`).")
     name: Optional[str] = Field(None, description="A named pose (joint-space move) instead of `pose`.")
     lin_vel: Optional[float] = Field(None, gt=0, allow_inf_nan=False, description="m/s (default: the soft limit).")
     lin_acc: Optional[float] = Field(None, gt=0, allow_inf_nan=False, description="m/s².")
@@ -288,7 +307,17 @@ class ArmServoIn(Commented):
                                                  "mostly vertical moves and named poses; the reply's `align` says what was done.")
     model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [
         {"pose": {"pos": [0.3, 0.0, 0.15], "rpy": [0, 1.57, 0]}, "lin_vel": 0.05, "comment": "above the cup"},
+        {"delta": {"pos": [0, 0, 0.05]}, "comment": "lift 5 cm"},
+        {"pose": {"pos": [0.45, 0.1, -0.2], "rpy": [0, 0, 0]}, "point": "fingertips", "comment": "tips at the handle"},
         {"name": "home"}]})
+
+    @model_validator(mode="after")
+    def _one_target(self):
+        if sum(x is not None for x in (self.pose, self.delta, self.name)) != 1:
+            raise ValueError("give exactly one of pose, delta or name")
+        if self.name is not None and self.point != "tcp":
+            raise ValueError("point applies to pose and delta, not to a named pose")
+        return self
 
 
 class ArmGripperIn(Commented):
@@ -676,6 +705,16 @@ def create_app(node: AgentNav, start: bool = True) -> FastAPI:
     async def arm_geometry(body: ArmGeometryIn, x_operator: Optional[str] = Operator):
         return await run(node.arm_forward, actor(x_operator), "arm_geometry", "POST", "/geometry", arm_body(body),
                          body.comment, lease=False)
+
+    @app.get("/arm/wait", response_model=M.ArmWaitOut, response_model_exclude_unset=True, tags=["arm"],
+             summary="Long-poll until the arm's move ends (or timeout)")
+    async def arm_wait(timeout: float = Query(30.0, gt=0, le=60), x_operator: Optional[str] = Operator):
+        return await run(node.arm_wait, actor(x_operator), timeout)
+
+    @app.get("/arms/{name}/wait", response_model=M.ArmWaitOut, response_model_exclude_unset=True, tags=["arm"],
+             summary="Long-poll until one arm's move ends (as /arm/wait)")
+    async def arms_wait(name: str, timeout: float = Query(30.0, gt=0, le=60), x_operator: Optional[str] = Operator):
+        return await run(node.arm_wait, actor(x_operator), timeout, arm=name)
 
     @app.get("/arm/state", response_model=M.ArmReply, response_model_exclude_unset=True, tags=["arm"],
              summary="The arm node's state: status, motion (phase), gripper, jam, latest telemetry", description=ARM_DOC)

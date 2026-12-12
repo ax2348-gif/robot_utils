@@ -854,8 +854,22 @@ class ArmReply(Reply):
 
 
 class ArmServoOut(ArmReply):
-    """The arm node's POST /servo reply (MotionOut), after `since_last_call` and `align`."""
+    """The arm node's POST /servo reply (MotionOut), after `since_last_call`, `align` and `target`."""
     align: Optional[AlignResult] = Field(None, description="What defensive wheel alignment did first.")
+    target: Optional[dict[str, Any]] = Field(None, description="For a `delta` or a `point: fingertips` request: the TCP "
+                                                               "pose sent (`tcp`), the measured pose it started from "
+                                                               "(`from_measured`, of `point`), and the fingertips' goal.")
+
+
+class ArmWaitOut(Reply):
+    """GET /arm/wait: the arm's move has ended (or the wait timed out)."""
+    done: bool = Field(description="The move ended (motion.phase is no longer executing or settling); false: timed out.")
+    waited_s: float = Field(description="s waited.")
+    motion: Optional[dict[str, Any]] = Field(None, description="The arm's last motion (as GET /arm/state `motion`): "
+                                                               "phase reached, not_reached, aborted, preempted, jammed, "
+                                                               "and `reason`.")
+    state: Optional[str] = Field(None, description="The arm's state (floating, holding, disabled, ...).")
+    gripper: Optional[dict[str, Any]] = Field(None, description="The gripper (as GET /arm/state `gripper`).")
 
 
 # POST /chat: the reply of the endpoint the command maps to, or the help.

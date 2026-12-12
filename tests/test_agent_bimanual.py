@@ -194,3 +194,65 @@ def test_disable_reports_each_arm(nav):
     assert released == ["arm_left", "arm_right"]
     assert out["arms"] == {"arm_left": {"enabled": False}, "arm_right": {"enabled": False, "error": "lease gone"}}
     assert out["arm_error"] == "arm_right: lease gone"
+
+
+# -- relative and fingertip targets; waiting for a move ---------------------------------------------------------------
+
+OFF = [-0.2026, 0.0, 0.0]          # the OpenArm's TCP in end_link (the wrist centre behind the fingertips)
+
+
+def _geometry_now(R, tips):
+    """A /geometry reply: end_link (the fingertips' centre) at ``tips`` with rotation R; the TCP at OFF from it."""
+    from robot_utils.nodes.agent_interface.node import _R_quat
+    q = _R_quat(R).tolist()
+    tcp = (np.asarray(tips) + R @ OFF).tolist()
+    return {"tcp": {"arm": {"pos": tcp, "quat": q}, "offset_in_end_link": OFF},
+            "fingertips": {"center": {"arm": {"pos": list(tips), "quat": q}}}}
+
+
+def test_delta_and_fingertip_targets_resolve_to_the_tcp(nav):
+    from robot_utils.nodes.agent_interface.node import _quat_R, _rpy
+    n, f = nav()
+    R = _rpy(0.0, 0.6, 0.3)                           # the gripper pitched down 0.6 rad, turned 0.3
+    tips = [0.45, 0.10, -0.20]
+    f.arm_call = lambda m, path, body=None, timeout=5.0, lease=False, client=None, arm=None: _geometry_now(R, tips)
+    n._arm_call = f.arm_call
+    # arm-frame delta: the TCP moves by it, orientation kept
+    tcp, t = n._resolve_target({"pos": [0, 0, 0.05]}, None, "tcp", "arm_left")
+    tcp_now = np.asarray(tips) + R @ OFF
+    assert np.allclose(tcp["pos"], tcp_now + [0, 0, 0.05], atol=1e-5) and np.allclose(_quat_R(tcp["quat"]), R, atol=1e-5)
+    assert np.allclose(t["from_measured"]["pos"], tcp_now, atol=1e-5)
+    # tool-frame delta: 3 cm along the approach axis
+    tcp, _ = n._resolve_target({"pos": [0.03, 0, 0], "frame": "tool"}, None, "tcp", "arm_left")
+    assert np.allclose(tcp["pos"], tcp_now + R @ [0.03, 0, 0], atol=1e-5)
+    # a turn about the fingertips keeps the fingertips where they are; the TCP swings around them
+    tcp, t = n._resolve_target({"pos": [0, 0, 0], "rpy": [0, 0, 0.4]}, None, "fingertips", "arm_left")
+    R2 = _rpy(0, 0, 0.4) @ R
+    assert np.allclose(t["fingertips"]["pos"], tips, atol=1e-5)
+    assert np.allclose(tcp["pos"], np.asarray(tips) + R2 @ OFF, atol=1e-5)
+    # an absolute fingertip pose: the TCP 0.2026 m behind it along the approach axis
+    tcp, _ = n._resolve_target(None, {"pos": [0.5, 0.0, -0.1], "rpy": [0, 0, 0]}, "fingertips", "arm_left")
+    assert np.allclose(tcp["pos"], [0.5 - 0.2026, 0.0, -0.1], atol=1e-5)
+
+
+def test_servo_takes_exactly_one_target():
+    from pydantic import ValidationError
+    from robot_utils.nodes.agent_interface.server import ArmServoIn
+    ArmServoIn(delta={"pos": [0, 0, 0.05]})
+    ArmServoIn(pose={"pos": [0.3, 0, 0], "rpy": [0, 0, 0]}, point="fingertips")
+    for bad in ({}, {"delta": {"pos": [0, 0, 0.05]}, "name": "ready"}, {"name": "ready", "point": "fingertips"},
+                {"delta": {"pos": [0, 0, 0.05], "frame": "world"}}):
+        with pytest.raises(ValidationError):
+            ArmServoIn(**bad)
+
+
+def test_wait_returns_when_the_move_ends(nav):
+    n, f = nav()
+    phases = iter(["executing", "executing", "settling", "reached"])
+    n._arm_call = lambda m, path, body=None, timeout=5.0, lease=False, client=None, arm=None: \
+        {"state": "holding", "motion": {"phase": next(phases), "reason": None}, "gripper": {"gap_mm": 0}}
+    out = n.arm_wait("agent", 5.0, "arm_right")
+    assert out["done"] and out["motion"]["phase"] == "reached" and out["state"] == "holding"
+    n._arm_call = lambda *a, **k: {"state": "holding", "motion": {"phase": "executing"}}
+    out = n.arm_wait("agent", 0.3)
+    assert not out["done"] and out["waited_s"] >= 0.3

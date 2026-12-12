@@ -253,13 +253,20 @@ Goal options (each within the caps):
 /arms/{name}/geometry` `frames.arm_in_base` places it): `{"pos": [x, y, z], "rpy": [r, p, y]}` (or
 `quat`). The TCP is not the fingertips: `geometry` gives both (`tcp`, `fingertips`; `tcp.offset_in_end_link`
 says how far apart). On the OpenArm the TCP is the wrist centre, **0.20 m behind the fingertips**
-along the approach axis (end_link x): to put the fingertips at a point, command that point minus
-0.20 m along the approach direction. The examples below use `/arm/...` (the first arm); every call
-is also `/arms/{name}/...`.
+along the approach axis (end_link x). To place the fingertips instead, add `"point": "fingertips"`:
+the pose is then the fingertips' (midway between the jaw tips), and the node works out the TCP. The
+examples below use `/arm/...` (the first arm); every call is also `/arms/{name}/...`.
 
-**Relative moves.** There is no "move by" call: read the TCP now (`GET /arms/{name}/geometry` →
-`tcp.arm`: `pos`, `quat`), add your offset to `pos`, keep `quat`, and servo there. Offsets are in the
-arm frame, so +x is forward and +z up, as for the base.
+**Relative moves:** `{"delta": {"pos": [dx, dy, dz]}}` instead of `pose` moves from where the arm is
+now (measured) and keeps its orientation; `"rpy": [r, p, y]` in the delta also turns it, about the TCP
+or, with `"point": "fingertips"`, about the fingertips (they stay put). Offsets are in the arm frame
+(+x forward, +y left, +z up, as the base) or, with `"frame": "tool"`, the gripper's own (+x the
+approach direction, out between the jaws; +y toward the left jaw): `{"delta": {"pos": [0.03, 0, 0],
+"frame": "tool"}}` pushes 3 cm straight in. The reply's `target` says the TCP pose sent and where it
+started from.
+
+**Waiting:** a servo returns as the move starts; `GET /arms/{name}/wait?timeout=30` returns when it
+has ended (`done`, `motion.phase`: reached, not_reached, aborted, jammed, ...), so you don't poll.
 
 **Named poses** (joint-space moves, `{"name": ...}` in place of `pose`): `GET /arms/{name}/state`
 `named_poses` lists them. On the OpenArm: `ready` (upper arm down, forearm forward: the working
@@ -277,6 +284,8 @@ curl -s -X POST $N/arm/ik -H 'content-type: application/json' \
 curl -s -X POST $N/arm/servo -H 'content-type: application/json' \
      -d '{"pose": {"pos": [0.3, 0.0, 0.15], "rpy": [0, 1.57, 0]}, "lin_vel": 0.05, "comment": "above the cup"}'
 # -> {"since_last_call": [...], "align": {...}, "id": 3, "kind": "servo", "duration": 2.1, ...}
+curl -s -X POST $N/arm/servo -H 'content-type: application/json' -d '{"delta": {"pos": [0, 0, 0.05]}, "comment": "lift 5 cm"}'
+curl -s "$N/arm/wait?timeout=20"              # returns when the move ends: done, motion.phase (reached, jammed, ...)
 curl -s $N/arm/state                          # motion.phase: executing, settling, reached, not_reached, jammed, ...
 curl -s -X POST $N/arm/gripper -H 'content-type: application/json' -d '{"gap_mm": 0, "max_force_n": 20}'
 ```
@@ -345,11 +354,12 @@ then `GET /memory`. Places are lost when the estimator resets.
 | `POST /goal {frame, x, y, theta, options…, comment}` | **move**; returns at once |
 | `GET /goals/{id}`, `GET /goals/{id}/wait?timeout=` | goal state / long-poll until done |
 | `POST /stop`, `POST /estop {reason}` | brake / e-stop (latches for the human) |
-| `POST /arm/servo {pose \| name, lin_vel?, …, align_wheels?}` | **arm move** (planned; defensive alignment first) |
+| `POST /arm/servo {pose \| delta \| name, point?, lin_vel?, …, align_wheels?}` | **arm move** (planned; defensive alignment first); `delta`: from where it is; `point: fingertips` |
+| `GET /arm/wait?timeout=` | long-poll until the arm's move ends |
 | `POST /arm/home`, `POST /arm/gripper {gap_mm, max_force_n?}`, `POST /arm/cancel` | arm home / gripper / end the move |
 | `POST /arm/enable`, `POST /arm/disable` | the arm alone on / off (lease released) |
 | `POST /arm/ik {pose, render?}`, `GET`/`POST /arm/geometry`, `GET /arm/state` | read-only: IK check, geometry, state |
-| `GET /arms`; `/arms/{name}/...` (enable, disable, servo, home, gripper, cancel, ik, geometry, state) | the arms; the same calls for each arm |
+| `GET /arms`; `/arms/{name}/...` (enable, disable, servo, wait, home, gripper, cancel, ik, geometry, state) | the arms; the same calls for each arm |
 | `GET /images/{name}`, `GET /images/{snapshot}/grid.jpg` | rendered images |
 | `GET /memory`, `POST /memory/note`, `POST /memory/place` | per-session memory |
 | `GET /state`, `GET /log?since=`, `GET /sessions` | status, live transcript, stored transcripts |

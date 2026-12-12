@@ -1623,14 +1623,23 @@ class AgentNav:
 
     def arm_servo(self, actor: str, body: dict, align_wheels: bool = True, comment: str = "",
                   arm: Optional[str] = None) -> dict:
-        """POST /arm/servo: defensive wheel alignment first (unless off and not forced), then the arm's planned move."""
+        """POST /arm/servo: defensive wheel alignment first (unless off and not forced), then the arm's planned move.
+        ``delta`` / ``point`` are resolved here into the TCP pose the arm node takes."""
         self._need_arm_motion(actor)
+        asked = dict(body)
+        body = dict(body)
+        target = None
+        if body.get("delta") is not None or body.get("point", "tcp") != "tcp":
+            body["pose"], target = self._resolve_target(body.get("delta"), body.get("pose"),
+                                                        body.get("point", "tcp"), arm)
+        body.pop("delta", None)
+        body.pop("point", None)
         if self.arm_states[self._arm_name(arm)]["token"] is None:
             route = "/arm" if self._arm_key(arm) == "arm" else f"/arms/{self._arm_name(arm)}"
             raise RequestError(409, f"{self._arm_label(arm)} is not enabled through agent_interface: POST /enable (or "
                                     f"{route}/enable)")
         align = self._defend(body.get("pose"), align_wheels, arm, body)
-        req = self._with_arm({**body, "align_wheels": align_wheels}, arm)
+        req = self._with_arm({**asked, "align_wheels": align_wheels}, arm)
         try:
             out = self._arm_call("POST", "/servo", body, lease=True, timeout=15, arm=arm)
         except RequestError as e:
@@ -1638,9 +1647,53 @@ class AgentNav:
                       comment, level="warn")
             e.logged = True
             raise
-        reply = {"align": align, **out}
+        reply = {"align": align, **({"target": target} if target else {}), **out}
         self.turn(actor, "arm_servo", req, reply, comment)
         return reply
+
+    def _resolve_target(self, delta: Optional[dict], pose: Optional[dict], point: str, arm: Optional[str]) -> tuple:
+        """The TCP pose (arm frame) for a pose of ``point`` or a ``delta`` from where the arm is now (measured), and
+        what it was resolved from. The fingertips (end_link) and the TCP share their orientation; the TCP is
+        ``tcp.offset_in_end_link`` from end_link in its axes."""
+        geo = self._arm_call("GET", "/geometry", timeout=5, arm=arm)
+        off = np.asarray(geo["tcp"].get("offset_in_end_link") or [0.0, 0.0, 0.0], float)
+        if point == "fingertips":
+            c = geo["fingertips"]["center"]["arm"]
+            p_now, R_now = np.asarray(c["pos"], float), _quat_R(c["quat"])
+        else:
+            t = geo["tcp"]["arm"]
+            p_now, R_now = np.asarray(t["pos"], float), _quat_R(t["quat"])
+        if delta is not None:
+            d = np.asarray(delta.get("pos") or [0.0, 0.0, 0.0], float)
+            Rd = _rpy(*delta["rpy"]) if delta.get("rpy") else np.eye(3)
+            if delta.get("frame", "arm") == "tool":
+                p, R = p_now + R_now @ d, R_now @ Rd
+            else:
+                p, R = p_now + d, Rd @ R_now
+        else:
+            p = np.asarray(pose["pos"], float)
+            R = _quat_R(pose["quat"]) if pose.get("quat") is not None else (
+                _rpy(*pose["rpy"]) if pose.get("rpy") is not None else R_now)
+        p_tcp = p + R @ off if point == "fingertips" else p      # fingertips -> TCP
+        tcp = {"pos": [round(float(v), 5) for v in p_tcp], "quat": [round(float(v), 6) for v in _R_quat(R)]}
+        res = {"tcp": tcp, "point": point, "from_measured": {"pos": [round(float(v), 5) for v in p_now],
+                                                             "quat": [round(float(v), 6) for v in _R_quat(R_now)]}}
+        if point == "fingertips":
+            res["fingertips"] = {"pos": [round(float(v), 5) for v in p], "quat": tcp["quat"]}
+        return tcp, res
+
+    def arm_wait(self, actor: str, timeout: float = 30.0, arm: Optional[str] = None) -> dict:
+        """Wait until the arm's move ends (its motion phase is no longer executing or settling), or ``timeout``."""
+        t0 = time.monotonic()
+        while True:
+            st = self._arm_call("GET", "/state", timeout=3, arm=arm) or {}
+            m = st.get("motion") or {}
+            done = m.get("phase") not in ("executing", "settling")
+            waited = time.monotonic() - t0
+            if done or waited >= timeout:
+                return {"done": done, "waited_s": round(waited, 2), "motion": m or None, "state": st.get("state"),
+                        "gripper": st.get("gripper")}
+            time.sleep(0.1)
 
     # -- defensive wheel alignment ------------------------------------------------------------------------
 
@@ -1979,6 +2032,32 @@ class AgentNav:
 
 CORR_MAX_M = 0.05          # m per axis: session placement corrections
 CORR_MAX_DEG = 3.0         # degrees per axis
+
+
+def _quat_R(q) -> np.ndarray:
+    """[x, y, z, w] -> rotation matrix."""
+    x, y, z, w = (float(v) for v in q)
+    n = math.sqrt(x * x + y * y + z * z + w * w) or 1.0
+    x, y, z, w = x / n, y / n, z / n, w / n
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def _R_quat(R: np.ndarray) -> np.ndarray:
+    """Rotation matrix -> [x, y, z, w] (w >= 0)."""
+    t = float(np.trace(R))
+    if t > 0:
+        s = math.sqrt(t + 1.0) * 2
+        q = [(R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s, 0.25 * s]
+    else:
+        i = int(np.argmax(np.diag(R)))
+        j, k = (i + 1) % 3, (i + 2) % 3
+        s = math.sqrt(1.0 + R[i, i] - R[j, j] - R[k, k]) * 2
+        q = [0.0, 0.0, 0.0, (R[k, j] - R[j, k]) / s]
+        q[i], q[j], q[k] = 0.25 * s, (R[j, i] + R[i, j]) / s, (R[k, i] + R[i, k]) / s
+    q = np.asarray(q, float)
+    return -q if q[3] < 0 else q
 
 
 def _rot_angle(tcp: dict, pose: dict) -> float:
