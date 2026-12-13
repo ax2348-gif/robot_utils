@@ -40,6 +40,8 @@ class Fake:
             return LIMITS
         if path == "/state":
             return {"motion": self.motion[arm]}
+        if path == "/float":
+            return {"state": "floating"}
         if path == "/geometry":
             c, s = math.cos(self.yaw.get(arm, 0.0)), math.sin(self.yaw.get(arm, 0.0))
             return {"frames": {"arm_in_base": {"matrix": [[c, -s, 0, 0.1], [s, c, 0, 0], [0, 0, 1, 1.0], [0, 0, 0, 1]]}}}
@@ -194,6 +196,13 @@ def test_disable_reports_each_arm(nav):
     assert released == ["arm_left", "arm_right"]
     assert out["arms"] == {"arm_left": {"enabled": False}, "arm_right": {"enabled": False, "error": "lease gone"}}
     assert out["arm_error"] == "arm_right: lease gone"
+
+
+def test_float_goes_to_the_named_arm(nav):
+    n, f = nav()
+    n._need_arm_motion = lambda actor: None
+    assert n.arm_forward("human", "arm_float", "POST", "/float", None, "pen", arm="arm_right") == {"state": "floating"}
+    assert f.calls[-1] == ("arm_right", "/float")
 
 
 # -- relative and fingertip targets; waiting for a move ---------------------------------------------------------------
