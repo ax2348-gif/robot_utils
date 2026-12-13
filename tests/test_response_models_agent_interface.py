@@ -5,6 +5,7 @@ order, same JSON types). Runs on the simulated stack of test_agent (swerve sim, 
 pose_servo, fake 3d_perception), with agent itself behind a TestClient."""
 import json
 import time
+from importlib import resources
 
 import fastapi.routing
 import pytest
@@ -16,7 +17,7 @@ import helpers
 from helpers import same, waiter
 from robot_utils.nodes.agent_interface.sim import demo_scene, fake_arm_app, fake_perception_app
 
-NON_JSON = {"/guide.md", "/events", "/sessions/{sid}/export.zip", "/sessions/{sid}/log.jsonl",
+NON_JSON = {"/guide.md", "/memory/codex.md", "/events", "/sessions/{sid}/export.zip", "/sessions/{sid}/log.jsonl",
             "/sessions/{sid}/thumbs/{fn}", "/images/{name}", "/images/{sid}/grid.jpg"}
 HUMAN = {"X-Operator": "human"}
 BOARD = [380, 30, 660, 110]   # colour pixels inside the demo scene's whiteboard, seen from the start pose
@@ -225,13 +226,33 @@ def test_every_json_endpoint_is_typed_and_lossless(api):
     nav.memory = memory
 
 
+def test_codex_field_memory_is_read_only_and_independent_of_session(tmp_path):
+    from robot_utils.nodes.agent_interface.node import AgentNav
+    from robot_utils.nodes.agent_interface.server import create_app
+
+    nav = AgentNav(None, None, None, str(tmp_path), description=None)
+    path = "/memory/codex.md"
+    expected = resources.files("robot_utils.nodes.agent_interface").joinpath("codex.md").read_bytes()
+    with TestClient(create_app(nav, start=False)) as client:
+        assert path in client.get("/guide.md").text
+        r = client.get(path)
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/markdown")
+        assert r.content == expected and r.content.strip()
+        assert nav.session is None and nav.n_turn == 0
+        nav.memory["notes"].append({"text": "session-only observation"})
+        assert client.post(path, content="overwrite").status_code == 405
+        assert client.get(path).content == expected
+        assert client.get("/memory/journal.md").status_code == 404
+        assert nav.memory["notes"] == [{"text": "session-only observation"}]
+
+
 def test_openapi_documents_shapes_and_media_types(tmp_path):
     from robot_utils.nodes.agent_interface.node import AgentNav
     from robot_utils.nodes.agent_interface.server import create_app
     spec = create_app(AgentNav(None, None, None, str(tmp_path), description=None), start=False).openapi()
     ok = {(m.upper(), p): op["responses"]["200"] for p, ops in spec["paths"].items() for m, op in ops.items()}
     media = {p: set(r["content"]) for (m, p), r in ok.items() if p in NON_JSON}
-    assert media == {"/guide.md": {"text/markdown"}, "/events": {"text/event-stream"},
+    assert media == {"/guide.md": {"text/markdown"}, "/memory/codex.md": {"text/markdown"}, "/events": {"text/event-stream"},
                      "/sessions/{sid}/export.zip": {"application/zip"},
                      "/sessions/{sid}/log.jsonl": {"application/x-ndjson"},
                      "/sessions/{sid}/thumbs/{fn}": {"image/jpeg"}, "/images/{name}": {"image/jpeg", "image/png"},

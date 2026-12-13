@@ -394,6 +394,7 @@ then `GET /memory`. Places are lost when the estimator resets.
 | `POST /arm/ik {pose, render?}`, `GET`/`POST /arm/geometry`, `GET /arm/state` | read-only: IK check, geometry, state |
 | `GET /arms`; `/arms/{name}/...` (enable, disable, servo, trajectory, wait, home, gripper, cancel, ik, geometry, state) | the arms; the same calls for each arm |
 | `GET /images/{name}`, `GET /images/{snapshot}/grid.jpg` | rendered images |
+| `GET /memory/codex.md` | Codex field memory across sessions, read-only observations from earlier tasks |
 | `GET /memory`, `POST /memory/note`, `POST /memory/place` | per-session memory |
 | `GET /state`, `GET /log?since=`, `GET /sessions` | status, live transcript, stored transcripts |
 

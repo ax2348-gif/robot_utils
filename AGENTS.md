@@ -79,6 +79,13 @@ In short:
 - **The headset was provisioned by another computer:** `Permission denied (publickey)`. The wizard asks before
   replacing the keys.
 
+## Codex persona branch
+
+On `codex/persona`, see [the development journal](docs/codex/journal.md) for
+engineering history. The robot serves [field memory](src/robot_utils/nodes/agent_interface/codex.md)
+separately. Keep that file compact and grounded in observed physical tasks and
+transferable skills. Recheck current conditions before using past observations.
+
 ## Working in this repo
 
 - **Tests:** `python -m pytest tests/...` in the venv (`pip install pytest`). The suite is large; run the files you

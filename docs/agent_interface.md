@@ -86,6 +86,14 @@ human can watch, and take part in, the exchange on the node's page.
   command line for humans.
 - API docs: `http://<robot>/nodes/agent_interface/docs`
 
+## Codex field memory
+
+`GET /nodes/agent_interface/memory/codex.md` returns a compact Markdown index of
+embodied experience and skills. It works without a session and reads only the
+packaged `agent_interface/codex.md`. The index changes through reviewed edits to
+that file. Session resets, notes and places never change it. The development
+journal lives separately in `docs/codex/journal.md` and has no HTTP route.
+
 ## Principles (agreed 2026-11-08)
 
 1. **Agent nav means agent nav.** No call ingests perception and moves the base on its own.

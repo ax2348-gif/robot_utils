@@ -55,7 +55,7 @@ where = ["src"]
 "robot_utils.robots.openarm" = ["*.yaml", "hw/*.yaml", "README.md", "LICENSE", "urdf/*.urdf", "meshes/collision/*.stl", "anvil/*.urdf",
                                "anvil/arms/openarm/v2/meshes/*", "anvil/grippers/anvil-gripper/v1/meshes/*",
                                "anvil/grippers/anvil-gripper/v1/fingers/fine_tip/*"]
-"robot_utils.nodes.agent_interface" = ["guide.md"]
+"robot_utils.nodes.agent_interface" = ["guide.md", "codex.md"]
 "robot_utils.nodes.common" = ["fonts/*"]
 
 [tool.pytest.ini_options]

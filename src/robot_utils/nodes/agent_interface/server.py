@@ -30,7 +30,7 @@ TAGS = [
     {"name": "motion", "description": "The only calls that move the base: explicit goals, plus stop / e-stop."},
     {"name": "arm", "description": "The arm, through this node (it holds the arm lease for the session): planned moves, "
                                    "gripper, IK and geometry checks. Replies are the arm node's, unchanged."},
-    {"name": "memory", "description": "Per-session notes and named places."},
+    {"name": "memory", "description": "Session notes and places, plus read-only Codex field memory."},
     {"name": "log", "description": "The dialogue transcript (API boundary), live and per session."},
 ]
 
@@ -874,6 +874,13 @@ def create_app(node: AgentNav, start: bool = True) -> FastAPI:
                          lease=False, arm=name)
 
     # -- memory -----------------------------------------------------------------------------------------------
+
+    @app.get("/memory/codex.md", tags=["memory"], response_class=Response,
+             summary="Codex field memory across sessions (read only)",
+             responses={200: {"content": {"text/markdown": {}}, "description": "Embodied experience and skills."}})
+    def codex_memory():
+        text = resources.files(__package__).joinpath("codex.md").read_text(encoding="utf-8")
+        return PlainTextResponse(text, media_type="text/markdown")
 
     @app.get("/memory", response_model=M.Memory, tags=["memory"], summary="This session's notes and places")
     async def memory():
