@@ -1128,6 +1128,7 @@ def robot_view_image(jpeg: bytes, cam: Camera, T_bc: np.ndarray, boxes: list[tup
         out += not all(inside)
     f = _font(13)
     paths_seen = 0
+    drawn, marks = [], []                      # the drawn path pixels (for label placement); markers to draw after
     for Pth, col, text in paths:
         pc = (np.asarray(Pth, float) - tc) @ Rc
         ok = visible(pc)
@@ -1138,14 +1139,32 @@ def robot_view_image(jpeg: bytes, cam: Camera, T_bc: np.ndarray, boxes: list[tup
         for i in range(len(pc) - 1):
             if ok[i] and ok[i + 1] and np.isfinite(uv[i]).all() and np.isfinite(uv[i + 1]).all():
                 dr.line([tuple(uv[i]), tuple(uv[i + 1])], fill=col + (255,), width=3)
+                n = max(2, int(np.hypot(*(uv[i + 1] - uv[i])) // 2))
+                drawn.append(uv[i] + np.linspace(0, 1, n)[:, None] * (uv[i + 1] - uv[i]))
         for i, mark in ((0, "start"), (len(pc) - 1, text)):
             if ok[i] and np.isfinite(uv[i]).all():
-                u, v = uv[i]
-                r = 4 if mark == "start" else 6
-                dr.ellipse([u - r, v - r, u + r, v + r], fill=col + (255,) if mark == "start" else None,
-                           outline=col + (255,), width=3)
-                if mark != "start":
-                    dr.text((u + 8, v - 8), mark, fill=col + (255,), font=f, stroke_width=2, stroke_fill=(0, 0, 0, 255))
+                marks.append((uv[i], mark, col))
+    P = np.concatenate(drawn) if drawn else np.zeros((0, 2))
+    for (u, v), mark, col in marks:
+        r = 4 if mark == "start" else 6
+        dr.ellipse([u - r, v - r, u + r, v + r], fill=col + (255,) if mark == "start" else None,
+                   outline=col + (255,), width=3)
+        if mark == "start":
+            continue
+        # the label where it covers the least of every drawn path (it used to sit right of the end point: on an A's
+        # crossbar), inside the image if it can be
+        x0, y0, x1, y1 = dr.textbbox((0, 0), mark, font=f, stroke_width=2)
+        w, h = x1 - x0, y1 - y0
+        best = None
+        for du, dv in ((10, -h - 6), (10, 6), (-w - 10, -h - 6), (-w - 10, 6), (10, -h / 2), (-w - 10, -h / 2),
+                       (-w / 2, -h - 12), (-w / 2, 12), (24, -h - 20), (-w - 24, 20)):
+            bx, by = u + du, v + dv
+            cover = int(np.sum((P[:, 0] >= bx - 2) & (P[:, 0] <= bx + w + 2) & (P[:, 1] >= by - 2) & (P[:, 1] <= by + h + 2)))
+            outside = (bx < 0) or (by < 0) or (bx + w > W) or (by + h > H)
+            score = (cover, outside)
+            if best is None or score < best[0]:
+                best = (score, bx, by)
+        dr.text((best[1] - x0, best[2] - y0), mark, fill=col + (255,), font=f, stroke_width=2, stroke_fill=(0, 0, 0, 255))
     for p, text, col in points:
         pc = (np.asarray(p) - tc) @ Rc
         if not visible(pc[None])[0]:
