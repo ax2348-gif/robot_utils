@@ -28,14 +28,17 @@ description:
   overlay:
     frames:
       arm: null
+      # x from the 2026-12-12 wall probes (preliminary: guarded touches against camera-measured wall planes, the pivot-
+      # calibrated camera; was 0.12 for both): the arms sit ~6 cm further back than described. y, z still nominal (z
+      # from CAD to come; y needs more approach angles)
       arm_left:
         parent: base
-        xyz: [0.12, 0.03, 1.074]
+        xyz: [0.057, 0.03, 1.074]
         rpy: [0.0, 0.0, 0.0]
         doc: left arm base (OpenArm base_link), its body-side mount; axes as base
       arm_right:
         parent: base
-        xyz: [0.12, -0.03, 1.074]
+        xyz: [0.063, -0.03, 1.074]
         rpy: [0.0, 0.0, 0.0]
         doc: right arm base (OpenArm base_link), its body-side mount; axes as base
     cameras:
