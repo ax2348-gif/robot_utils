@@ -50,7 +50,9 @@ allow one description refresh for the change.
   provide subsets. With `/frame?observe=true` or `/stream?observe=true` the binary header
   includes `observations` from the same image. Plain streams skip detection.
 - Detection groups identical pairs and dictionaries. It projects normalised RGB onto
-  the two colour directions, or uses luminance for black and white. Square pose estimation
+  the two colour directions, or uses luminance for black and white. For nearby colours
+  it stretches the channel difference with the largest separation (red minus green
+  for the measured purple and blue). This rejects additive grey shifts. Square pose estimation
   uses full-resolution colour pixels and lens distortion. It checks facing, positive
   depth and a 2.5 px reprojection RMS limit. Check `ambiguous` when an alternative is
   within 0.25 px. Small pixel residuals alone cannot establish millimetre accuracy.
@@ -63,6 +65,22 @@ allow one description refresh for the change.
   the default offset and individual jaws and FK are omitted. `sample_dt_s` is measurement
   time minus colour time. `delta` reports TCP and midpoint separations in metres and
   rotation in degrees. Missing vision stays null even when FK is present.
+
+### Comparing calibrated FK without fusion
+
+The OpenArm bench starts perception with `--marker-calibration-dir ~/.local/share/robot_utils/eye_to_hand`.
+Put one reviewed fit JSON per arm there and restart 3D perception. Omit the directory
+or move the files out and restart to revert. Changing a tag's mounting, the arm
+mounts or the camera requires checking and possibly repeating the fit.
+
+Green is the measured arm pose transformed directly into the colour camera with
+the offline fit. `grippers[arm].calibration` has `camera_arm` (arm → camera), `fk`
+and `delta` against vision. The same transform is available to marker-input clients.
+This path works without a visible tag. It requires a matching tag definition, camera
+serial, intrinsics and a measurement within 15 ms of exposure. Cyan vision and amber
+description-based FK remain independent. Only `--marker-fit` enables online fusion.
+The fit does not update the base frame, joint zeros or controller. Use camera space
+for cross-arm comparisons. Base coordinates still inherit the camera-to-base calibration.
 
 ### Read-only client overlays
 

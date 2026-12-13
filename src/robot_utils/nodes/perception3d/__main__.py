@@ -25,6 +25,7 @@ def main() -> None:
     p.add_argument("--splat", type=int, choices=(1, 2), default=1, help="2: write 2x2 blocks (for scale near 1)")
     p.add_argument("--idle-s", type=float, default=30.0,
                    help="stop registering after this long without consumers (0 = always run; default 30)")
+    p.add_argument("--marker-calibration-dir", help="optional per-arm eye-to-hand JSONs for FK comparison only")
     p.add_argument("--marker-fit", action="append", default=[], metavar="FILE",
                    help="opt in to per-frame fusion with a reviewed offline fit (repeat per marker)")
     p.add_argument("--allow-nominal", action="store_true",
@@ -35,12 +36,24 @@ def main() -> None:
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # This process shares the Pi with the arm loops. Avoid a competing OpenCV
+    # thread pool for tag detection, just as the package does for BLAS.
+    import os
+    os.environ.setdefault("OPENCV_FOR_THREADS_NUM", "1")
     from .node import Params, PerceptionNode
     from .server import create_app
     off = lambda u: None if u.lower() == "none" else u   # noqa: E731
     node = PerceptionNode(a.camera, off(a.estimator), off(a.description),
                           Params(scale=a.scale, stride=a.stride, splat=a.splat, idle_s=a.idle_s,
                                  allow_nominal=a.allow_nominal))
+    if a.marker_calibration_dir:
+        from pathlib import Path
+        from .fusion import Fit
+        for path in sorted(Path(a.marker_calibration_dir).expanduser().glob("*.json")):
+            fit = Fit.model_validate_json(path.read_text())
+            if fit.parent in node.marker_calibrations:
+                p.error(f"duplicate calibration for {fit.parent}")
+            node.marker_calibrations[fit.parent] = fit
     for path in a.marker_fit:
         from pathlib import Path
         from .fusion import Fit

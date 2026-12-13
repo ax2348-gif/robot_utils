@@ -85,3 +85,20 @@ upstream ownership across hops. In simulation a second client could see
 both hands through the first client's overlay and read the original arm page.
 The arm page needed a duplicate JavaScript declaration fixed before it could run.
 No physical calibration or robot deployment in this test.
+
+## 2026-12-13 · Installed Anvil tags
+
+The physical left carries 25h9 ID 13 and the right carries ID 2. Robot-specific
+description overrides hold that mapping and the indoor RGB samples. The two
+colours have nearly equal blue. Red minus green worked well at oblique angles.
+Ready presents both tags almost edge-on. A lower wrist with the fingertips
+tilted up presents the face to the head camera.
+
+Independent stationary fits used 20 training poses on the left and 18 on the
+right. Across 16 held-out poses including eight subsequent checks, the inferred
+jaw midpoint and calibrated FK agreed within 6.1 mm. These are local consistency
+checks. The fresh floor plane repeated the stored height within 2 mm, but assuming
+level arms and nominal joint zeros put both shoulders about 22 mm below CAD.
+A few degrees of angular bias explain a similar displacement at these reaches.
+Keep the per-arm transforms in perception and leave physical joint zeros and
+global mounting coordinates unchanged until independently constrained.

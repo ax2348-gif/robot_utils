@@ -17,11 +17,31 @@ def dictionary(family):
     return cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, names[family]))
 
 
+def _opponent(palette):
+    """Select the channel difference that best separates two similar filament colours."""
+    if not palette:
+        return None
+    colors = np.float32([palette["field"][::-1], palette["code"][::-1]])
+    delta = colors[0] - colors[1]
+    spread = float(np.ptp(delta))
+    if spread < 15 or np.linalg.norm(delta) > 80 or min(colors.max(axis=1)) < 25:
+        return None
+    # Reject a grey illumination offset. The printed purple/blue pair has almost
+    # identical B values, so R-G carries most of the signal after MJPEG encoding.
+    weight = np.zeros(3, np.float32)
+    weight[delta.argmax()] = 220 / spread
+    weight[delta.argmin()] = -220 / spread
+    return np.r_[weight, 127.5 - colors.mean(axis=0) @ weight].astype(np.float32)
+
+
 def palette_image(bgr, palette):
-    """Project pixels onto the shared field and code directions, invariant to overall brightness."""
+    """Separate nearby colours by channel difference and stronger colours by hue."""
     import cv2
     if not palette:
         return cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    opponent = _opponent(palette)
+    if opponent is not None:
+        return cv2.transform(bgr, opponent[None, :])
     colors = np.float32([palette["field"][::-1], palette["code"][::-1]])
     lengths = np.linalg.norm(colors, axis=1)
     colors /= np.maximum(lengths[:, None], 1)
@@ -122,12 +142,23 @@ def detect(frame, tags, palettes, warnings):
         palette = palettes.get(tag.get("palette"))
         key = (tuple(palette["field"]), tuple(palette["code"])) if palette else None
         groups[key, tag["family"]][tag["id"]] = name
-    params = cv2.aruco.DetectorParameters()
-    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
     for (key, family), names in groups.items():
-        channel = palette_image(bgr, dict(field=key[0], code=key[1]) if key else None)
+        palette = dict(field=key[0], code=key[1]) if key else None
+        channel = palette_image(bgr, palette)
+        params = cv2.aruco.DetectorParameters()
+        weak = _opponent(palette) is not None
+        if weak:
+            # Chroma subsampling blurs the corners. Use the outside edges below
+            # instead of fitting to individual corner gradients in this case.
+            params.adaptiveThreshWinSizeMax = 43
+            params.adaptiveThreshWinSizeStep = 5
+            params.polygonalApproxAccuracyRate = .047
+        else:
+            params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
         detector = cv2.aruco.ArucoDetector(dictionary(family), params)
         quads, ids, _ = detector.detectMarkers(channel)
+        if weak and ids is None:
+            quads, ids, _ = detector.detectMarkers(cv2.GaussianBlur(channel, (5, 5), 1.))
         found = defaultdict(list)
         for quad, code in zip(quads, [] if ids is None else ids.ravel()):
             if code in names:
@@ -166,6 +197,14 @@ def gripper(T, offset, gap, k, base):
                                         for key, v in landmarks.items()}
     pixels = {key: [float(u) for u in k.project(v)] for key, v in landmarks.items() if v[2] > .01}
     return {"end_link": frames(T, base), "camera": camera, "base": in_base, "pixels": pixels}
+
+
+def _difference(vision, fk):
+    delta = {point: float(np.linalg.norm(np.subtract(vision["camera"][point], fk["camera"][point])))
+             for point in ("tcp", "midpoint")}
+    a, b = (np.asarray(g["end_link"]["camera"])[:3, :3] for g in (vision, fk))
+    delta["rotation_deg"] = float(np.degrees(np.arccos(np.clip((np.trace(a.T @ b)-1)/2, -1, 1))))
+    return delta
 
 
 def sample(rows, t):
@@ -266,10 +305,7 @@ def observe(f, config, samples):
             measured = np.array(out["links"][name]["pose"]["camera"])
             visual = gripper(measured, offset, gap, k, base)
             if predicted is not None:
-                delta = {point: float(np.linalg.norm(np.subtract(visual["camera"][point], fk["camera"][point])))
-                         for point in ("tcp", "midpoint")}
-                delta["rotation_deg"] = float(np.degrees(np.arccos(np.clip(
-                    (np.trace(predicted[:3, :3].T @ measured[:3, :3])-1)/2, -1, 1))))
+                delta = _difference(visual, fk)
             fit = config.get("fits", {}).get(name)
             if fit is not None and arm_end is not None:
                 from .fusion import update
@@ -288,7 +324,19 @@ def observe(f, config, samples):
                                   "estimate": gripper(posterior, offset, gap, k, base)}
                     except (ValueError, np.linalg.LinAlgError) as exc:
                         warnings.append(f"{name}: fusion skipped: {exc}")
-        out["grippers"][arm] = {"arm_end": None if arm_end is None else arm_end.tolist(), "fusion": fusion,
+        calibrated = None
+        cal = spec.get("calibration")
+        if spec.get("calibration_error"):
+            warnings.append(f"{arm}: {spec['calibration_error']}")
+        if cal:
+            if cal["serial"] != out["camera_serial"] or cal["intrinsics"] != out["intrinsics"]:
+                warnings.append(f"{arm}: eye-to-hand camera mismatch")
+            elif arm_end is not None and abs(dt) <= .015:
+                # Independent of tag visibility. Never feed this back to the arm or alter its base frame.
+                model = gripper(np.array(cal["camera_arm"]) @ arm_end, offset, gap, k, base)
+                calibrated = dict(marker=cal["marker"], camera_arm=cal["camera_arm"], fk=model,
+                                  delta=_difference(visual, model) if visual else None)
+        out["grippers"][arm] = {"calibration": calibrated, "arm_end": None if arm_end is None else arm_end.tolist(), "fusion": fusion,
                                  "marker": name, "vision": visual, "fk": fk, "delta": delta,
                                  "gap_m": gap, "sample_dt_s": dt, "tcp_offset": list(offset)}
     return out

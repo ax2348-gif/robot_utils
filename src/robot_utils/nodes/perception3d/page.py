@@ -22,6 +22,7 @@ PAGE = r"""<!doctype html>
 #comparison{white-space:pre-line;font-variant-numeric:tabular-nums;line-height:1.6;margin:6px 0}
 #tags .ctl{gap:8px} #tags input[type=color]{width:38px;height:28px;vertical-align:middle;padding:2px}
 #tags select{max-width:100%}
+#tags .legend.calibrated{border-color:#83dc5d}
 #tags .legend.posterior{border-color:#ec67fb}
 #tags hr{border:0;border-top:1px solid #8885;margin:14px 0}
 #tags .legend{border-left:4px solid #20dcea;padding-left:6px}
@@ -67,6 +68,7 @@ PAGE = r"""<!doctype html>
       <div class="ctl">
         <label class="legend"><input id="vision" type="checkbox" checked> Vision</label>
         <label class="legend pred"><input id="fk" type="checkbox" checked> Measured FK</label>
+        <label id="calLegend" class="legend calibrated" hidden><input id="cal" type="checkbox" checked> Calibrated FK</label>
         <label id="fusionLegend" class="legend posterior" hidden><input id="fusion" type="checkbox" checked> Fused</label>
       </div>
       <div id="layers" hidden></div>
@@ -179,6 +181,7 @@ function comparison(o){
     palette.replaceChildren(...names.map(n => new Option(n,n)));
     loadPalette();
   }
+  $("#calLegend").hidden = !Object.values(o.grippers).some(g=>g.calibration);
   $("#fusionLegend").hidden = !Object.values(o.grippers).some(g=>g.fusion);
   const lines = [], used = new Set();
   for (const [arm,g] of Object.entries(o.grippers)){
@@ -187,6 +190,8 @@ function comparison(o){
     lines.push(arm.replace(/^arm_/,"") + (m ? " · ID "+m.id+" · "+fmt(m.rms_px,2)+" px"+(m.ambiguous?" · ambiguous":"") : " · no tag"));
     if (d) lines.push("Δ TCP "+fmt(d.tcp*1000)+" mm · centre "+fmt(d.midpoint*1000)+" mm · "+fmt(d.rotation_deg)+"°");
     else if (!g.fk) lines.push(g.sample_dt_s == null ? "Awaiting arm sample" : "FK unavailable");
+    const corrected = g.calibration?.delta;
+    if (corrected) lines.push("Cal. Δ TCP "+fmt(corrected.tcp*1000)+" mm · centre "+fmt(corrected.midpoint*1000)+" mm · "+fmt(corrected.rotation_deg)+"°");
     if (g.fusion) lines.push("Fused · NIS "+fmt(g.fusion.nis));
     if (g.gap_m != null) lines.push("Gap "+fmt(g.gap_m*1000)+" mm · sample "+fmt(g.sample_dt_s*1000)+" ms");
   }
@@ -251,6 +256,11 @@ function overlay(o){
     }
   }
   for (const g of Object.values(o.grippers)){
+    if (g.calibration && $("#cal").checked){
+      const p = g.calibration.fk.pixels;
+      c.setLineDash([3,3]); c.strokeStyle = "#83dc5d"; c.lineWidth = 3;
+      path(p.tcp,p.midpoint,p.axis); path(p.left_root,p.left,p.right,p.right_root);
+    }
     if (!g.fusion || !$("#fusion").checked) continue;
     const p = g.fusion.estimate.pixels;
     c.setLineDash([]); c.strokeStyle = "#ec67fb"; c.lineWidth = 2;
@@ -364,7 +374,7 @@ view.addEventListener("click", async ev => {
       `point ${f(r.point)} m (colour frame), point_base ${f(r.point_base)} m, frame ${r.seq} (${r.mode}, ${fmt(r.age_s * 1000, 0)} ms old)`;
   } catch(e){ $("#clicked").textContent = "point: " + e.message; }
 });
-document.querySelectorAll("input[name=vm],#vision,#fk,#fusion,#alpha,#auto,#lo,#hi").forEach(el => el.addEventListener("input", draw));
+document.querySelectorAll("input[name=vm],#vision,#fk,#cal,#fusion,#alpha,#auto,#lo,#hi").forEach(el => el.addEventListener("input", draw));
 
 async function setting(body){ try { await RU.api("settings", {method: "POST", body}); err(""); } catch(e){ err(e.message); } }
 $("#comp").onchange = () => setting({compensation: $("#comp").value});

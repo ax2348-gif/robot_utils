@@ -85,7 +85,15 @@ class Fusion(BaseModel):
     estimate: Landmarks
 
 
+class EyeToHand(BaseModel):
+    marker: str
+    camera_arm: list[list[float]]
+    fk: Landmarks
+    delta: dict[str, float] | None
+
+
 class Comparison(BaseModel):
+    calibration: EyeToHand | None
     arm_end: list[list[float]] | None
     fusion: Fusion | None
     marker: str | None

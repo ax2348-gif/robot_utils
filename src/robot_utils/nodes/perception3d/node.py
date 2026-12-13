@@ -313,6 +313,7 @@ class PerceptionNode:
         self.error: Optional[str] = None
         self.clients = 0
         self.marker_fits = {}
+        self.marker_calibrations = {}
         self.arm_readers = {}
         self.marker_config = {}
         self.last_observation_request = -float("inf")
@@ -444,6 +445,20 @@ class PerceptionNode:
         for old in self.arm_readers.keys() - readers.keys():
             self.arm_readers[old].stop.set()
         self.arm_readers = readers
+        for name, spec in grippers.items():
+            fit = self.marker_calibrations.get(name+"/end_link")
+            if fit is None:
+                continue
+            from ..description.fiducials import mount
+            tag = tags.get(fit.marker)
+            if (tag and all(tag[key] == getattr(fit, key) for key in ("parent", "family", "id", "size_m"))
+                    and np.allclose(mount(tag), fit.nominal_end_tag)):
+                # Send just the extrinsic and camera identity with matched samples.
+                # The noise model and fusion switch remain local to the consumer.
+                spec["calibration"] = dict(camera_arm=fit.camera_arm, serial=fit.serial,
+                                           intrinsics=fit.intrinsics, marker=fit.marker)
+            else:
+                spec["calibration_error"] = "tag or mount mismatch"
         return {"palettes": d.get("palettes", {}), "fiducials": tags, "grippers": grippers}
 
     def marker_demand(self):
