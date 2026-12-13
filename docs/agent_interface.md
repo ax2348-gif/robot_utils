@@ -86,13 +86,30 @@ human can watch, and take part in, the exchange on the node's page.
   command line for humans.
 - API docs: `http://<robot>/nodes/agent_interface/docs`
 
-## Codex field memory
+## Personas and session avatars
 
-`GET /nodes/agent_interface/memory/codex.md` returns a compact Markdown index of
-embodied experience and skills. It works without a session and reads only the
-packaged `agent_interface/codex.md`. The index changes through reviewed edits to
-that file. Session resets, notes and places never change it. The development
-journal lives separately in `docs/codex/journal.md` and has no HTTP route.
+**Persona** in the Agent MoMa page selects the field memory for everyone using this node.
+The initial selection is `Codex_Ink`. Changes persist in `persona.txt` in the node data
+directory. An unknown saved selection falls back to Fresh.
+
+- `GET /persona` returns the active ID, choices, default avatar and relative memory URL.
+- `POST /persona/fresh` or `POST /persona/Codex_Ink` selects a persona with
+  `X-Operator: human`. This follows the operator convention and provides no authentication.
+- `GET /memory/persona.md` returns the selected Markdown before or during a session.
+  Fresh has a null memory URL and the route returns 204. There are no per-persona
+  download routes. Add reviewed files under `agent_interface/personas/` and register
+  them in `node.PERSONAS`. The [development journal](codex/journal.md) stays offline.
+
+For a zero-shot comparison, select Fresh **before** starting a new chat and robot session.
+Switching changes future reads. It preserves current session notes, prior transcripts,
+and everything an agent has already seen. Session metadata records the opening persona
+and avatar. Changes during a session appear in its log. Rapid starts in the same second
+get a numeric suffix to keep transcripts separate.
+
+**New session** previews a persona default, emoji, text or local picture. The browser
+crops a picture to a 96 × 96 square before sending it. API clients can omit `avatar`
+or pass up to 16 characters or a `data:image/…` URI up to 64 KiB. The session stores
+the chosen avatar, including in exports.
 
 ## Principles (agreed 2026-11-08)
 

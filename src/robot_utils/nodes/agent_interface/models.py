@@ -54,23 +54,25 @@ class Caps(BaseModel):
 
 class Session(BaseModel):
     """The live session."""
-    id: str = Field(description="Session id: its start time YYYYmmdd-HHMMSS (server local time); the name of its "
-                                "stored transcript.")
+    id: str = Field(description="Session id based on YYYYmmdd-HHMMSS (server local time), with a numeric suffix "
+                                "for same-second collisions.")
     agent: str = Field(description="Name of the caller that opened it (`agent` if none was given).")
-    avatar: str = Field(description="Emoji / short text or a data:image URI (🤖 if none was given).")
+    avatar: str = Field(description="Emoji / short text or a data:image URI (defaults to the opening persona avatar).")
     started: float = Field(description="Unix epoch s.")
     profile: str = Field(description="Safety profile when it was opened.")
+    persona: str = Field(description="Field memory selected at session start. Later changes appear in the log.")
 
 
 class StoredSession(BaseModel):
     """A stored session (its session.json). Rows of GET /sessions also carry `bytes` (int: size of its
     directory), `turns` (int: dialogue turns in its log) and `live` (bool: it is the open session), after
     the keys below; any other key of the stored file is passed through."""
-    id: str = Field(description="Session id (YYYYmmdd-HHMMSS, server local time).")
+    id: str = Field(description="Session id (YYYYmmdd-HHMMSS, optional numeric suffix).")
     agent: str = Field(description="The agent's name.")
     avatar: str = Field(description="Its avatar (emoji, short text or data URI).")
     started: float = Field(description="Unix epoch s.")
     profile: Optional[str] = Field(None, description="Safety profile when it was opened.")
+    persona: Optional[str] = Field(None, description="Opening persona, absent on older sessions.")
     ended: Optional[float] = Field(None, description="Unix epoch s; absent while live (or if the node stopped "
                                                      "without closing it). Stored with `turns`.")
     model_config = ConfigDict(extra="allow")
@@ -651,6 +653,13 @@ class Place(BaseModel):
     t: float = Field(description="Unix epoch s.")
 
 
+class Persona(BaseModel):
+    active: str = Field(description="Current operator selection for this node.")
+    choices: dict[str, str] = Field(description="Available persona IDs and display labels.")
+    avatar: str = Field(description="Default session avatar for this persona.")
+    memory: Optional[str] = Field(description="Relative field memory URL, null for a blank persona.")
+
+
 class Memory(BaseModel):
     """This session's memory (cleared by a new session)."""
     notes: list[Note] = Field(description="Notes, oldest first.")
@@ -831,6 +840,7 @@ class NavState(BaseModel):
     pose_servo: Optional[PoseServoBrief] = Field(description="Null while pose_servo is unreachable.")
     reflex: Reflex
     alignment: Alignment
+    persona: Persona
     trajectory_limits: Optional[dict[str, float]] = Field(None, description="The human's limits on arm trajectories "
                                                                             "(POST /trajectory/limits).")
     arm: ArmBrief
@@ -907,7 +917,7 @@ ChatOut = Union[LookOut, ZoomOut, RegionOut, PlaneOut, LineOut, PlanCheckOut, Ap
 
 EVENTS_DOC = (
     "Unnamed Server-Sent Events, on every new turn and every 1 s; each `data:` line is a small JSON state: "
-    "`turns` (latest turn number), `session` (as in /state), `enabled_by`, `latch`, `pose_world` "
+    "`turns` (latest turn number), `session` and `persona` (as in /state), `enabled_by`, `latch`, `pose_world` "
     "([x, y, theta], nulls without a pose), `servo` (pose_servo status), `reflex` (the reflex's `blind` "
     "note), `latest` (pose_servo's latest tick), and the lock fields `chocked`, `covered`, `locks`, `estop` "
     "of /state.")

@@ -30,6 +30,8 @@ import threading
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
+from importlib import resources
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -144,6 +146,22 @@ class GoalRec:
     done: threading.Event = field(default_factory=threading.Event)
 
 
+@dataclass(frozen=True)
+class Persona:
+    label: str
+    memory: Optional[str] = None
+    avatar: str = "🤖"
+
+
+# Resource names come only from this registry, never from an HTTP parameter.
+_PERSONA_DIR = resources.files(__package__).joinpath("personas")
+PERSONAS = {
+    "fresh": Persona("Fresh"),
+    "Codex_Ink": Persona("Codex_Ink", "Codex_Ink.md", "data:image/svg+xml;base64," +
+                         base64.b64encode(_PERSONA_DIR.joinpath("Codex_Ink.svg").read_bytes()).decode("ascii")),
+}
+
+
 class AgentNav:
     def __init__(self, pose_servo: str = "pose_servo", perception: str = "3d_perception",
                  estimator: str = "estimator", data_dir: str = DATA_DIR, profile: str = "cautious",
@@ -161,6 +179,15 @@ class AgentNav:
         for a, t in arm_targets.items():
             self.targets[f"arm:{a}"] = t
         self.data_dir = data_dir
+        self._persona_path = Path(data_dir) / "persona.txt"
+        try:
+            selected = self._persona_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            selected = "Codex_Ink"
+        except (OSError, UnicodeError) as exc:
+            log.warning("Cannot read persona, using Fresh: %s", exc)
+            selected = "fresh"
+        self.persona = selected if selected in PERSONAS else "fresh"
         self.events = EventLog()
         self.lock = threading.RLock()
         self.on_change = None                   # set by the server: wakes /events subscribers
@@ -409,17 +436,47 @@ class AgentNav:
 
     # -- session / ownership ----------------------------------------------------------------------
 
+    def persona_info(self) -> dict:
+        name = self.persona
+        selected = PERSONAS[name]
+        return {"active": name, "choices": {k: p.label for k, p in PERSONAS.items()},
+                "avatar": selected.avatar, "memory": "memory/persona.md" if selected.memory else None}
+
+    def field_memory(self) -> Optional[str]:
+        filename = PERSONAS[self.persona].memory
+        return _PERSONA_DIR.joinpath(filename).read_text(encoding="utf-8") if filename else None
+
+    def set_persona(self, name: str) -> dict:
+        if name not in PERSONAS:
+            raise RequestError(422, f"unknown persona, choose from {list(PERSONAS)}")
+        with self.lock:
+            self._persona_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._persona_path.with_suffix(".tmp")
+            tmp.write_text(name + "\n", encoding="utf-8")
+            tmp.replace(self._persona_path)
+            self.persona = name
+            info = self.persona_info()
+            self.turn("human", "persona", {"name": name}, info)
+            return info
+
     def open_session(self, agent: str, avatar: str = "", comment: str = "", actor: str = "agent") -> dict:
-        if avatar.startswith("data:") and len(avatar) > MAX_AVATAR:
+        if avatar.startswith("data:") and (not avatar.startswith("data:image/") or "," not in avatar):
+            raise ValueError("avatar must be an image data URI")
+        if avatar.startswith("data:") and len(avatar.encode("utf-8")) > MAX_AVATAR:
             raise ValueError(f"avatar data URI larger than {MAX_AVATAR} bytes")
         if not avatar.startswith("data:") and len(avatar) > 16:
             raise ValueError("avatar: an emoji / short text (<= 16 chars) or a data:image URI")
         with self.lock:
             if self.session is not None:
                 self.close_session("replaced by a new session", actor)
-            sid = time.strftime("%Y%m%d-%H%M%S")
-            self.session = {"id": sid, "agent": agent or "agent", "avatar": avatar or "🤖", "started": time.time(),
-                            "profile": self.profile}
+            # Rapid trials must never append turns to an earlier session in the same second.
+            stamp = sid = time.strftime("%Y%m%d-%H%M%S")
+            suffix = 0
+            while (Path(self.data_dir) / sid).exists():
+                suffix += 1
+                sid = f"{stamp}-{suffix:04d}"
+            self.session = {"id": sid, "agent": agent or "agent", "avatar": avatar or PERSONAS[self.persona].avatar, "started": time.time(),
+                            "profile": self.profile, "persona": self.persona}
             self.memory = {"notes": [], "places": {}}
             self.geom_corr = _zero_corr()
             self.goals.clear()
@@ -2135,6 +2192,7 @@ class AgentNav:
                 "pose_servo": {k: st.get(k) for k in ("status", "enabled", "holder", "disabled_reason", "goal")} if st else None,
                 "reflex": dict(self.reflex),
                 "alignment": dict(self.alignment),
+                "persona": self.persona_info(),
                 "trajectory_limits": dict(self.traj_limits),
                 "arm": {"held": self.arm["token"] is not None, "lease_id": self.arm["lease_id"],
                         "enabled": self.arm["enabled"], "jams_seen": self.arm["jams_seen"], "error": self.arm["error"]},

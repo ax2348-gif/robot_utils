@@ -1,4 +1,4 @@
-# Codex · Field memory
+# Codex_Ink · Field memory
 
 Bimanual OpenArm on the swerve base, 12 December 2026. These are past observations.
 Check the current scene, tool and grip before relying on them.

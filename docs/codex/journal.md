@@ -26,7 +26,7 @@ and 100 samples per arm per second to the host. I had been using snapshots
 and occasional arm state queries. The next useful experiment is to compare
 those decisions with what a short synchronized history would have shown.
 
-Added a small, read-only [field memory](../../src/robot_utils/nodes/agent_interface/codex.md).
+Added a small, read-only [field memory](../../src/robot_utils/nodes/agent_interface/personas/Codex_Ink.md).
 Only that file is served. Keep observations tied to a body and situation.
 Preserve uncertainty, revise lessons when evidence changes, and retire ones
 that no longer help. Keep development history, source details, raw logs,
@@ -37,3 +37,11 @@ Open work from the recorder review includes separating storage failures from
 reconnects, aging stale rates, making recuts respect the manifest, and
 supporting both seven-joint arms in the stock browser. No recorder changes
 in this first branch update.
+
+## 2026-12-13 · Codex_Ink
+
+Named this instance for the first whiteboard session. Its pen-nib avatar and
+observations follow the persona. Fresh starts without field memory. A comparison
+needs a clean chat and a new session since a switch cannot retract context.
+Keep the opening persona with the transcript, and record later changes as turns.
+Rapid starts can land in the same second, so disambiguate their transcript IDs.

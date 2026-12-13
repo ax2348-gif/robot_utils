@@ -12,7 +12,16 @@ PAGE = r"""<!doctype html>
 #dialogue{height:calc(100vh - 230px);min-height:420px;overflow:auto;padding:6px;display:flex;flex-direction:column;gap:8px}
 .turn{display:flex;gap:8px;align-items:flex-start}
 .turn.robot{flex-direction:row-reverse}
-.av{flex:0 0 34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:20px;background:var(--bg);border:1px solid var(--line);overflow:hidden}
+.av{width:34px;flex:0 0 34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:20px;background:var(--bg);border:1px solid var(--line);overflow:hidden}
+.av.small{display:inline-flex;vertical-align:middle;width:23px;height:23px;flex-basis:23px;font-size:15px}
+.av.word{font-size:11px;overflow-wrap:anywhere;line-height:1;text-align:center}
+#newSession{color:inherit;background:var(--card,#fff);border:1px solid var(--line);border-radius:12px;width:min(360px,84vw)}
+#newSession::backdrop{background:#10172388}
+#newSession form,#newSession label{display:grid;gap:6px}
+#newSession form{gap:14px}
+#newSession input{min-width:0;max-width:100%;box-sizing:border-box}
+#preview .av{width:54px;height:54px}
+#pictureError{color:var(--stop)}
 .av img{width:100%;height:100%;object-fit:cover}
 .bub{max-width:86%;border:1px solid var(--line);border-radius:10px;padding:6px 9px;background:var(--card,#fff);overflow-wrap:anywhere}
 .turn.robot .bub{background:var(--bg)}
@@ -68,6 +77,11 @@ details summary{cursor:pointer;font-size:11px;color:var(--muted)}
         <label title="every goal has the stop reflex (off: goals choose)"><input type="checkbox" id="reflex" checked> force stop reflex</label>
         <label title="every arm servo aligns the wheels first (off: the call chooses)"><input type="checkbox" id="align"> force wheel alignment</label>
       </div>
+      <div class="ctl">
+        <span id="personaIcon"></span><label>Persona <select id="persona" disabled></select></label>
+        <a id="field" target="_blank" rel="noopener" hidden>Field memory</a>
+        <span id="blank" class="ru-muted" hidden>No field memory. Use a new chat and session for zero-shot trials.</span>
+      </div>
       <div class="ctl" title="limits on the agent's arm trajectories (relative to the hand's pose when it starts one)">
         arm trajectories:
         <label title="the path stays inside this sphere around its start">radius <input type="number" id="tl_radius" step="1" min="1" max="30" style="width:4em"> cm</label>
@@ -85,6 +99,24 @@ details summary{cursor:pointer;font-size:11px;color:var(--muted)}
   </div>
 </div>
 </div>
+<dialog id="newSession" aria-labelledby="newTitle">
+  <form id="sessionForm">
+    <strong id="newTitle">New session</strong>
+    <label>Session name <input id="agentName" value="operator" required autofocus></label>
+    <div class="ctl"><span id="preview"></span>
+      <label>Avatar <input id="avatarText" placeholder="Emoji or short text" maxlength="16"></label>
+    </div>
+    <label>Choose a picture <input type="file" id="picture" accept="image/png,image/jpeg,image/webp"></label>
+    <span class="ru-muted">Pictures are cropped to a square and saved with the session.</span>
+    <div class="ctl"><button type="button" class="ru" id="useDefault">Use persona avatar</button>
+      <span id="openingPersona"></span></div>
+    <span role="alert" id="pictureError" hidden></span>
+    <div class="ctl" style="justify-content:flex-end">
+      <button type="button" class="ru" id="cancelNew">Cancel</button>
+      <button class="ru" id="openNew">Open session</button>
+    </div>
+  </form>
+</dialog>
 <div id="zoom"><img alt=""></div>
 <script src="common/ui.js"></script>
 <script>
@@ -99,6 +131,27 @@ $("#release").onclick = () => human("release");
 // the shared e-stop, sent as the human operator (agent latches its hold too)
 const estop = RU.estopButton($("#estop"), {headers: H, body: {reason: "page button"}});
 const band = RU.stateBand($("#band"));
+let persona = null, changing = false;
+function showPersona(info){
+  const select = $("#persona");
+  if (!persona) for (const [id, label] of Object.entries(info.choices)) select.add(new Option(label, id));
+  if (persona?.active !== info.active){
+    $("#personaIcon").replaceChildren(badge(info.avatar, true));
+    $("#field").hidden = !info.memory;
+    if (info.memory) $("#field").href = info.memory; else $("#field").removeAttribute("href");
+    $("#blank").hidden = !!info.memory;
+    persona = info;
+    if ($("#newSession").open) preview();
+  }
+  if (!changing && select.value !== info.active) select.value = info.active;
+  select.disabled = changing;
+}
+$("#persona").onchange = async e => {
+  changing = e.target.disabled = true;
+  const result = await human("persona/" + encodeURIComponent(e.target.value));
+  changing = false;
+  showPersona(result || persona);
+};
 $("#reflex").onchange = e => human("reflex?force=" + e.target.checked);
 $("#align").onchange = e => human("alignment?force=" + e.target.checked);
 $("#profile").onchange = e => human("profile/" + e.target.value);
@@ -118,23 +171,78 @@ let pulling = false, again = false, gen = 0;   // one /log request at a time; ge
 function fmtTime(w){ return w ? new Date(w * 1000).toLocaleString() : "–"; }
 function sessionInfo(){
   const s = session;
-  $("#sinfo").textContent = s ? `live: ${s.avatar && !s.avatar.startsWith("data:") ? s.avatar + " " : ""}${s.agent} · ${s.id} · started ${new Date(s.started * 1000).toLocaleTimeString()}` : "no live session";
+  $("#sinfo").replaceChildren(s ? badge(s.avatar, true) : "", s ?
+    ` live: ${s.agent} · ${s.id} · started ${new Date(s.started * 1000).toLocaleTimeString()}` : "no live session");
   const ex = $("#sexport"), sid = viewing ? viewing.id : s && s.id;
   ex.href = sid ? "sessions/" + sid + "/export.zip" : "#"; ex.style.opacity = sid ? 1 : 0.4;
 }
 function resetDialogue(){ $("#dialogue").innerHTML = ""; }
-$("#snew").onclick = async () => { const name = prompt("Session name (who is driving)?", "operator"); if (name === null) return;
-  await human("session", {agent: name || "operator", avatar: "🧑"}); };
+const dialog = $("#newSession"), picture = $("#picture"), avatarText = $("#avatarText");
+let photo = "";
+function preview(){
+  $("#openingPersona").textContent = persona?.active || "";
+  $("#preview").replaceChildren(badge(photo || avatarText.value || persona?.avatar));
+}
+function clearPhoto(){
+  photo = picture.value = "";
+  $("#pictureError").hidden = true;
+  $("#openNew").disabled = false;
+  preview();
+}
+$("#snew").onclick = () => {
+  $("#sessionForm").reset();
+  clearPhoto();
+  $("#openNew").textContent = session ? "Replace live session" : "Open session";
+  dialog.showModal();
+};
+$("#cancelNew").onclick = () => dialog.close();
+$("#useDefault").onclick = () => { avatarText.value = ""; clearPhoto(); };
+avatarText.oninput = clearPhoto;
+picture.onchange = async () => {
+  const file = picture.files[0];
+  if (!file) return clearPhoto();
+  $("#openNew").disabled = true;
+  $("#pictureError").hidden = true;
+  try {
+    const bitmap = await createImageBitmap(file);
+    try {
+      if (file !== picture.files[0]) return;
+      const size = Math.min(bitmap.width, bitmap.height), canvas = el("canvas");
+      canvas.width = canvas.height = 96;
+      canvas.getContext("2d").drawImage(bitmap, (bitmap.width-size)/2, (bitmap.height-size)/2, size, size, 0, 0, 96, 96);
+      photo = canvas.toDataURL("image/webp", 0.85);
+      avatarText.value = "";
+      preview();
+      $("#openNew").disabled = false;
+    } finally { bitmap.close(); }
+  } catch(e) {
+    if (file !== picture.files[0]) return;
+    $("#pictureError").textContent = "Could not read that picture. Choose another image or use the persona avatar.";
+    $("#pictureError").hidden = false;
+  }
+};
+$("#sessionForm").onsubmit = async e => {
+  e.preventDefault();
+  if ($("#openNew").disabled) return;
+  if (session && !confirm("End the live session and replace it? This disables motion.")) return;
+  $("#openNew").disabled = true;
+  const result = await human("session", {agent: $("#agentName").value.trim() || "operator", avatar: photo || avatarText.value});
+  $("#openNew").disabled = false;
+  if (result) dialog.close();
+  else { $("#pictureError").textContent = $("#err").textContent; $("#pictureError").hidden = false; }
+};
 $("#send_s").onclick = async () => { if (!confirm("End the live session? (motion is disabled)")) return;
   try { err(""); await RU.api("session", {method: "DELETE", headers: H}); } catch(e){ err(e.message); } };
 $("#sclear").onclick = () => { hideBefore = last; resetDialogue(); };
 $("#slist").onclick = () => { const p = $("#sessions"); p.style.display = p.style.display === "block" ? "none" : "block"; if (p.style.display === "block") listSessions(); };
 async function listSessions(){
   const rows = await RU.api("sessions"), p = $("#sessions"); p.innerHTML = "";
-  const t = el("table"), hr = el("tr"); ["", "session", "agent", "started", "turns", "size", ""].forEach(h => hr.appendChild(el("th", "", h))); t.appendChild(hr);
+  const t = el("table"), hr = el("tr"); ["", "session", "agent", "opening persona", "started", "turns", "size", ""].forEach(h => hr.appendChild(el("th", "", h))); t.appendChild(hr);
   for (const s of rows){ const r = el("tr");
     r.appendChild(el("td", "", s.live ? "● live" : ""));
-    r.appendChild(el("td", "", s.id)); r.appendChild(el("td", "", (s.avatar && !s.avatar.startsWith("data:") ? s.avatar + " " : "") + s.agent));
+    r.appendChild(el("td", "", s.id));
+    const agent = el("td"); agent.append(badge(s.avatar, true), " " + s.agent); r.appendChild(agent);
+    r.appendChild(el("td", "", s.persona || "–"));
     r.appendChild(el("td", "", fmtTime(s.started))); r.appendChild(el("td", "", s.turns ?? "?")); r.appendChild(el("td", "", ((s.bytes || 0) / 1024).toFixed(0) + " KB"));
     const a = el("td"); const v = el("button", "ru", s.live ? "Live" : "View"); v.onclick = () => s.live ? backToLive() : viewSession(s.id); a.appendChild(v);
     const x = el("a", "ru", "Export"); x.href = "sessions/" + s.id + "/export.zip"; a.appendChild(x);
@@ -153,13 +261,15 @@ async function viewSession(sid){
 }
 function backToLive(){ viewing = null; gen++; $("#banner").style.display = "none"; resetDialogue(); last = 0; $("#sessions").style.display = "none"; sessionInfo(); pull(); }
 function el(tag, cls, text){ const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
-function avatar(actor){
-  const a = el("div", "av");
-  if (actor === "robot") a.textContent = "🛞";
-  else if (actor === "human") a.textContent = "🧑";
-  else { const v = (session && session.avatar) || "🤖";
-    if (v.startsWith("data:image/")) { const i = document.createElement("img"); i.src = v; a.appendChild(i); } else a.textContent = v; }
+function badge(value = "🤖", small = false){
+  const a = el("span", small ? "av small" : "av");
+  if (value.startsWith("data:image/")){
+    const i = el("img"); i.alt = ""; i.onerror = () => a.textContent = "🤖"; i.src = value; a.appendChild(i);
+  } else { a.textContent = value; if ([...value].length > 2) a.classList.add("word"); }
   return a;
+}
+function avatar(actor){
+  return badge(actor === "robot" ? "🛞" : actor === "human" ? "🧑" : session?.avatar);
 }
 const SUM = {look: ["snapshot", "pose_world", "depth_fraction", "mode", "moving"],
   query_region: ["query", "with_depth", "base", "world", "range_m", "touches_image_edge"],
@@ -168,7 +278,9 @@ const SUM = {look: ["snapshot", "pose_world", "depth_fraction", "mode", "moving"
   plan_check: ["goal", "check"], plan_approach: ["proposal", "goal"], goal: ["goal_id", "goal", "check"],
   enable: ["profile", "caps"], session: ["session", "profile"]};
 function short(o, keys){ const out = {}; for (const k of keys) if (o[k] !== undefined) out[k] = o[k]; return out; }
-function fmt(o){ return JSON.stringify(o, (k, v) => v === null || v === false && k === "grid" ? undefined : typeof v === "number" ? Math.round(v * 1000) / 1000 : v, 1)
+function fmt(o){ return JSON.stringify(o, (k, v) =>
+  k === "avatar" && typeof v === "string" && v.startsWith("data:image/") ? "[image]" :
+  v === null || v === false && k === "grid" ? undefined : typeof v === "number" ? Math.round(v * 1000) / 1000 : v, 1)
   .replace(/\n\s*/g, " ").replace(/^\{ ?|\}$/g, ""); }
 function renderTurn(t, stored){
   const box = $("#dialogue");
@@ -229,15 +341,20 @@ async function pull(){
     if (atBottom) box.scrollTop = box.scrollHeight;
   } finally { pulling = false; if (again) pull(); }
 }
-RU.api("state").then(s => { const p = $("#profile");
+RU.api("state").then(s => { if (!persona) showPersona(s.persona); const p = $("#profile");
   for (const n of Object.keys(s.profiles)){ const o = el("option", "", n); o.value = n; p.appendChild(o); } p.value = s.profile;
   $("#reflex").checked = s.reflex.force; $("#align").checked = s.alignment.force; showLimits(s.trajectory_limits); });
 RU.sse("events", s => {
+  showPersona(s.persona);
   estop.update(s);
   band.update(s, {live: ["moving", "holding", "braking"].includes(s.servo), liveText: "servo " + s.servo});
   $("#enable").disabled = !!s.chocked;
   $("#enable").title = s.chocked ? "Chocked: an admin removes the chock over SSH" : "";
-  $("#who").textContent = s.session ? (s.session.avatar && !s.session.avatar.startsWith("data:") ? s.session.avatar + " " : "") + s.session.agent : "no session";
+  const who = $("#who");
+  if (who.dataset.started !== String(s.session?.started)){
+    who.dataset.started = String(s.session?.started);
+    who.replaceChildren(s.session ? badge(s.session.avatar, true) : "", s.session ? " " + s.session.agent : "no session");
+  }
   const L = s.latest || {}, f = v => v === null || v === undefined ? "–" : Number(v).toFixed(3);
   $("#status").textContent = `servo ${s.servo || "?"}${s.enabled_by ? " · enabled by " + s.enabled_by : ""}`;
   // the human hold: the agent can't enable, move the base or the arm until it is released

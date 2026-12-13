@@ -82,8 +82,8 @@ In short:
 ## Codex persona branch
 
 On `codex/persona`, see [the development journal](docs/codex/journal.md) for
-engineering history. The robot serves [field memory](src/robot_utils/nodes/agent_interface/codex.md)
-separately. Keep that file compact and grounded in observed physical tasks and
+engineering history. The robot serves [field memory](src/robot_utils/nodes/agent_interface/personas/Codex_Ink.md)
+only when Codex_Ink is selected. Keep that file compact and grounded in observed physical tasks and
 transferable skills. Recheck current conditions before using past observations.
 
 ## Working in this repo

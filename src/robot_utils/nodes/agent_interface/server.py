@@ -30,7 +30,7 @@ TAGS = [
     {"name": "motion", "description": "The only calls that move the base: explicit goals, plus stop / e-stop."},
     {"name": "arm", "description": "The arm, through this node (it holds the arm lease for the session): planned moves, "
                                    "gripper, IK and geometry checks. Replies are the arm node's, unchanged."},
-    {"name": "memory", "description": "Session notes and places, plus read-only Codex field memory."},
+    {"name": "memory", "description": "Session notes and places, plus operator-selected field memory."},
     {"name": "log", "description": "The dialogue transcript (API boundary), live and per session."},
 ]
 
@@ -64,7 +64,7 @@ class Commented(BaseModel):
 
 class SessionIn(Commented):
     agent: str = Field(..., description="Your name, shown in the dialogue.")
-    avatar: str = Field("", description="An emoji / short text (<= 16 chars) or a data:image/... URI (<= 64 KB).")
+    avatar: str = Field("", description="An emoji / short text (<= 16 chars) or a data:image/... URI (<= 64 KiB). Omit for the persona avatar.")
     model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"agent": "Claude", "avatar": "🦉"}]})
 
 
@@ -470,7 +470,7 @@ def create_app(node: AgentNav, start: bool = True) -> FastAPI:
              responses={200: {"content": {"text/event-stream": {}}, "description": M.EVENTS_DOC}})
     async def events():
         def small():
-            return {"turns": node.n_turn, "session": node.session, "enabled_by": node.enabled_by, "latch": node.latch,
+            return {"turns": node.n_turn, "session": node.session, "persona": node.persona_info(), "enabled_by": node.enabled_by, "latch": node.latch,
                     "pose_world": (node.pose_now() or [None] * 3)[:3],
                     "servo": (node._ps_status or {}).get("status"), "reflex": node.reflex.get("blind"),
                     "latest": (node._ps_status or {}).get("latest"), **node.safety()}
@@ -875,12 +875,28 @@ def create_app(node: AgentNav, start: bool = True) -> FastAPI:
 
     # -- memory -----------------------------------------------------------------------------------------------
 
-    @app.get("/memory/codex.md", tags=["memory"], response_class=Response,
-             summary="Codex field memory across sessions (read only)",
-             responses={200: {"content": {"text/markdown": {}}, "description": "Embodied experience and skills."}})
-    def codex_memory():
-        text = resources.files(__package__).joinpath("codex.md").read_text(encoding="utf-8")
-        return PlainTextResponse(text, media_type="text/markdown")
+    @app.get("/persona", response_model=M.Persona, tags=["memory"], summary="Selected persona and available choices")
+    def persona(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return node.persona_info()
+
+    @app.post("/persona/{name}", response_model=M.Persona, tags=["memory"],
+              summary="(human) Choose the field memory for this node across sessions")
+    def select_persona(name: str, x_operator: Optional[str] = Operator):
+        if actor(x_operator) != "human":
+            raise RequestError(403, "only the human operator chooses the persona")
+        return node.set_persona(name)
+
+    @app.get("/memory/persona.md", tags=["memory"], response_class=Response,
+             summary="Selected field memory across sessions (read only)",
+             responses={200: {"content": {"text/markdown": {}}, "description": "Embodied experience and skills."},
+                        204: {"description": "Blank persona, no field memory."}})
+    def field_memory():
+        headers = {"Cache-Control": "no-store"}
+        text = node.field_memory()
+        if text is None:
+            return Response(status_code=204, headers=headers)
+        return PlainTextResponse(text, media_type="text/markdown", headers=headers)
 
     @app.get("/memory", response_model=M.Memory, tags=["memory"], summary="This session's notes and places")
     async def memory():

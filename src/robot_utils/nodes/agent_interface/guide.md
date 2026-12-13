@@ -49,9 +49,14 @@ the arms themselves, are not in the swept footprint**: drive with the arms in (s
 ```bash
 N=http://botcore/nodes/agent_interface
 curl -s $N/guide.md                                                    # this file
-curl -s -X POST $N/session -H 'content-type: application/json' -d '{"agent": "Claude", "avatar": "🦉"}'
+curl -s $N/memory/persona.md                                          # 204 if blank
+curl -s -X POST $N/session -H 'content-type: application/json' -d '{"agent": "Claude"}'
 curl -s -X POST $N/enable  -H 'content-type: application/json' -d '{"comment": "starting the task"}'
 ```
+
+Check past observations against the current scene. The operator selects field memory.
+Omit `avatar` to use the selected persona's image or send short text (up to 16 characters)
+or an image data URI (up to 64 KiB including its prefix).
 
 `POST /enable` enables the base and every arm (`{"arm": false}` or `{"base": false}` for one only).
 An arm then floats (gravity compensated) until a move engages it; its first enable after power-up
@@ -394,7 +399,8 @@ then `GET /memory`. Places are lost when the estimator resets.
 | `POST /arm/ik {pose, render?}`, `GET`/`POST /arm/geometry`, `GET /arm/state` | read-only: IK check, geometry, state |
 | `GET /arms`; `/arms/{name}/...` (enable, disable, servo, trajectory, wait, home, gripper, cancel, ik, geometry, state) | the arms; the same calls for each arm |
 | `GET /images/{name}`, `GET /images/{snapshot}/grid.jpg` | rendered images |
-| `GET /memory/codex.md` | Codex field memory across sessions, read-only observations from earlier tasks |
+| `GET /persona` | Current persona, available choices and relative field memory URL (null if blank) |
+| `GET /memory/persona.md` | Read-only field memory for the selected persona, or 204 when blank |
 | `GET /memory`, `POST /memory/note`, `POST /memory/place` | per-session memory |
 | `GET /state`, `GET /log?since=`, `GET /sessions` | status, live transcript, stored transcripts |
 

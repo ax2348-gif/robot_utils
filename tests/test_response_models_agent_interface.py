@@ -17,7 +17,7 @@ import helpers
 from helpers import same, waiter
 from robot_utils.nodes.agent_interface.sim import demo_scene, fake_arm_app, fake_perception_app
 
-NON_JSON = {"/guide.md", "/memory/codex.md", "/events", "/sessions/{sid}/export.zip", "/sessions/{sid}/log.jsonl",
+NON_JSON = {"/guide.md", "/memory/persona.md", "/events", "/sessions/{sid}/export.zip", "/sessions/{sid}/log.jsonl",
             "/sessions/{sid}/thumbs/{fn}", "/images/{name}", "/images/{sid}/grid.jpg"}
 HUMAN = {"X-Operator": "human"}
 BOARD = [380, 30, 660, 110]   # colour pixels inside the demo scene's whiteboard, seen from the start pose
@@ -119,8 +119,11 @@ def test_every_json_endpoint_is_typed_and_lossless(api):
     assert st["session"] is None and st["caps"] is None and st["latch"] is None
     assert call("DELETE", "/session") == {"since_last_call": [], "closed": False}
     assert call("GET", "/sessions") == []
+    assert call("GET", "/persona") == st["persona"]
+    assert call("POST", "/persona/fresh", route="/persona/{name}", headers=HUMAN)["active"] == "fresh"
 
     out = call("POST", "/session", json={"agent": "Typed", "avatar": "🦉"})
+    assert nav.session["persona"] == "fresh"
     assert "camera_summary" in out
     call("GET", "/robot", params={"comment": "describe"})
     out = call("POST", "/enable", json={"caps": {"max_speed": 0.12}})
@@ -231,8 +234,8 @@ def test_codex_field_memory_is_read_only_and_independent_of_session(tmp_path):
     from robot_utils.nodes.agent_interface.server import create_app
 
     nav = AgentNav(None, None, None, str(tmp_path), description=None)
-    path = "/memory/codex.md"
-    expected = resources.files("robot_utils.nodes.agent_interface").joinpath("codex.md").read_bytes()
+    path = "/memory/persona.md"
+    expected = resources.files("robot_utils.nodes.agent_interface").joinpath("personas", "Codex_Ink.md").read_bytes()
     with TestClient(create_app(nav, start=False)) as client:
         assert path in client.get("/guide.md").text
         r = client.get(path)
@@ -246,13 +249,71 @@ def test_codex_field_memory_is_read_only_and_independent_of_session(tmp_path):
         assert nav.memory["notes"] == [{"text": "session-only observation"}]
 
 
+def test_persona_selection_controls_all_field_memory_access(tmp_path):
+    from robot_utils.nodes.agent_interface.node import AgentNav
+    from robot_utils.nodes.agent_interface.server import create_app
+
+    def new_node():
+        return AgentNav(None, None, None, str(tmp_path), description=None)
+
+    nav = new_node()
+    with TestClient(create_app(nav, start=False)) as client:
+        path = "/memory/persona.md"
+        initial = client.get("/persona").json()
+        assert initial["active"] == "Codex_Ink" and initial["memory"] == path[1:]
+        assert initial["avatar"].startswith("data:image/svg+xml;base64,")
+        original = client.get(path)
+        assert original.headers["cache-control"] == "no-store"
+        nav.memory["notes"].append({"text": "test"})
+        assert client.post("/persona/fresh").status_code == 403
+        assert client.post("/persona/unknown", headers=HUMAN).status_code == 422
+        assert client.get("/persona").json() == initial
+        fresh = client.post("/persona/fresh", headers=HUMAN).json()
+        assert fresh == {"active": "fresh", "choices": initial["choices"], "memory": None, "avatar": "🤖"}
+        assert new_node().persona_info() == fresh
+        blank = client.get(path)
+        assert blank.status_code == 204 and blank.content == b""
+        assert blank.headers["cache-control"] == "no-store"
+        for url in ("/memory/codex.md", "/memory/Codex_Ink.md", "/personas/Codex_Ink.md"):
+            assert client.get(url).status_code == 404
+        assert client.post("/persona/Codex_Ink", headers=HUMAN).json() == initial
+        assert client.get(path).content == original.content
+        assert nav.memory["notes"] == [{"text": "test"}]
+    (tmp_path / "persona.txt").write_text("../guide.md")
+    assert new_node().persona_info() == fresh
+
+
+def test_session_avatars_follow_opening_persona_and_accept_custom_images(tmp_path):
+    from robot_utils.nodes.agent_interface.node import AgentNav
+    from robot_utils.nodes.agent_interface.server import create_app
+
+    nav = AgentNav(None, None, None, str(tmp_path), description=None)
+    with TestClient(create_app(nav, start=False)) as client:
+        session = client.post("/session", json={"agent": "Ink"}).json()["session"]
+        assert session["avatar"] == nav.persona_info()["avatar"]
+        assert client.post("/persona/fresh", headers=HUMAN).status_code == 200
+        assert client.get("/log").json()["session"] == session
+        assert client.get("/sessions").json()[0]["persona"] == "Codex_Ink"
+        for bad in ("data:text/html,wrong", "data:image/png;base64," + "x" * 65536):
+            assert client.post("/session", json={"agent": "Test", "avatar": bad}).status_code == 422
+            assert nav.session == session
+        blank = client.post("/session", json={"agent": "Test"}).json()["session"]
+        assert blank["avatar"] == "🤖" and blank["persona"] == "fresh"
+        image = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+        custom = client.post("/session", json={"agent": "Test", "avatar": image}).json()["session"]
+        assert len({session["id"], blank["id"], custom["id"]}) == 3
+        assert client.get("/sessions/" + session["id"]).json()["session"]["persona"] == "Codex_Ink"
+        assert custom["avatar"] == image
+        assert client.get("/sessions").json()[0]["avatar"] == image
+
+
 def test_openapi_documents_shapes_and_media_types(tmp_path):
     from robot_utils.nodes.agent_interface.node import AgentNav
     from robot_utils.nodes.agent_interface.server import create_app
     spec = create_app(AgentNav(None, None, None, str(tmp_path), description=None), start=False).openapi()
     ok = {(m.upper(), p): op["responses"]["200"] for p, ops in spec["paths"].items() for m, op in ops.items()}
     media = {p: set(r["content"]) for (m, p), r in ok.items() if p in NON_JSON}
-    assert media == {"/guide.md": {"text/markdown"}, "/memory/codex.md": {"text/markdown"}, "/events": {"text/event-stream"},
+    assert media == {"/guide.md": {"text/markdown"}, "/memory/persona.md": {"text/markdown"}, "/events": {"text/event-stream"},
                      "/sessions/{sid}/export.zip": {"application/zip"},
                      "/sessions/{sid}/log.jsonl": {"application/x-ndjson"},
                      "/sessions/{sid}/thumbs/{fn}": {"image/jpeg"}, "/images/{name}": {"image/jpeg", "image/png"},
