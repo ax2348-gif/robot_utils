@@ -170,6 +170,7 @@ class Reading:
     # requests sent at the end of the previous tick's read, so the data is older than the tick using it.
     t_meas: float = math.nan       # when the requests whose replies gave q (and g_q) were sent; NaN: unknown
     t_meas_mot: float = math.nan   # arrival of the oldest arm motor's feedback frame (q_mot, qd, tau); NaN: unknown
+    q_out: Optional[np.ndarray] = None   # the raw output encoders when ``q`` is the node's fused estimate (diagnostics)
 
     def faults(self, names: list[str]) -> list[str]:
         return [f"{n}: {FAULT_CODES.get(int(c), f'status {int(c):#x}')}"

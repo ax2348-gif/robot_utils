@@ -1,5 +1,6 @@
 """Arm node core against the simulated bus, stepped by hand on a fake clock (no threads except
 where a request blocks on the control thread). docs/arm.md."""
+import dataclasses
 import math
 import threading
 
@@ -790,6 +791,59 @@ def test_a_joint_at_its_stop_starts_a_move_without_a_refusal(rig):
     rig.sim.send(sent, np.zeros(6), np.ones(6), np.ones(6), np.zeros(6), 0, 0, 1, 0, 0)   # the driver accepts it
     inside = q_mot.copy(); inside[1] = lo[1] + 0.01    # moving in: the limit tightens to the real one again
     assert n._to_motor(inside + n._enc_off, r)[1] >= lo[1] - 1e-12
+
+
+def _coarse_output(rig, counts=4096, flicker=True):
+    """The sim's output encoders read like the OpenArm's: 12-bit, flickering between adjacent counts."""
+    import itertools
+    base, tick = rig.sim.read, itertools.count()
+    step = 2 * math.pi / counts
+
+    def read():
+        r = base()
+        k = next(tick)
+        q = np.floor(r.q / step) * step + (step * ((k + np.arange(len(r.q))) % 2) if flicker else 0.0)
+        return dataclasses.replace(r, q=q)
+    rig.sim.read = read
+    return step
+
+
+def test_fused_joint_angles_are_smooth_on_a_coarse_flickering_output_encoder(rig):
+    """2026-12-12: the OpenArm's output encoders are 12-bit and flicker a count on a still arm (the overlay's arms
+    shook). The joint angles everyone sees are the motor angle plus the low-passed output - motor difference: steady at
+    rest, the output's frame on average, and they follow a move at once (the motor's resolution and timing)."""
+    step = _coarse_output(rig)
+    n = ready(rig).node
+    rig.keep(3.0)                                       # the low-pass settles (ENC_FUSE_TAU 1 s)
+    qs, raw = [], []
+    for _ in range(100):
+        rig.step(1)
+        qs.append(n.reading.q.copy()); raw.append(n.reading.q_out.copy())
+    qs, raw = np.array(qs), np.array(raw)
+    assert np.ptp(raw, axis=0).max() >= step * 0.99     # the raw output flickers a count
+    assert np.ptp(qs, axis=0).max() < step * 0.1        # the fused angle doesn't
+    assert np.abs(qs.mean(0) - rig.sim.q).max() < step   # and sits on the output angle
+    row = rig.row()
+    assert abs(row["j2_q_out"] - raw[-1][1]) < 1e-12 and abs(row["j2_q"] - qs[-1][1]) < 1e-12
+    # a move: tracked at once (no low-pass lag on motion: the motor encoder carries it)
+    n.settings.named_poses["probe"] = rig.sim.q + np.radians([10.0, -10.0, 10.0, 10.0, 10.0, 10.0])
+    m = n.servo_cmd(rig.tok, name="probe")
+    rig.keep(m["duration"] / 2)
+    assert np.abs(n.reading.q - rig.sim.q).max() < 2 * step
+
+
+def test_fused_offset_follows_backlash_slowly_and_reseeds_on_a_slip(rig):
+    n = ready(rig).node
+    rig.keep(1.0)
+    rig.sim.mot_offset[:] = 0.004                       # backlash taken up the other way: output - motor changes
+    rig.keep(1.0)                                       # one ENC_FUSE_TAU: ~37 % of the change still shows
+    err = n.reading.q - rig.sim.q
+    assert np.all(err > 0.001) and np.all(err < 0.003), err
+    rig.keep(4.0)
+    assert np.abs(n.reading.q - rig.sim.q).max() < 1e-4
+    rig.sim.mot_offset[2] = 0.3                         # a slipped encoder: no crawl, the estimate re-seeds at once
+    rig.step(2)
+    assert abs(n.reading.q[2] - rig.sim.q[2]) < 1e-6
 
 
 def test_driver_refusal_faults(rig):

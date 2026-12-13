@@ -623,6 +623,13 @@ profiles are `soft` (production, the default) and `safe` (the file's `profiles:`
   deadband), so it stays far slower than the joint loop and frozen at rest, where a joint loose in its backlash would
   hunt. Before this the output-frame command went out as is: a pose landed off by the encoders' difference (up to
   2.2° live, left J6). Telemetry `e_mot` is the motor loop's own error (`q_cmd − offset − q_mot`).
+- **The joint angles are fused.** The output encoders are 12-bit (0.088° per count) and flicker one or two counts on a
+  still arm (1–2 mm at the hand; the overlay's arms shook); the motor encoders resolve 0.022°. The reading's `q` (what
+  kinematics, plans, checks, `/geometry`, the WBC and the command offset see) is `q_mot` + the output − motor difference
+  low-passed (`ENC_FUSE_TAU` 1 s): the output's frame at the motor's resolution, following a move at once (the motor
+  carries it) and a backlash change over about a second. A jump of the difference over `ENC_MISMATCH_ENABLE` (a slipped
+  or wrapped encoder) re-seeds it at once. Estimation only. The raw output angle: the reading's `q_out`, telemetry
+  `j<i>_q_out`; the enable check compares the raw encoders.
 - An arm type's `reach: {pos_mm, rot_deg}` (arm_type.yaml) sets the "reached" band of servo and named-pose moves
   (default 2 mm / 1°). The OpenArm's is 6 mm / 3°: its state is the output encoders' (2026-12-12) while each motor
   servos its own encoder, so a move holds 0.7–3.9 mm / 1.0–1.8° off (backlash, which can flip, and a ~1° zero

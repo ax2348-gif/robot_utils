@@ -22,7 +22,7 @@ SOURCES = ["none", "hold", "track", "servo", "pose", "home", "stow", "chunk", "s
 PHASES = ["none", "executing", "settling", "reached", "not_reached", "done", "aborted", "preempted", "jammed", "contact"]
 JOINT_COLS = [("q", "rad"), ("q_mot", "rad"), ("qd", "rad/s"), ("tau", "Nm"), ("q_cmd", "rad"),
               ("qd_ff", "rad/s"), ("tau_g", "Nm"), ("e_mot", "rad"), ("tau_est", "Nm"), ("acc_lim", "bool"),
-              ("t_mos", "C"), ("status", "enum")]
+              ("t_mos", "C"), ("status", "enum"), ("q_out", "rad")]
 _BASE = [("t_tick", "s"), ("tick", "count"), ("state", "enum"), ("enabled", "bool"), ("motors_on", "bool"),
          ("servo", "bool"), ("g_servo", "bool"), ("estop", "bool"), ("lease_id", "id"), ("source", "enum"),
          ("seq", "count"), ("overruns", "count"), ("tick_dt", "s"), ("limited", "bool"), ("twist_age", "s"),
@@ -53,10 +53,13 @@ FIELD_DOC = {
     "source": "arm motion source in force: index into " + ", ".join(SOURCES) + " (none = not servoing)",
     "phase": "of the planned motion (servo / pose / home / stow / chunk): index into " + ", ".join(PHASES),
     "jam": "1 while a jam is in force: the arm static but still pushing (residual over its band; GET /jam)",
-    "j<i>_q": "output encoder (xout): the arm's measured pose",
+    "j<i>_q": "the arm's measured joint angle: the output encoder's frame at the motor encoder's resolution (the motor "
+              "angle + the low-passed output - motor difference); the raw output encoder: j<i>_q_out",
     "j<i>_q_mot / qd / tau": "motor-side feedback frame",
     "j<i>_q_cmd / qd_ff": "position command and the MIT velocity reference (track: the twist's joint velocity while fresh; planned motions: the trajectory's) (NaN when not servoing)",
     "j<i>_acc_lim": "1 if the acceleration limit held back an increase of this joint's commanded speed this tick",
+    "j<i>_q_out": "the raw output encoder (12-bit on the OpenArm); j<i>_q is the fused estimate: q_mot + the low-passed "
+                  "output - motor difference",
     "j<i>_e_mot": "q_cmd - offset - q_mot: the error the motor's MIT loop sees (q_cmd is in the output encoders' frame, "
                   "sent in the motor's: minus the low-passed output - motor offset)",
     "j<i>_tau_est": "kp*e_mot + kd*(qd_ff - qd) + tau_g + tau_s + tau_r: torque the MIT law applies",
@@ -119,7 +122,7 @@ def tick_row(now: float, base: list, r, kin, profile, q_cmd: Optional[np.ndarray
             qc = vc = e = al = nan
             te = tg
         row[b:b + len(JOINT_COLS)] = [r.q[i], r.q_mot[i], r.qd[i], r.tau[i], qc, vc, tg, e, te, al,
-                                      r.t_mos[i], r.status[i]]
+                                      r.t_mos[i], r.status[i], (r.q_out if r.q_out is not None else r.q)[i]]
     T = kin.fk(r.q)
     J = kin.jacobian(r.q, "arm")
     mn = kin.manipulability_values(J)

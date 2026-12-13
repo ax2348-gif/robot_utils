@@ -29,6 +29,7 @@ requests → one MIT frame per motor (servo, float or released) → telemetry ro
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
 import threading
@@ -91,6 +92,14 @@ ENC_MISMATCH_ENABLE = 0.05    # rad between output encoder and motor feedback th
 # kept far slower than the joint loop, and frozen at rest, where a joint loose inside its backlash would otherwise hunt.
 # What remains is at most a backlash-sized error right after a joint's load reverses (the reached band).
 ENC_OFFSET_TAU = 5.0          # s: the offset's low-pass (the joint loops settle in ~0.1 s)
+# The joint angles every consumer sees (kinematics, plans, checks, the WBC, /geometry) fuse the two encoders: the
+# motor encoder (0.022 deg per count, smooth) plus the output - motor difference low-passed (ENC_FUSE_TAU), so they are
+# the output angle (backlash, zero difference) at the motor's resolution. 2026-12-12: the output encoders are 12-bit
+# (0.088 deg per count) and flicker one or two counts on a still arm, 1-2 mm at the hand. Estimation only (nothing is
+# fed back to the motors from it beyond the command offset above). A jump of the difference over
+# ENC_MISMATCH_ENABLE (a slipped or wrapped encoder) re-seeds it at once instead of crawling. The raw output angle
+# stays in the reading (``q_out``) and the telemetry (``j<i>_q_out``).
+ENC_FUSE_TAU = 1.0            # s
 ENC_OFFSET_QD = 0.05          # rad/s: a joint's offset is followed only while its motor moves faster than this
 PLAN_DRIFT = 0.02             # rad the arm (measured) may move while a motion is planned
 SLOW_TICK = 0.015             # s between ticks counted as an overrun
@@ -238,6 +247,8 @@ class ArmNode(JointStream, ArmRequests):
         self._tau_s = np.zeros(N)                # the stiction boost sent this tick (Nm per joint)
         self._enc_off = None                     # output - motor encoder per joint (measured at engage; slow, moving only)
         self._sent_q = None                      # the last arm setpoint sent (motor frame): the driver's limit rule
+        self._fuse_off = None                    # output - motor per joint, low-passed (ENC_FUSE_TAU): _fuse
+        self._fuse_t = None
         self._tau_r = np.zeros(N)                # the ripple compensation sent this tick (Nm per joint)
         self._g = {"tau_est": math.nan, "force": math.nan, "demand": math.nan, "ff": 0.0, "limiting": False, "tau_g": None}
         self._thread: Optional[threading.Thread] = None
@@ -440,7 +451,7 @@ class ArmNode(JointStream, ArmRequests):
             self.events.add(f"control tick {dt_tick * 1e3:.0f} ms late", "warn")
         stale = False
         try:
-            r = self.bus.read()
+            r = self._fuse(self.bus.read())
             self.reading, self._fresh_t, self.read_age = r, now, 0.0
             self._stale_warned = False
             self._note_latency(now)
@@ -610,6 +621,20 @@ class ArmNode(JointStream, ArmRequests):
                 pass
             self.motors_on = self.g_motor_on = False
             self.events.add(f"motors off (damping): {why}")
+
+    def _fuse(self, r):
+        """The reading with ``q`` the fused joint angles: q_mot + the low-passed output - motor difference
+        (ENC_FUSE_TAU); the raw output angles in ``q_out``."""
+        d = r.q - r.q_mot
+        t = r.t
+        if (self._fuse_off is None or self._fuse_t is None
+                or np.any(np.abs(d - self._fuse_off) > ENC_MISMATCH_ENABLE)):
+            self._fuse_off = np.array(d, float)            # first reading, or a slipped / wrapped encoder: re-seed
+        else:
+            a = min(1.0, max(0.0, t - self._fuse_t) / ENC_FUSE_TAU)
+            self._fuse_off = self._fuse_off + (d - self._fuse_off) * a
+        self._fuse_t = t
+        return dataclasses.replace(r, q=r.q_mot + self._fuse_off, q_out=np.array(r.q, float))
 
     def _check_encoders(self, r) -> None:
         """At enable, at rest: each joint's output encoder (q, what kinematics, IK and plans use)
