@@ -650,7 +650,8 @@ class SimBus(ArmBus):
                 self.qd *= math.exp(-dt / 0.05)
         else:
             q, qd, kp, kd, tau_ff = c
-            self.tau = kp * (q - self.q) + kd * (qd - self.qd) + (tau_ff if self.gravity else 0.0)
+            # each motor servos its own encoder (q_mot = q + mot_offset), as the real ones do
+            self.tau = kp * (q - (self.q + self.mot_offset)) + kd * (qd - self.qd) + (tau_ff if self.gravity else 0.0)
             self.qd += (self.tau - g - 0.1 * self.qd) / self.INERTIA * dt     # + a little joint friction
         self.q += self.qd * dt
         self._stops()

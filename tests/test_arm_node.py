@@ -717,11 +717,55 @@ def test_engage_seeds_from_the_reading(rig):
     q_mot, qd = rig.sim.q + 0.01, rig.sim.qd.copy()
     n.track_cmd(rig.tok, rig.tcp())
     rig.step(1)
-    # started at the motor-side pose; from the arm's own velocity it may slow down at once, and only
-    # a reversal's part past zero is limited
-    assert n.servo and np.allclose(n.q_cmd, q_mot, atol=0.02)
+    # the command starts at the output pose (its frame), sent as the motor-side one: no jump; from the arm's own
+    # velocity it may slow down at once, and only a reversal's part past zero is limited
+    assert n.servo and np.allclose(n.q_cmd, q_mot - 0.01, atol=0.005)
+    assert np.allclose(rig.sim.cmd[0], q_mot, atol=0.005)
     v = n.v_cmd
     assert np.all((np.sign(v) == np.sign(qd)) | (np.abs(v) <= n.soft.joint_acc * DT + 1e-9))
+
+
+def test_output_frame_command_lands_on_the_output_pose(rig):
+    """Each motor servos its own encoder, a fixed offset from the output encoder (backlash, a zero difference): the
+    command is in the output frame and sent minus the offset measured at engage, so a named pose is reached at the
+    OUTPUT, and nothing jumps when servoing starts."""
+    off = np.array([0.02, -0.03, 0.01, 0.038, -0.02, 0.015])
+    rig.sim.mot_offset[:] = off
+    n = ready(rig).node
+    q0 = rig.sim.q.copy()
+    n.track_cmd(rig.tok, rig.tcp())
+    rig.step(1)
+    assert np.allclose(rig.sim.cmd[0], q0 + off, atol=1e-3)          # the first command: where each motor is
+    goal = np.radians([10.0, -30.0, -40.0, 5.0, 20.0, -10.0])
+    n.settings.named_poses["probe"] = goal
+    m = n.servo_cmd(rig.tok, name="probe")
+    rig.keep(m["duration"] + 1.5)
+    assert np.abs(rig.sim.q - goal).max() < 0.003, np.degrees(rig.sim.q - goal)   # the output lands on the pose
+    row = rig.row()
+    assert abs(row["j4_e_mot"]) < 0.003                                # the motor loop's own error, motor frame
+
+
+def test_encoder_offset_frozen_at_rest_followed_slowly_while_moving(rig):
+    """The offset is feedback from the output encoder into the motor command, so it is slow and frozen at rest: holding,
+    a change of the output - motor difference (backlash taking up the other side) moves nothing; moving, the offset
+    follows it only through the slow low-pass."""
+    rig.sim.mot_offset[:] = 0.01
+    n = engaged(rig).node
+    rig.keep(0.5)
+    sent = rig.sim.cmd[0].copy()
+    off = n._enc_off.copy()
+    rig.sim.stuck = rig.sim.q.copy()                                   # at rest: nothing moves (a held, loaded joint)
+    rig.sim.mot_offset[:] = -0.02                                      # the difference flips under the hold
+    rig.keep(3.0)
+    assert np.allclose(n._enc_off, off) and np.allclose(rig.sim.cmd[0], sent, atol=1e-9)
+    rig.sim.stuck = None
+    # moving: followed, slowly (ENC_OFFSET_TAU 5 s): a 2 s move takes it only part of the way
+    from robot_utils.nodes.arm.node import ENC_OFFSET_TAU
+    n.settings.named_poses["probe"] = rig.sim.q + np.radians([20.0, -15.0, 15.0, 20.0, 20.0, 20.0])
+    m = n.servo_cmd(rig.tok, name="probe")
+    rig.keep(m["duration"])
+    moved = (n._enc_off - off) / (0.02 - off)                          # the share of the way to the new difference
+    assert np.all(moved > 0.02) and np.all(moved < 1.2 * m["duration"] / ENC_OFFSET_TAU), moved
 
 
 def test_driver_refusal_faults(rig):

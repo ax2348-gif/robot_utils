@@ -57,7 +57,8 @@ FIELD_DOC = {
     "j<i>_q_mot / qd / tau": "motor-side feedback frame",
     "j<i>_q_cmd / qd_ff": "position command and the MIT velocity reference (track: the twist's joint velocity while fresh; planned motions: the trajectory's) (NaN when not servoing)",
     "j<i>_acc_lim": "1 if the acceleration limit held back an increase of this joint's commanded speed this tick",
-    "j<i>_e_mot": "q_cmd - q_mot: the error the motor's MIT loop sees",
+    "j<i>_e_mot": "q_cmd - offset - q_mot: the error the motor's MIT loop sees (q_cmd is in the output encoders' frame, "
+                  "sent in the motor's: minus the low-passed output - motor offset)",
     "j<i>_tau_est": "kp*e_mot + kd*(qd_ff - qd) + tau_g + tau_s + tau_r: torque the MIT law applies",
     "j<i>_tau_g": "gravity feedforward (whenever the motors are on)",
     "j<i>_tau_s": "the stiction boost added to the feedforward this tick (stiction.py; 0 without one or not servoing)",
@@ -88,7 +89,8 @@ FIELD_DOC = {
 def tick_row(now: float, base: list, r, kin, profile, q_cmd: Optional[np.ndarray], v_cmd: np.ndarray,
              acc_lim: np.ndarray, tau_g, goal: Optional[pin.SE3], gripper, g_est: dict, g_live: bool,
              motion, jam: bool, stream: tuple = (math.nan, math.nan, math.nan),
-             tau_s: Optional[np.ndarray] = None, tau_r: Optional[np.ndarray] = None) -> tuple[np.ndarray, np.ndarray]:
+             tau_s: Optional[np.ndarray] = None, tau_r: Optional[np.ndarray] = None,
+             enc_off: Optional[np.ndarray] = None) -> tuple[np.ndarray, np.ndarray]:
     """One tick's telemetry row (FIELDS) and the TCP Jacobian at the measured pose (for the jacobian channel).
 
     ``base``: the _BASE columns' values, in order. ``r``: the reading. ``q_cmd``: the command while servoing
@@ -97,7 +99,9 @@ def tick_row(now: float, base: list, r, kin, profile, q_cmd: Optional[np.ndarray
     ``gripper``: the Gripper, ``g_est`` the force-limit estimates (``tau_est``, ``force``, ``demand``, ``ff``,
     ``limiting``), ``g_live``: the gripper holding with the motors on. ``motion``: the motion in force or
     the last one (or None). ``jam``: a jam in force. ``stream``: (stream_seq, stream_age, stream_lat).
-    ``tau_s``: the stiction boost sent (None with the motors off). ``tau_r``: the ripple compensation sent (likewise)."""
+    ``tau_s``: the stiction boost sent (None with the motors off). ``tau_r``: the ripple compensation sent (likewise).
+    ``enc_off``: the output - motor encoder offset the command is sent with (q_cmd is in the output frame; the motor
+    gets q_cmd - enc_off, so e_mot is the error its MIT loop sees)."""
     nan = math.nan
     row = np.full(len(FIELDS), nan)
     row[:len(_BASE)] = base
@@ -107,7 +111,7 @@ def tick_row(now: float, base: list, r, kin, profile, q_cmd: Optional[np.ndarray
         tg = tau_g[i] if tau_g is not None else nan
         if q_cmd is not None:
             qc, vc = q_cmd[i], v_cmd[i]
-            e = qc - r.q_mot[i]
+            e = qc - (enc_off[i] if enc_off is not None else 0.0) - r.q_mot[i]
             te = (p.kp[i] * e + p.kd[i] * (vc - r.qd[i]) + tg + (tau_s[i] if tau_s is not None else 0.0)
                   + (tau_r[i] if tau_r is not None else 0.0))
             al = float(acc_lim[i])

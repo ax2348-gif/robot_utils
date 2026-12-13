@@ -81,6 +81,17 @@ LATENCY_WARN_EVERY = 60.0     # replies later than one tick are waited for one m
 LATE_WARN = 0.08              # s between ticks reported as an event (the motors' own 100 ms watchdog
                               # protects them: they drop to damping and report it, which faults)
 ENC_MISMATCH_ENABLE = 0.05    # rad between output encoder and motor feedback that refuses enable
+# The command lives in the output encoders' frame (decisions and proprioception: plans, IK, FK, gravity, the WBC, the
+# checks); each motor servos its own encoder, so the command is sent as q_cmd - offset, the offset = output - motor per
+# joint (backlash on the loaded side and the encoders' zero difference; 2026-12-12: up to 2.2 deg live, left J6, which
+# the output-frame command sent as is left standing at the joint, ~8 mm at the fingertips). The offset is measured
+# when servoing starts (and when a stop holds the arm where it is), then followed only through a slow low-pass
+# (ENC_OFFSET_TAU) and only on joints that are moving (motor speed over ENC_OFFSET_QD): following it is feedback from
+# the output encoder into the motor command (an integrator on the output error through the backlash deadband), so it is
+# kept far slower than the joint loop, and frozen at rest, where a joint loose inside its backlash would otherwise hunt.
+# What remains is at most a backlash-sized error right after a joint's load reverses (the reached band).
+ENC_OFFSET_TAU = 5.0          # s: the offset's low-pass (the joint loops settle in ~0.1 s)
+ENC_OFFSET_QD = 0.05          # rad/s: a joint's offset is followed only while its motor moves faster than this
 PLAN_DRIFT = 0.02             # rad the arm (measured) may move while a motion is planned
 SLOW_TICK = 0.015             # s between ticks counted as an overrun
 ENABLE_TIMEOUT = 8.0          # s a POST /enable waits for initialization
@@ -225,6 +236,7 @@ class ArmNode(JointStream, ArmRequests):
         self._limited = False
         self._goal_pose: Optional[pin.SE3] = None
         self._tau_s = np.zeros(N)                # the stiction boost sent this tick (Nm per joint)
+        self._enc_off = None                     # output - motor encoder per joint (measured at engage; slow, moving only)
         self._tau_r = np.zeros(N)                # the ripple compensation sent this tick (Nm per joint)
         self._g = {"tau_est": math.nan, "force": math.nan, "demand": math.nan, "ff": 0.0, "limiting": False, "tau_g": None}
         self._thread: Optional[threading.Thread] = None
@@ -662,9 +674,10 @@ class ArmNode(JointStream, ArmRequests):
     # -- the command -----------------------------------------------------------------------------------
 
     def _engage(self, r) -> bool:
-        """Start servoing from the reading (call under _lock): the command starts at the motor-side
-        positions, moving with the measured velocity (clipped), and is braked from there."""
-        why = self._limit_problem(r.q_mot)
+        """Start servoing from the reading (call under _lock): the command starts at the output
+        positions (sent as the motor-side ones: no jump), moving with the measured velocity (clipped), and is
+        braked from there."""
+        why = self._limit_problem(r.q)
         if why:
             self._drop_sources(f"not engaged: {why}")
             self.events.add(f"arm not engaged: {why}", "warn")
@@ -677,14 +690,34 @@ class ArmNode(JointStream, ArmRequests):
         return True
 
     def _command_from_reading(self, r, v: np.ndarray) -> None:
-        """The command becomes the arm's motor-side positions (the MIT loops run on those) and the
+        """The command becomes the arm's output positions (the frame of every plan and check), sent as the
+        motor-side ones (the MIT loops run on those): the output - motor offset is measured here (then followed only
+        slowly, on moving joints: _follow_offset), so the first command sent is exactly where each motor is. The
         driver is told so: it judges each setpoint against the last one it sent, and would
         otherwise refuse a pose outside the limits and resend an old command instead. The only way
         the command is ever replaced by where the arm is (call under _lock, control thread)."""
-        self.q_cmd = r.q_mot.copy()
+        self.q_cmd = r.q.copy()                  # the output frame
+        self._enc_off = np.clip(r.q - r.q_mot, -ENC_MISMATCH_ENABLE, ENC_MISMATCH_ENABLE)   # the first send: q_mot
         self.v_cmd = np.asarray(v, float).copy()
         self.hold_q = None
-        self.bus.seed(self.q_cmd)
+        self.bus.seed(self._to_motor(self.q_cmd, r))
+
+    def _follow_offset(self, r) -> None:
+        """Follow the output - motor offset through a slow low-pass (ENC_OFFSET_TAU), only on joints whose motor is
+        moving (ENC_OFFSET_QD): frozen at rest (no hunting inside the backlash). Servoing, under _lock."""
+        if self._enc_off is None:
+            return
+        d = np.clip(r.q - r.q_mot, -ENC_MISMATCH_ENABLE, ENC_MISMATCH_ENABLE)
+        moving = np.abs(r.qd) > ENC_OFFSET_QD
+        self._enc_off = np.where(moving, self._enc_off + (d - self._enc_off) * min(1.0, DT / ENC_OFFSET_TAU),
+                                 self._enc_off)
+
+    def _to_motor(self, q_cmd: np.ndarray, r) -> np.ndarray:
+        """An output-frame command in the motor encoders' frame (what each MIT loop servos on), kept within the
+        joint limits widened to where the motor is (the driver refuses a setpoint past a limit)."""
+        off = self._enc_off if self._enc_off is not None else np.zeros(N)
+        lo, hi = np.minimum(self.kin.lo, r.q_mot), np.maximum(self.kin.hi, r.q_mot)
+        return np.clip(q_cmd - off, lo, hi)
 
     def _command_step(self, q_goal: np.ndarray) -> None:
         """Move q_cmd one tick toward the (literal) goal (call under _lock): at most the joint speed
@@ -721,10 +754,11 @@ class ArmNode(JointStream, ArmRequests):
             if self.servo:
                 src, q_goal, vel_ref, gap_goal = self._source(now)
                 self._command_step(q_goal)
+                self._follow_offset(r)
                 if not np.all(np.isfinite(vel_ref)):
                     vel_ref = np.zeros(N)
                 self.qd_ff = scale_to(vel_ref, self.soft.joint_vel)
-                q_cmd, qd_ff = self.q_cmd.copy(), self.qd_ff.copy()
+                q_cmd, qd_ff = self._to_motor(self.q_cmd, r), self.qd_ff.copy()     # sent: the motor frame
             else:
                 gap_goal = None
                 q_cmd, qd_ff = r.q_mot.copy(), np.zeros(N)
@@ -968,6 +1002,7 @@ class ArmNode(JointStream, ArmRequests):
         with self._lock:
             servo = self.servo
             q_cmd = self.q_cmd.copy() if (servo and self.q_cmd is not None) else None
+            enc_off = None if self._enc_off is None else self._enc_off.copy()
             v_cmd = self.qd_ff.copy()
             acc_lim = self.acc_lim.copy()
             m = self.motion or self.last_motion
@@ -986,7 +1021,7 @@ class ArmNode(JointStream, ArmRequests):
         row, J = tick_row(now, base, r, kin, self.profile, q_cmd, v_cmd, acc_lim,
                           self._g.get("tau_g") if on else None, goal, g, self._g, on and g_on, m,
                           self.jam_active is not None, stream, self._tau_s if on else None,
-                          self._tau_r if on else None)
+                          self._tau_r if on else None, enc_off)
         self.hub.publish_rows(row[None], "tick")
         self.hub.publish_rows(np.concatenate([[now], J.reshape(-1)])[None], "jacobian")
 
@@ -1092,7 +1127,7 @@ class ArmNode(JointStream, ArmRequests):
         r = self.reading
         if r is None:
             raise RequestError(503, "no reading yet")
-        why = self._limit_problem(r.q_mot)
+        why = self._limit_problem(r.q)
         if why:
             raise RequestError(409, why)
         return r.q.copy()

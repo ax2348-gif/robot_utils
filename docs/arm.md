@@ -611,6 +611,18 @@ profiles are `soft` (production, the default) and `safe` (the file's `profiles:`
 - **Via blending** (`plan_joint`, several waypoints): each segment starts before the previous ends, by up to
   `VIA_BLEND` (0.25) of its duration, the largest that keeps every joint within its speed cap: no stop at the via
   poses (passed near, not exactly; the last is exact). `tuck` 12.8 → 11.0 s, `untuck` 12.8 → 11.3 s.
+- **Two encoders, two frames** (2026-12-12; `position_source: output`). Decisions and proprioception are in the output
+  encoders' frame: the reading `q`, the command `q_cmd`, plans, IK, FK, gravity, the tracking / reached / contact
+  checks, the joint-limit checks, the WBC's state and targets. The motors act in their own: each MIT loop servos its
+  motor encoder, so the command is sent as `q_cmd − offset`, the offset = output − motor per joint, clipped to
+  `ENC_MISMATCH_ENABLE`; the stiction boost (its error `sent − q_mot`), the ripple compensation (`q_mot`), damping and
+  the still / moving tests (the motor velocity) stay motor-side. The offset is measured when servoing starts and when a
+  stop holds the arm where it is (tracking abort, contact, jam: the motor is then commanded exactly where it is), then
+  followed through a slow low-pass (`ENC_OFFSET_TAU` 5 s) only on joints whose motor moves (`ENC_OFFSET_QD` 0.05
+  rad/s): following it is feedback from the output encoder into the motor command (an integrator through the backlash
+  deadband), so it stays far slower than the joint loop and frozen at rest, where a joint loose in its backlash would
+  hunt. Before this the output-frame command went out as is: a pose landed off by the encoders' difference (up to
+  2.2° live, left J6). Telemetry `e_mot` is the motor loop's own error (`q_cmd − offset − q_mot`).
 - An arm type's `reach: {pos_mm, rot_deg}` (arm_type.yaml) sets the "reached" band of servo and named-pose moves
   (default 2 mm / 1°). The OpenArm's is 6 mm / 3°: its state is the output encoders' (2026-12-12) while each motor
   servos its own encoder, so a move holds 0.7–3.9 mm / 1.0–1.8° off (backlash, which can flip, and a ~1° zero
