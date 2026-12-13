@@ -554,10 +554,10 @@ RU.sse("events", x => {
     if (tnames.length){ const h = document.createElement("span"); h.className = "hint ru-muted traj"; h.textContent = "trajectories"; $("#named").appendChild(h); }
     for (const n of tnames){ const b = document.createElement("button"); b.className = "ru traj"; b.dataset.traj = n; b.textContent = n;
       b.onclick = () => call("servo", {trajectory: n}); $("#named").appendChild(b); } }
-  const L = st.latest || {};
+  const latestRow = st.latest || {};
   $("#named").querySelectorAll("[data-traj]").forEach(b => { const t = trajs[b.dataset.traj], from = (st.named_poses || {})[t.from] || [];
     let worst = 0;
-    from.forEach((deg, i) => { const q = L[`j${i + 1}_q`]; worst = Math.max(worst, q == null ? 1e9 : Math.abs(q * 180 / Math.PI - deg)); });
+    from.forEach((deg, i) => { const q = latestRow[`j${i + 1}_q`]; worst = Math.max(worst, q == null ? 1e9 : Math.abs(q * 180 / Math.PI - deg)); });
     const ok = worst <= t.start_tol_deg;
     b.disabled = !ok;
     b.title = `${t.from} → ${t.via.join(" → ")} → ${t.to}` + (ok ? "" : ` (start at ${t.from}: a joint is ${worst > 1e8 ? "?" : worst.toFixed(0)}° away, ≤ ${t.start_tol_deg}° needed)`); });
