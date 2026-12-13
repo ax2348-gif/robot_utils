@@ -68,7 +68,6 @@ TRAJ_CAPS = {"radius_m": 0.30, "max_speed": 0.20, "max_ang_speed": 1.0, "max_dur
              "max_rotation_deg": 90.0, "min_tcp_past_front_m": 0.30}
 TRAJ_FLOORS = {"min_tcp_past_front_m": -0.30}    # the limits that may go below 0 (the others must be > 0)
 TRAJ_DT = 0.02               # s between the poses sent to the arm (its chunk)
-TRAJ_LEAD_S = 0.6            # s from the request to the trajectory's start: planning happens in between
 OWN_BOXES_MAX_AGE = 0.5      # s: the arm thread re-reads the arms' boxes (the reflex's self-mask) this often
 OWN_BOXES_STALE = 2.0        # s: an older self-mask is not used (the arms' points count as obstacles: fail safe)
 ALIGN_CANCEL = 0.25          # several arms: a mean horizontal velocity under this share of the fastest arm's is no
@@ -1799,17 +1798,16 @@ class AgentNav:
                                   "quat": poses[0]["quat"]}
             align = self._defend(pose_for_align, align_wheels, arm, {"duration": float(t[-1])}) if pose_for_align else \
                 {"requested": align_wheels, "forced": False, "done": False, "why": "no horizontal motion"}
-            mono = float((self._arm_call("GET", "/time", timeout=2, arm=arm) or {})["mono"])
-            out = self._arm_call("POST", "/chunk", {"poses": poses[1:], "dt": TRAJ_DT, "t0": mono + TRAJ_LEAD_S + TRAJ_DT,
-                                                    "blend_s": 0.1},
-                                 lease=True, timeout=15, arm=arm)
+            # relative: the arm plans it in full, then runs it from its first sample (planning never eats into it)
+            out = self._arm_call("POST", "/chunk", {"poses": poses[1:], "dt": TRAJ_DT, "relative": True, "blend_s": 0.1},
+                                 lease=True, timeout=30, arm=arm)
         except RequestError as e:
             status = e.status
             self.turn(actor, "arm_trajectory", req, {"error": str(e), "status": status, **getattr(e, "extra", {})},
                       comment, level="warn")
             e.logged = True
             raise
-        summary["starts_in_s"] = TRAJ_LEAD_S
+        summary["starts"] = "now: the arm has planned it in full (it replies then) and runs it from its first sample"
         reply = {"align": align, "trajectory": summary, **out}
         self.turn(actor, "arm_trajectory", req, reply, comment)
         return reply

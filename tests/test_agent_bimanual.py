@@ -318,7 +318,8 @@ def test_trajectory_frames_and_chunk(nav):
     out = n.arm_trajectory("agent", [{"t": 2.0, "pos": [0.05, 0, 0]}], frame="world", arm="arm_left")
     end = sent[-1]["poses"][-1]
     assert np.allclose(end["pos"], [0.40, 0.10, -0.2], atol=1e-4)               # world: +x of the arm frame
-    assert sent[-1]["dt"] == 0.02 and sent[-1]["t0"] > 100.0 and out["trajectory"]["duration_s"] == pytest.approx(2.0)
+    assert sent[-1]["dt"] == 0.02 and sent[-1]["relative"] and "t0" not in sent[-1]       # planned in full, then run
+    assert out["trajectory"]["duration_s"] == pytest.approx(2.0)
     n.arm_trajectory("agent", [{"t": 2.0, "pos": [0.05, 0, 0]}], frame="tool", arm="arm_left")
     assert np.allclose(sent[-1]["poses"][-1]["pos"], [0.35, 0.15, -0.2], atol=1e-4)   # tool: along the approach (+y)
     # a turn about the fingertips: the tips stay, the TCP swings

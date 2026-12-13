@@ -114,6 +114,9 @@ class ChunkIn(BaseModel):
                                             "Samples already past are skipped.")
     gaps_mm: Optional[list[float]] = Field(None, description="Gripper gap per pose (mm).")
     blend_s: float = Field(0.1, ge=0, le=1.0, description="Join the chunk this long from now.")
+    relative: bool = Field(False, description="Start the chunk once it is planned (`t0` ignored): every sample kept, the "
+                                              "first `blend_s` after planning ends, however long planning takes. "
+                                              "Otherwise `t0` is absolute and samples already past are skipped.")
 
 
 class IKIn(BaseModel):
@@ -414,7 +417,7 @@ def create_app(node: ArmNode, start: bool = True, sim: bool = False) -> FastAPI:
     @app.post("/chunk", response_model=M.MotionOut, response_model_exclude_unset=True, tags=["motion"], summary="Time-indexed TCP poses (an action chunk); 422 if it can't be planned (nothing moves; `code`, `retry` say why)")
     async def chunk(body: ChunkIn, token: LeaseToken = None):
         return await asyncio.to_thread(node.chunk, token, [p.se3() for p in body.poses], body.dt, body.t0,
-                                       body.gaps_mm, body.blend_s)
+                                       body.gaps_mm, body.blend_s, body.relative)
 
     @app.post("/cancel", response_model=M.CancelOut, response_model_exclude_unset=True, tags=["motion"], summary="End the planned motion or track: hold the current command")
     async def cancel(token: LeaseToken = None):

@@ -167,7 +167,10 @@ class ArmRequests:
         return {"stowed": False, "motion": self._start(traj, "stow", q0)}
 
     def chunk(self, token, poses: list, dt: float, t0: Optional[float] = None, gaps_mm=None,
-              blend_s: float = 0.1) -> dict:
+              blend_s: float = 0.1, relative: bool = False) -> dict:
+        """``relative``: the chunk starts once planned (``t0`` ignored): every sample kept, its first ``blend_s`` after
+        planning ends, however long planning takes; else ``t0`` is absolute (an action chunk streamed against the
+        clock: samples already past when planned are skipped)."""
         self._ready(token)
         if not 0 < len(poses) <= 1000:
             raise ValueError("a chunk has 1..1000 poses")
@@ -181,9 +184,17 @@ class ArmRequests:
             raise ValueError("t0 must be finite")
         q_now = self._arm_start_now()
         now = self.clock()
+        if relative:
+            t0 = now + blend_s                       # planned as if starting now: nothing is past, nothing skipped
         traj = self._plan("chunk", q_now, poses, None if gaps_mm is None else [g / 1000 for g in gaps_mm],
                           t0=now if t0 is None else float(t0), dt=dt, now=now, blend_s=blend_s,
                           joint_vel=self.soft.joint_vel, q_now=q_now)
+        if relative:
+            # planning took time: the whole chunk moves later by it (2026-12-12: the agent's trajectories were sent
+            # with a fixed 0.6 s lead; planning took 1.2-2.5 s on the Pi and the start was skipped, the hand lunging to
+            # catch up)
+            traj.shift(self.clock() - now)
+            traj.info["relative"] = True
         return self._start(traj, "chunk", q_now)
 
     def limits(self) -> dict:

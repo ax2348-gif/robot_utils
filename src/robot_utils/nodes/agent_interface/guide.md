@@ -271,9 +271,9 @@ started from.
 from the start, `t` in s from the start). **Timing is yours:** the hand goes in a straight line from
 each waypoint to the next at constant speed, arriving at each at its `t` (turns likewise), and stops at
 the last. There is no smoothing and no acceleration limit, only the speed limit: uniform samples that
-start and stop at full speed are fine (dense waypoints, e.g. every 0.1 s, give a curve). It starts
-`trajectory.starts_in_s` (0.6 s) after the reply, which comes as the arm accepts it; `GET
-/arms/{name}/wait` returns when it is over. `"frame":
+start and stop at full speed are fine (dense waypoints, e.g. every 0.1 s, give a curve). The arm plans
+it in full first (a second or two on the robot), then the reply comes and it starts, from its first
+sample; `GET /arms/{name}/wait` returns when it is over. `"frame":
 "world"` (default) uses the arm frame's axes at the start, like a teleop clutch: +x forward, +z up,
 whichever way the hand points; `"frame": "tool"` uses the gripper's own axes (+x straight in). `"point":
 "fingertips"` moves (and turns) the fingertips instead of the TCP. **Limits** (the human's: `GET

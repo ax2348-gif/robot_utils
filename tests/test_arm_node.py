@@ -337,6 +337,43 @@ def test_chunk_follows_samples_and_skips_past(rig):
     assert e.value.extra.get("code") == "chunk_stale" and e.value.status == 422
 
 
+def test_a_relative_chunk_starts_once_planned_and_skips_nothing(rig):
+    """2026-12-12: the agent's trajectories went out with a fixed 0.6 s lead; planning took 1.2-2.5 s on the Pi, so the
+    start was skipped and the hand lunged to catch up. A relative chunk is planned in full, then runs from its first
+    sample, however long planning took."""
+    n = ready(rig).node
+    T = rig.tcp()
+    poses = []
+    for i in range(1, 51):
+        P = pin.SE3(T)
+        P.translation = T.translation + np.array([0.0, 0.0006 * i, 0.0])
+        poses.append(P)
+    plan = n._plan
+
+    def slow_plan(*a, **k):                     # planning takes 2 s of the node's clock
+        out = plan(*a, **k)
+        rig.clock.t += 2.0
+        n.renew(rig.tok)                         # (the test's clock jump; a real client keeps its lease alive)
+        return out
+    n._plan = slow_plan
+    m = n.chunk(rig.tok, poses, dt=0.02, blend_s=0.05, relative=True)
+    assert m["info"]["skipped"] == 0 and m["info"]["relative"]
+    assert m["duration"] == pytest.approx(0.05 + 49 * 0.02, abs=0.03)   # the whole chunk, from the blend on
+    ys = []
+    while n.motion is not None:
+        rig.step(1)
+        n.renew(rig.tok)
+        ys.append(rig.tcp().translation[1] - T.translation[1])
+    v = np.abs(np.diff(ys)) / DT
+    assert n.last_motion.phase == "done", (n.last_motion.phase, n.last_motion.reason, [e["msg"] for e in n.events.recent(8)] if hasattr(n.events, "recent") else None)
+    assert v.max() < 0.0006 / 0.02 * 1.6   # no lunge: about the chunk own speed
+    assert np.linalg.norm(rig.tcp().translation - poses[-1].translation) < 1e-3
+    # the same with an absolute t0 0.5 s ahead and a 2 s plan: over before it could start (what relative avoids)
+    with pytest.raises(RequestError) as e:
+        n.chunk(rig.tok, list(reversed(poses)), dt=0.02, t0=rig.clock.t + 0.5, blend_s=0.05)
+    assert e.value.extra.get("code") == "chunk_stale"
+
+
 def test_a_chunk_keeps_the_force_limit_and_a_refused_chunk_never_moves_the_gripper(rig):
     """A chunk with gaps_mm used to reset the force limit to the default (50 N) and command the gripper before the
     plan existed, so a refused chunk had already moved it (code review 2026-11-21)."""

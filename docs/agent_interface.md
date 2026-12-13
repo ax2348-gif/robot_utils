@@ -35,9 +35,10 @@ docs/plans/agent_node_v1.md. On top of agent_nav's design (below):
   `max_ang_speed` 0.5 rad/s (no acceleration limit: the owner's choice, 2026-12-12: at these speeds the velocity
   limit bounds every step, and an agent's uniform samples starting and stopping at full speed are valid), `max_rotation_deg` 45, `max_duration_s` 10, `min_tcp_past_front_m` 0 (every TCP sample
   at base x ≥ the frame's front edge + this: keeps the hands off the column and the camera mast; −0.3..0.3). Then
-  defensive alignment along the TCP path's principal horizontal axis, and one arm-node `/chunk` (dt 0.02, `t0` 0.6 s
-  after the arm's `/time`, blend 0.1 s; the arm plans it per sample with IK and refuses joint-speed or branch
-  problems). `preview: true`: nothing moves (a session, no enable); the TCP (yellow) and fingertip (magenta)
+  defensive alignment along the TCP path's principal horizontal axis, and one arm-node `/chunk` (dt 0.02, `relative`:
+  planned in full, then started from its first sample, blend 0.1 s; the arm plans it per sample with IK and refuses
+  joint-speed or branch problems; it used to be sent with a fixed 0.6 s lead, and planning, 1.2-2.5 s on the Pi, ate
+  the start). `preview: true`: nothing moves (a session, no enable); the TCP (yellow) and fingertip (magenta)
   paths drawn into the latest snapshot over the robot (`_robot_view` paths), and `trajectory.paths_base`.
 - **The arms are not obstacles.** Depth points inside an arm's boxes (from its `GET /geometry`, grown 4 cm for the
   calibration) are the robot itself: a snapshot keeps the arms' boxes at capture and its path checks leave those
