@@ -187,6 +187,37 @@ def test_the_arms_own_points_are_not_obstacles():
     assert G.own_mask(P, []) is None
 
 
+@pytest.mark.parametrize("grow", [0., 0.04])
+def test_own_mask_matches_full_scan(grow):
+    from robot_utils.nodes.agent_interface import geometry as G
+
+    rng = np.random.default_rng(625)
+    cloud = rng.uniform(-3, 3, (160, 320, 3))
+    cloud[0, :3] = [np.nan, np.inf, -np.inf]
+    boxes = []
+    for i in range(36):
+        center = rng.uniform(-.3, .3, 3)
+        axes = np.linalg.qr(rng.normal(size=(3, 3)))[0].round(5)
+        size = rng.uniform(.01, .3, 3)
+        boxes.append(dict(center=center, axes=axes, size=size))
+        # Points just inside and outside the local faces and at a corner.
+        half = size / 2 + grow
+        cloud[i + 1, :3] = center + (np.array([[1-1e-9, 0, 0], [1+1e-9, 0, 0], [1, 1, 1]])
+                                    * half) @ np.linalg.inv(axes)
+    for group in (boxes[:1], boxes, [dict(boxes[0], axes=np.diag([0., 1., 1.]))]):
+        expected = np.zeros(cloud.shape[:2], bool)
+        valid = np.isfinite(cloud).all(2)
+        for b in group:
+            # Mirror the original @G._quiet context, then check the finite reference explicitly.
+            with np.errstate(all="ignore"):
+                local = (cloud[valid] - b["center"]) @ b["axes"]
+            assert np.isfinite(local).all()
+            expected[valid] |= (np.abs(local) <= b["size"] / 2 + grow).all(1)
+        np.testing.assert_array_equal(G.own_mask(cloud, group, grow), expected)
+    assert not G.own_mask(cloud + 100, boxes, grow).any()
+    assert G.own_mask(cloud, []) is None
+
+
 def test_disable_reports_each_arm(nav):
     n, f = nav()
     released = []

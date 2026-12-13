@@ -1071,12 +1071,53 @@ def own_mask(P: np.ndarray, boxes: list[dict], grow: float = OWN_MARGIN) -> Opti
     (base frame: center, axes, size), each grown by ``grow``; None without boxes."""
     if not boxes:
         return None
+    # Broad phase: the camera usually sees no arm points at all. Enclose all
+    # grown boxes in one conservative base-frame bound before the exact tests.
+    # For rounded axes A with ||AA' - I||_F <= 0.1, |v A|² >= 0.9 |v|².
+    # Thus an inside point is within 1.1 * |half| of its box centre.
     flat = P.reshape(-1, 3)
     m = np.zeros(len(flat), bool)
-    ok = np.isfinite(flat).all(1)
-    for b in boxes:
-        L = (flat[ok] - np.asarray(b["center"])) @ np.asarray(b["axes"])
-        m[np.where(ok)[0]] |= (np.abs(L) <= np.asarray(b["size"]) / 2 + grow).all(1)
+    parts = [(np.asarray(b["center"]), np.asarray(b["axes"]), np.asarray(b["size"]) / 2 + grow)
+             for b in boxes]
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    identity = np.eye(3)
+    bounds = []
+    for center, axes, half in parts:
+        if not (np.isfinite(center).all() and np.isfinite(half).all()
+                and np.linalg.norm(axes @ axes.T - identity) <= 0.1):
+            # Preserve the original predicate even for degenerate box data.
+            bounds = None
+            candidate = np.isfinite(flat).all(1)
+            break
+        radius = 1.1 * np.linalg.norm(half) + 1e-9
+        bounds.append((center - radius, center + radius))
+        lo = np.minimum(lo, center - radius)
+        hi = np.maximum(hi, center + radius)
+    else:
+        x, y, z = flat.T
+        candidate = ((x >= lo[0]) & (x <= hi[0]) & (y >= lo[1]) & (y <= hi[1])
+                     & (z >= lo[2]) & (z <= hi[2]))
+    idx = np.flatnonzero(candidate)
+    if idx.size:
+        # Close surfaces can fill the whole view. Narrow the candidates again
+        # per box and skip pixels already inside another box.
+        x, y, z = flat[idx].T.copy()
+        inside = np.zeros(idx.size, bool)
+        for i, (center, axes, half) in enumerate(parts):
+            if bounds is None:
+                take = np.flatnonzero(~inside)
+            else:
+                low, high = bounds[i]
+                take = np.flatnonzero(~inside & (x >= low[0]) & (x <= high[0])
+                                      & (y >= low[1]) & (y <= high[1])
+                                      & (z >= low[2]) & (z <= high[2]))
+            if not take.size:
+                continue
+            local = (flat[idx[take]] - center) @ axes
+            inside[take] = (np.abs(local) <= half).all(1)
+            if inside.all():
+                break
+        m[idx] = inside
     return m.reshape(P.shape[:-1])
 
 
