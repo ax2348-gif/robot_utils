@@ -44,7 +44,8 @@ class Camera:
         c = self.cfg[stream]
         w, h = int(c["width"]), int(c["height"])
         f = (h / 2) / math.tan(math.radians(float(c["fovy_deg"])) / 2)     # MuJoCo: fovy, square pixels
-        return {"fx": f, "fy": f, "cx": w / 2, "cy": h / 2, "width": w, "height": h}
+        # OpenGL samples at half-integers. OpenCV counts the top-left pixel centre as (0, 0).
+        return {"fx": f, "fy": f, "cx": (w-1)/2, "cy": (h-1)/2, "width": w, "height": h}
 
 
 class Cameras:

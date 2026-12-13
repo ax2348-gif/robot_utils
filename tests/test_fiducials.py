@@ -106,6 +106,56 @@ def test_observation_routes():
         assert client.get("/fiducials?timeout=0.01").status_code == 503
 
 
+
+def test_camera_fit_and_gated_fusion():
+    pytest.importorskip("scipy")
+    from robot_utils.nodes.perception3d.fusion import fit_reports, project, square, update
+    from robot_utils.nodes.perception3d.register import inv, rigid
+    from robot_utils.nodes.description.fiducials import mount
+    rng = np.random.default_rng(90)
+    tag = inventory(load("openarm_bimanual").description)["fiducials"]["left_gripper"]
+    Y = mount(tag)
+    X = rigid(cv2.Rodrigues(np.array([.02, .01, -.03]))[0], [.01, -.02, 0.])
+    reports = []
+    for i in range(50):
+        V = rigid(cv2.Rodrigues(rng.normal([2.85, 0., 0.], .28))[0], rng.normal([0., 0., .43], .04))
+        corners = project(K, V, square(.0336)).reshape(4, 2) + rng.normal(0, .17, (4, 2))
+        noisy = rigid(cv2.Rodrigues(rng.normal(0, .004, 3))[0] @ V[:3, :3],
+                      V[:3, 3] + rng.normal(0, .0005, 3))
+        A = inv(X) @ noisy @ inv(Y)
+        g = dict(arm_end=A.tolist(), sample_dt_s=.002)
+        marker = dict(tag, corners=corners.tolist(), end_tag=Y.tolist(), ambiguous=False, pose=dict(camera=V.tolist()))
+        reports.append(dict(camera_serial="TEST", intrinsics=K.to_json(), markers=dict(left_gripper=marker),
+                            grippers=dict(arm_left=g)))
+    fit = fit_reports(reports, "left_gripper")
+    assert np.linalg.norm(np.array(fit.camera_arm)[:3, 3] - X[:3, 3]) < .003
+    assert .08 < fit.pixel_sd < .30
+    assert .00015 < fit.translation_sd_m < .001
+    assert fit.validation["n_test"] == 10
+    exact = project(K, X @ A @ Y, square(.0336)).reshape(4, 2)
+    posterior, nis = update(fit, K, A, exact)
+    assert nis < 1
+    np.testing.assert_allclose(posterior, X @ A, atol=.004)
+    with pytest.raises(ValueError, match="inconsistent"):
+        update(fit, K, A, exact + 80)
+    with pytest.raises(ValueError, match="vary"):
+        fit_reports([reports[0]]*25, "left_gripper")
+    reports[-1]["camera_serial"] = "another"
+    with pytest.raises(ValueError, match="mixed"):
+        fit_reports(reports, "left_gripper")
+
+
+def test_edge_refinement():
+    from robot_utils.nodes.perception3d.fiducials import refine_edges
+    field = np.full((100, 100), 230, np.uint8)
+    field[20:80, 20:80] = 20
+    truth = np.array([[19.5, 19.5], [79.5, 19.5], [79.5, 79.5], [19.5, 79.5]])
+    initial = truth + np.array([[.4, -.5], [.5, .3], [-.5, .4], [.2, -.4]])
+    refined = refine_edges(cv2.GaussianBlur(field, (5, 5), .8), initial)
+    assert np.max(np.abs(refined-truth)) < .1
+    np.testing.assert_equal(refine_edges(field*0, initial), initial)
+
+
 def test_mujoco_head_camera():
     pytest.importorskip("mujoco")
     from sim_helpers import gl_available

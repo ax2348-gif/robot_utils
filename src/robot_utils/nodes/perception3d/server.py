@@ -56,6 +56,8 @@ class Marker(BaseModel):
     family: str
     id: int
     parent: str
+    size_m: float
+    end_tag: list[list[float]]
     corners: list[list[float]]
     pose: TransformPair
     rms_px: float
@@ -76,7 +78,15 @@ class Landmarks(BaseModel):
     pixels: dict[str, list[float]]
 
 
+class Fusion(BaseModel):
+    nis: float
+    prior: Landmarks
+    estimate: Landmarks
+
+
 class Comparison(BaseModel):
+    arm_end: list[list[float]] | None
+    fusion: Fusion | None
     marker: str | None
     vision: Landmarks | None
     fk: Landmarks | None
@@ -95,6 +105,8 @@ class ObservedGrippers(ObservationInfo):
 
 
 class Observations(ObservedLinks, ObservedGrippers):
+    camera_serial: str | None
+    intrinsics: IntrinsicsOut
     markers: dict[str, Marker]
     palettes: dict[str, dict[str, list[int]]]
 

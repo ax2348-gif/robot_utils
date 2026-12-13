@@ -312,6 +312,7 @@ class PerceptionNode:
         self.skipped = 0
         self.error: Optional[str] = None
         self.clients = 0
+        self.marker_fits = {}
         self.arm_readers = {}
         self.marker_config = {}
         self.last_observation_request = -float("inf")
@@ -662,7 +663,7 @@ class PerceptionNode:
             "compute_ms": round(compute_ms, 3), "cpu_ms": round(cpu_ms, 3),
             "latency_ms": None if t_c is None else round((t_done - t_c) * 1e3, 3),
         }
-        marker_config = dict(config, base_source=(
+        marker_config = dict(config, serial=d.get("serial") if d else None, fits=self.marker_fits, base_source=(
             "calibrated" if d and d["calibrated"] else "nominal"))
         f = Fused(header, cbytes, img, o, reg.color, T_cd_base, t_done, marker_config)
         with self.lock:

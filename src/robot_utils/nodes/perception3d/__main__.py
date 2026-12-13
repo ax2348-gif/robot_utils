@@ -25,6 +25,8 @@ def main() -> None:
     p.add_argument("--splat", type=int, choices=(1, 2), default=1, help="2: write 2x2 blocks (for scale near 1)")
     p.add_argument("--idle-s", type=float, default=30.0,
                    help="stop registering after this long without consumers (0 = always run; default 30)")
+    p.add_argument("--marker-fit", action="append", default=[], metavar="FILE",
+                   help="opt in to per-frame fusion with a reviewed offline fit (repeat per marker)")
     p.add_argument("--allow-nominal", action="store_true",
                    help="use the description's nominal (uncalibrated) camera pose for translation compensation")
     p.add_argument("-v", "--verbose", action="store_true")
@@ -39,6 +41,13 @@ def main() -> None:
     node = PerceptionNode(a.camera, off(a.estimator), off(a.description),
                           Params(scale=a.scale, stride=a.stride, splat=a.splat, idle_s=a.idle_s,
                                  allow_nominal=a.allow_nominal))
+    for path in a.marker_fit:
+        from pathlib import Path
+        from .fusion import Fit
+        fit = Fit.model_validate_json(Path(path).read_text())
+        if fit.marker in node.marker_fits:
+            p.error(f"duplicate marker fit: {fit.marker}")
+        node.marker_fits[fit.marker] = fit
     serve(create_app(node), a, banner=f"3d_perception node {a.name!r} (camera {a.camera}, estimator {a.estimator}, "
                                       f"description {a.description})")
 

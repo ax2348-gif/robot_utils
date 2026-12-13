@@ -64,6 +64,53 @@ allow one description refresh for the change.
   time minus colour time. `delta` reports TCP and midpoint separations in metres and
   rotation in degrees. Missing vision stays null even when FK is present.
 
+### Offline eye-to-hand calibration and online fusion
+
+**Keep the dependency graph one-way.** Arm nodes publish measured FK, TCP offset and
+gap. Only `3d_perception` reads those streams alongside camera frames and the description.
+The node keeps raw tag vision and measured FK separate and may publish a third estimate.
+Arm state, servo feedback, controller goals and the description remain unchanged.
+
+Capture one `GET /fiducials` JSON object per line at each distinct stationary pose.
+Collect at least 20 usable views per marker with broad coverage in range, image position
+and rotations about two or more axes. Keep the same camera mode, palette, mounting
+and TCP configuration. Repeated copies of one frame do not add information.
+The solver assumes a stationary arm at exposure. It cannot detect all motion from a single tick.
+
+```bash
+python -m robot_utils.nodes.perception3d.fusion left_gripper views.jsonl > left.json
+python -m robot_utils.nodes.perception3d.fusion right_gripper views.jsonl > right.json
+```
+
+The fitter uses the raw arm-local end pose and observed corner pixels, independent
+of the current camera-to-base transform. It fits one camera-from-arm transform per arm.
+It holds the tag mount fixed by default. If you have defensible mounting tolerances,
+`--mount-sd METRES RADIANS` allows a constrained correction. A free mount and camera
+can compensate for each other across a narrow range of arm postures. This fit alone
+cannot distinguish arm mounting bias from head mounting bias in the base frame.
+
+Every fifth accepted view is reserved for validation. Review the held-out pixel RMS,
+rejection count, and mean normalised innovation squared (NIS, expected near 8 for
+eight well-modelled pixel coordinates). Verify against additional poses and independent
+physical references before relying on the results. To enable reviewed fits, append
+`--marker-fit left.json --marker-fit right.json` to the perception node command.
+Omit the arguments to disable fusion. Files never propagate to an arm.
+
+The fit alternates generalised least squares for geometry with approximate Gaussian
+maximum likelihood for pixel, translation and rotation standard deviations. The pixel
+covariance combines independent corner noise with correlated motion of the whole square
+through the projection Jacobian. Effective motion noise can also absorb rendering bias.
+It is not an independent measurement of mechanical repeatability.
+
+At runtime `grippers[arm].fusion` contains the calibrated FK `prior`, the updated
+`estimate` and `nis`. The magenta overlay shows that update. Each image gets a fresh
+MAP estimate from raw pixels and that frame's FK. There is no temporal accumulation.
+It is skipped for missing or ambiguous tags, sample offsets above 15 ms, a changed
+camera serial, intrinsics or mount, or an inconsistent observation (NIS above 26.125).
+The threshold is a model-based diagnostic. Correlated corner errors, changing lighting,
+flex and motion blur can violate its assumptions. Base conversion still uses the
+description camera transform. See the [simulation benchmark](fiducial_benchmark.md).
+
 ## Why (and what the camera SDK would do instead)
 
 The Orbbec SDK can pair and align itself (`frame_sync` / `align` on the camera node), but that holds

@@ -37,6 +37,53 @@ def palette_image(bgr, palette):
     return np.clip(127.5 * (1 + response), 0, 255).astype(np.uint8)
 
 
+def refine_edges(channel, corners):
+    """Estimate the four outside edges from the quiet-field to code transition.
+
+    Use the middle of each edge to avoid rounded or blurred corners. Reject weak,
+    clipped and inconsistent transitions rather than extrapolating from a short arc.
+    """
+    import cv2
+    edge = np.roll(corners, -1, axis=0) - corners
+    lengths = np.linalg.norm(edge, axis=1)
+    if (min(lengths) < 25 or np.min(corners) < 3 or np.max(corners[:, 0]) > channel.shape[1]-4
+            or np.max(corners[:, 1]) > channel.shape[0]-4):
+        return corners
+    tangent = edge / lengths[:, None]
+    normal = tangent[:, ::-1] * [-1., 1.]
+    along = np.linspace(.12, .88, 25)
+    cross = np.linspace(-2.5, 2.5, 21)
+    centers = corners[:, None] + edge[:, None] * along[:, None]
+    xy = centers[:, :, None] + normal[:, None, None] * cross[:, None]
+    samples = cv2.remap(channel, xy.reshape(-1, len(cross), 2).astype(np.float32),
+                        None, cv2.INTER_LINEAR).astype(float)
+    # Locate the centre of the transition, allowing for different contrast on each ray.
+    hi, lo = samples[:, :3].mean(1), samples[:, -3:].mean(1)
+    mid = (hi + lo) / 2
+    mask = (samples[:, :-1] >= mid[:, None]) & (samples[:, 1:] < mid[:, None])
+    i = mask.argmax(1)
+    a = np.arange(len(i))
+    z = cross[i] + (cross[1]-cross[0]) * (samples[a, i]-mid) / np.maximum(1., samples[a, i]-samples[a, i+1])
+    valid = ((hi-lo > 60) & (mask.sum(1) == 1) & (np.abs(z) < 1.9)).reshape(4, -1)
+    if np.min(valid.sum(1)) < 16:
+        return corners
+    z = z.reshape(4, -1)
+    X = np.column_stack((np.ones_like(along), along-.5))
+    weights = valid.astype(float)
+    for _ in range(3):
+        Xt = X.T * weights[:, None]
+        beta = np.linalg.solve(Xt @ X, Xt @ z[..., None])[..., 0]
+        weights = valid / np.maximum(1., np.abs(z - beta @ X.T)/.3)
+    normals = normal - tangent * (beta[:, 1]/lengths)[:, None]
+    offsets = (normals * centers[:, len(along)//2]).sum(1) + beta[:, 0]
+    M = np.stack((normals, np.roll(normals, 1, axis=0)), axis=1)
+    b = np.stack((offsets, np.roll(offsets, 1)), axis=1)
+    if np.min(np.abs(np.linalg.det(M))) < .3:
+        return corners
+    refined = np.linalg.solve(M, b[..., None])[..., 0]
+    return refined if np.max(np.abs(refined - corners)) < 2.5 else corners
+
+
 def pose(k, corners, size):
     """Both IPPE solutions are from pixels only. Retain the runner-up error to expose ambiguity."""
     import cv2
@@ -89,7 +136,7 @@ def detect(frame, tags, palettes, warnings):
             if len(matches) != 1:
                 warnings.append(f"{name}: duplicate ID in image")
                 continue
-            corners = matches[0]
+            corners = refine_edges(channel, matches[0])
             solved = pose(frame.color_k, corners, tags[name]["size_m"])
             if solved is None or solved[1] > 2.5:
                 warnings.append(f"{name}: rejected pose")
@@ -137,6 +184,7 @@ def observe(f, config, samples):
     warnings = []
     out = {"seq": f.header["seq"], "t_color": f.header["t_color"], "frame": "color_optical",
            "base_source": config.get("base_source") if base is not None else None,
+           "intrinsics": k.to_json(), "camera_serial": config.get("serial"),
            "palettes": palettes, "markers": {}, "links": {}, "grippers": {}, "warnings": warnings}
     if f.header.get("covered"):
         warnings.append("camera covered")
@@ -148,6 +196,7 @@ def observe(f, config, samples):
         tag = tags[name]
         ambiguous = other is not None and other - rms < .25
         out["markers"][name] = {"family": tag["family"], "id": tag["id"], "parent": tag["parent"],
+                                "size_m": tag["size_m"], "end_tag": mount(tag).tolist(),
                                 "corners": corners.tolist(), "pose": frames(T, base), "rms_px": rms,
                                 "alternate_rms_px": other, "ambiguous": ambiguous}
         link = T @ inv(mount(tag))
@@ -156,7 +205,7 @@ def observe(f, config, samples):
     for arm, spec in config.get("grippers", {}).items():
         matches = [n for n, v in out["markers"].items() if v["parent"] == arm+"/end_link"]
         name = min(matches, key=lambda n: (out["markers"][n]["ambiguous"], out["markers"][n]["rms_px"]), default=None)
-        visual = fk = gap = dt = predicted = delta = None
+        visual = fk = gap = dt = predicted = delta = arm_end = fusion = None
         offset = spec["tcp"]
         nearest = sample(samples.get(arm), out["t_color"])
         if nearest is not None:
@@ -165,11 +214,13 @@ def observe(f, config, samples):
                 gap = max(0., float(row["g_gap"]))
             if row.get("offset") is not None:
                 offset = row["offset"]
-            if base is not None and spec["mount"] is not None and row["pose"] is not None:
+            if row["pose"] is not None:
                 p, q = row["pose"]
                 R = quat_to_R(q)
-                predicted = inv(base) @ np.array(spec["mount"]) @ rigid(R, p - R @ offset)
-                fk = gripper(predicted, offset, gap, k, base)
+                arm_end = rigid(R, p - R @ offset)
+                if base is not None and spec["mount"] is not None:
+                    predicted = inv(base) @ np.array(spec["mount"]) @ arm_end
+                    fk = gripper(predicted, offset, gap, k, base)
         if name:
             measured = np.array(out["links"][name]["pose"]["camera"])
             visual = gripper(measured, offset, gap, k, base)
@@ -178,6 +229,25 @@ def observe(f, config, samples):
                          for point in ("tcp", "midpoint")}
                 delta["rotation_deg"] = float(np.degrees(np.arccos(np.clip(
                     (np.trace(predicted[:3, :3].T @ measured[:3, :3])-1)/2, -1, 1))))
-        out["grippers"][arm] = {"marker": name, "vision": visual, "fk": fk, "delta": delta,
+            fit = config.get("fits", {}).get(name)
+            if fit is not None and arm_end is not None:
+                from .fusion import update
+                m = out["markers"][name]
+                if (fit.serial != out["camera_serial"] or fit.intrinsics != out["intrinsics"]
+                        or not np.allclose(fit.nominal_end_tag, m["end_tag"])
+                        or any(getattr(fit, key) != m[key] for key in ("parent", "family", "id", "size_m"))):
+                    warnings.append(f"{name}: fusion calibration mismatch")
+                elif abs(dt) > .015 or m["ambiguous"]:
+                    warnings.append(f"{name}: fusion skipped for timing or ambiguity")
+                else:
+                    try:
+                        posterior, nis = update(fit, k, arm_end, m["corners"])
+                        prior = np.array(fit.camera_arm) @ arm_end
+                        fusion = {"nis": nis, "prior": gripper(prior, offset, gap, k, base),
+                                  "estimate": gripper(posterior, offset, gap, k, base)}
+                    except (ValueError, np.linalg.LinAlgError) as exc:
+                        warnings.append(f"{name}: fusion skipped: {exc}")
+        out["grippers"][arm] = {"arm_end": None if arm_end is None else arm_end.tolist(), "fusion": fusion,
+                                 "marker": name, "vision": visual, "fk": fk, "delta": delta,
                                  "gap_m": gap, "sample_dt_s": dt, "tcp_offset": list(offset)}
     return out
