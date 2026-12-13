@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import logging
 import math
+import time
 from contextlib import aclosing, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Callable
@@ -109,6 +110,8 @@ class Feed:
 
     def __init__(self, client, params, process, period):
         self.viewers = set()
+        self.last = None
+        self.changed = asyncio.Event()
         self.task = asyncio.create_task(self.pump(client, params, process, period))
 
     async def pump(self, client, params, process, period):
@@ -117,19 +120,36 @@ class Feed:
                 r.raise_for_status()
                 async with aclosing(frames(r, period)) as source:
                     async for h, p in source:
+                        received = time.monotonic()
                         if h["type"] == "fused" and process:
                             h = await asyncio.to_thread(process, h, p)
+                        if h["type"] == "fused":
+                            # Publication age plus local processing. Transport latency is unknown.
+                            age = max(0., h.get("t_send", 0) - h.get("t_published", h.get("t_send", 0)))
+                            self.last = (received-age, h, p)
+                            self.changed.set()
                         for queue in self.viewers:
                             if h["type"] == "fused" or queue.empty():
                                 latest(queue, (h, p))
         except Exception:
             log.exception("Overlay stream ended")
         finally:
+            self.last = None
+            self.changed.set()
             for queue in self.viewers:
                 if queue.empty():
                     queue.put_nowait(None)
 
-    async def subscribe(self):
+    async def snapshot(self, max_age, timeout):
+        async with asyncio.timeout(timeout):
+            while not self.task.done() and not self.task.cancelling():
+                if self.last and time.monotonic() - self.last[0] <= max_age:
+                    return self.last[1:]
+                self.changed.clear()
+                await self.changed.wait()
+        raise HTTPException(503, "Shared stream ended")
+
+    async def subscribe(self, *, strip=False):
         queue = asyncio.Queue(maxsize=1)
         self.viewers.add(queue)
         previous = None
@@ -143,11 +163,17 @@ class Feed:
                     if previous is not None:
                         h = dict(h, dropped=max(0, h["seq"] - previous - 1))
                     previous = h["seq"]
+                if strip:
+                    h = plain(h)
                 yield pack_record(h, p)
         finally:
             self.viewers.remove(queue)
             if not self.viewers:
                 self.task.cancel()
+
+
+def plain(h):
+    return {k: v for k, v in h.items() if k not in ("observations", "overlays", "marker_input")}
 
 
 def create_app(upstream: str, *, fits=None, overlays: dict[str, Overlay] | None = None,
@@ -157,6 +183,11 @@ def create_app(upstream: str, *, fits=None, overlays: dict[str, Overlay] | None 
             or not math.isfinite(max_fps) or not 0 < max_fps <= 120):
         raise ValueError("supply an HTTP(S) node URL and a frame rate in (0, 120]")
     feeds = {}
+    shots = {}
+    listeners = set()
+    event_task = None
+    calibration = None
+    cal_lock = asyncio.Lock()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -164,9 +195,12 @@ def create_app(upstream: str, *, fits=None, overlays: dict[str, Overlay] | None 
                                      trust_env=False, follow_redirects=False) as client:
             app.state.client = client
             yield
-            for feed in feeds.values():
-                feed.task.cancel()
-            await asyncio.gather(*(f.task for f in feeds.values()), return_exceptions=True)
+            tasks = [f.task for f in feeds.values()] + list(shots.values())
+            if event_task:
+                tasks.append(event_task)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     app = FastAPI(title="Local perception overlays", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
@@ -199,20 +233,62 @@ def create_app(upstream: str, *, fits=None, overlays: dict[str, Overlay] | None 
     @app.get("/calibration")
     async def read(request: Request):
         path = request.scope["route"].path.lstrip("/")
-        r = await app.state.client.get(path, params=request.query_params)
+        nonlocal calibration
+        if path == "calibration" and not request.query_params:
+            async with cal_lock:
+                if not calibration or time.monotonic() - calibration[0] > 1:
+                    r = await app.state.client.get(path)
+                    if r.is_success:
+                        calibration = time.monotonic(), r
+                else:
+                    r = calibration[1]
+        else:
+            r = await app.state.client.get(path, params=request.query_params)
         return Response(r.content, r.status_code, media_type="application/json", headers=CACHE)
 
     @app.exception_handler(httpx.HTTPError)
     async def failure(request, exc):
         return Response("Upstream perception unavailable", status_code=502)
 
+    async def pump_events():
+        try:
+            async with app.state.client.stream("GET", "events") as r:
+                r.raise_for_status()
+                lines = []
+                async for line in r.aiter_lines():
+                    lines.append(line)
+                    if not line:
+                        packet = "\n".join(lines) + "\n"
+                        lines.clear()
+                        for q in listeners:
+                            latest(q, packet)
+        except httpx.HTTPError:
+            log.warning("Upstream state stream unavailable")
+        finally:
+            if asyncio.current_task() is event_task:
+                for q in listeners:
+                    if q.empty():
+                        q.put_nowait(None)
+
     @app.get("/events")
     async def events():
         async def send():
-            async with app.state.client.stream("GET", "events") as r:
-                r.raise_for_status()
-                async for chunk in r.aiter_bytes():
-                    yield chunk
+            nonlocal event_task
+            q = asyncio.Queue(maxsize=1)
+            listeners.add(q)
+            if not event_task or event_task.done() or event_task.cancelling():
+                event_task = asyncio.create_task(pump_events())
+            task = event_task
+            try:
+                while not task.done() or not q.empty():
+                    packet = await q.get()
+                    if packet is None:
+                        break
+                    yield packet
+            finally:
+                listeners.remove(q)
+                if not listeners:
+                    task.cancel()
         return StreamingResponse(send(), media_type="text/event-stream", headers=CACHE)
 
     def params(color, depth, observe):
@@ -220,7 +296,7 @@ def create_app(upstream: str, *, fits=None, overlays: dict[str, Overlay] | None 
             raise HTTPException(422, "observations require color=true")
         return dict(color=color, depth=depth and not color_only, marker_input=observe)
 
-    async def one(color, depth, observe, max_age, timeout):
+    async def fetch_one(color, depth, observe, max_age, timeout):
         r = await app.state.client.get("frame", params=dict(params(color, depth, observe),
                                                            max_age=max_age, timeout=timeout))
         if not r.is_success:
@@ -237,6 +313,29 @@ def create_app(upstream: str, *, fits=None, overlays: dict[str, Overlay] | None 
                 raise HTTPException(502, str(exc)) from exc
         return h, p
 
+    async def one(color, depth, observe, max_age, timeout):
+        options = params(color, depth, observe)
+        for detected in (True, False):
+            feed = feeds.get((color, options["depth"], detected))
+            if (observe and not detected) or not feed or feed.task.done() or feed.task.cancelling():
+                continue
+            try:
+                h, p = await feed.snapshot(max_age, timeout)
+            except TimeoutError:
+                raise HTTPException(503, "No fresh shared frame")
+            return (h if observe else plain(h)), p
+        key = color, options["depth"], observe, max_age, timeout
+        if key not in shots:
+            task = shots[key] = asyncio.create_task(fetch_one(*key))
+            task.add_done_callback(lambda done: shots.pop(key, None))
+        return await asyncio.shield(shots[key])
+
+    @app.get("/shared")
+    async def shared():
+        return dict(events=len(listeners), streams=[
+            dict(color=c, depth=d, observe=o, viewers=len(f.viewers), seq=f.last[1]["seq"] if f.last else None)
+            for (c, d, o), f in feeds.items() if not f.task.done() and not f.task.cancelling()])
+
     @app.get("/fiducials")
     async def observations(max_age: float = Query(.5, gt=0), timeout: float = Query(3., gt=0, le=30)):
         h, _ = await one(True, False, True, max_age, timeout)
@@ -251,14 +350,17 @@ def create_app(upstream: str, *, fits=None, overlays: dict[str, Overlay] | None 
     @app.get("/stream", response_class=StreamingResponse)
     async def stream(color: bool = True, depth: bool = True, observe: bool = False):
         options = params(color, depth, observe)
-        key = (color, options["depth"], observe)
+        # The colour-only hand overlay uses one source for raw and annotated viewers.
+        if color and color_only:
+            options["marker_input"] = True
+        key = (color, options["depth"], options["marker_input"])
 
         async def send():
             feed = feeds.get(key)
             if not feed or feed.task.done() or feed.task.cancelling():
                 feed = feeds[key] = Feed(app.state.client, dict(options, max_hz=max_fps),
-                                         process if observe else None, 1/max_fps)
-            async with aclosing(feed.subscribe()) as subscription:
+                                         process if options["marker_input"] else None, 1/max_fps)
+            async with aclosing(feed.subscribe(strip=not observe)) as subscription:
                 async for packet in subscription:
                     yield packet
 

@@ -48,12 +48,15 @@ class Session:
                  session_name: Optional[str] = None, status_stream=None, event_page: int = 1000,
                  teleop: str = TELEOP, batch_ms: float = 0.0, set_task: bool = True,
                  baseline_seq: Optional[int] = None, transport: Optional[httpx.AsyncBaseTransport] = None,
-                 status_json: bool = False):
+                 status_json: bool = False, passive: bool = False):
         """``set_task``: POST the task to the node first (``collect run``); False when the caller is the node itself
         (the task is already its own). ``baseline_seq``: index the events after this seq (default: the Pi log's
         newest at the start). ``transport``: the HTTP transport (the quest_teleop node's own recorder reaches the
         nodes over their unix sockets: ``robot_utils.collect.local.NodeSocketTransport``). ``status_json``: each
         status line is ``stats()`` as one JSON line (for a supervising process) instead of the text line."""
+        self.passive = passive
+        if passive and (set_task or start_teleop or stop_teleop):
+            raise ValueError("passive recording cannot change teleop state")
         self.robot = robot.rstrip("/")
         self.teleop = teleop                      # the quest_teleop node instance (its /task, /start, oplog)
         self.oplog_spec = f"{teleop}/oplog/stream"
@@ -81,7 +84,7 @@ class Session:
         self.status_stream = status_stream if status_stream is not None else sys.stderr
         name = session_name or datetime.now().strftime("%Y%m%d-%H%M%S")
         self.dir = Path(out) / name
-        self.dir.mkdir(parents=True, exist_ok=False)
+        self.dir.mkdir(parents=True, exist_ok=False, mode=0o700 if passive else 0o777)
         self.index: Optional[EpisodeIndex] = None
         self.recorders: list[StreamRecorder] = []
         self._stop: Optional[asyncio.Event] = None
@@ -312,8 +315,11 @@ class Session:
             self._write_meta()
             if self.set_task:
                 await self._post(client, "/task", {"text": self.task})
-            baseline = self.baseline_seq if self.baseline_seq is not None else await self._baseline_seq(client)
-            open_ep = await self._open_episode(client)
+            baseline, open_ep = self.baseline_seq, None
+            if not self.passive:
+                if baseline is None:
+                    baseline = await self._baseline_seq(client)
+                open_ep = await self._open_episode(client)
             if open_ep is not None and open_ep.get("start_seq") is not None:
                 # index it from its start: the events since then come from the Pi log
                 start = int(open_ep["start_seq"]) - 1
@@ -327,7 +333,7 @@ class Session:
                 if self.index.open is None and not any(e["id"] == open_ep["id"] for e in self.index.finished):
                     self.index.open_from_state(open_ep)      # the log no longer has its start
             for spec in self.specs:
-                is_oplog = spec.path == self.oplog_spec
+                is_oplog = not self.passive and spec.path == self.oplog_spec
                 on_record = self._on_oplog_record if is_oplog else None
                 if spec.framing == "rsf1":           # the rigid scene: saved once per scene_id
                     saver = SceneSaver(spec, self.robot, self.dir)
@@ -338,8 +344,9 @@ class Session:
                     spec, self.robot, self.dir, rotate_bytes=self.rotate_bytes, read_timeout=self.read_timeout,
                     on_record=on_record, on_connect=self._on_oplog_connect if is_oplog else None))
             tasks = [asyncio.create_task(r.run(client), name=r.spec.name) for r in self.recorders]
-            helpers = [asyncio.create_task(self._reconcile_loop(client)),
-                       asyncio.create_task(self._status_loop())]
+            helpers = [asyncio.create_task(self._status_loop())]
+            if not self.passive:
+                helpers.append(asyncio.create_task(self._reconcile_loop(client)))
             print(f"collect: session {self.dir}", file=self.status_stream, flush=True)
             try:
                 if self.start_teleop:
@@ -375,7 +382,8 @@ class Session:
         for t in helpers:
             t.cancel()
         try:
-            await asyncio.wait_for(self.reconcile(client), 5.0)
+            if not self.passive:
+                await asyncio.wait_for(self.reconcile(client), 5.0)
         except (asyncio.TimeoutError, Exception) as e:     # noqa: BLE001
             log.warning("final event log reconcile failed: %s", e)
         self.index.skip_missing(why="unreconciled at session end")
@@ -384,8 +392,10 @@ class Session:
         await asyncio.gather(*tasks, *helpers, return_exceptions=True)
         for s in self.scenes:
             await s.drain()
-        for r in self.recorders:
-            r.close()
+        closed = await asyncio.gather(*(asyncio.to_thread(r.close) for r in self.recorders), return_exceptions=True)
+        for result in closed:
+            if isinstance(result, BaseException):
+                raise result
         oplog = self._oplog()
         t_end = oplog.stats.last_pi_t if oplog is not None and oplog.stats.last_pi_t is not None else None
         if t_end is None:

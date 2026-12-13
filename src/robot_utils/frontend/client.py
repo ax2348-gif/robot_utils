@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .app import load_page
+from .feeds import Streams
+from .recording import Recorder, Settings, create_recorder
 from .config import ConfigError, NodeEntry, load_config, validate_topology
 
 Name = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")]
@@ -50,6 +52,7 @@ class Service(BaseModel):
 
 class Registry(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    recording: Settings | None = None
     label: Name | None = None
     host_id: Name = Field(default_factory=gethostname)
     client_nodes: list[Annotated[Overlay | Service, Field(discriminator="kind")]] = Field(default_factory=list)
@@ -82,6 +85,8 @@ def load_registry(path: str | None) -> Registry:
         return Registry()
     file = Path(path).resolve()
     config = Registry.model_validate(yaml.safe_load(file.read_text()))
+    if config.recording:
+        config.recording.directory = (file.parent / config.recording.directory.expanduser()).resolve()
     for node in config.client_nodes:
         if isinstance(node, Overlay):
             node.fits = [file.parent / p for p in node.fits]
@@ -226,6 +231,18 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
         if isinstance(n, Service) and n.port in (port, local_port):
             raise ValueError("a loopback service cannot point to the client or upstream")
     page = load_page()
+    recorder = Recorder(config.recording, str(robot).rstrip("/")) if config.recording else None
+    if recorder:
+        page = page.replace('<span id="where">', '<a id="capture" href="/local/">Recorder &amp; playback</a> · <span id="where">')
+        page = page.replace('</body>', """<script>
+        (function pollRecorder(){
+          fetch('/local/state',{cache:'no-store'}).then(r=>r.json()).then(s=>{
+            const a=document.getElementById('capture');
+            a.textContent=s.active ? '● '+s.state+' · '+(s.options.color?'camera + telemetry':'telemetry')+' · '+Math.floor(s.elapsed_s)+'s' : 'Recorder & playback';
+            a.style.color=s.active?'var(--stop)':'';
+          }).catch(()=>{}).finally(()=>setTimeout(pollRecorder,2000));
+        })();
+        </script></body>""")
     instance = uuid4().hex
     label = config.label or f"client-{port or instance[:6]}"
 
@@ -234,6 +251,12 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
         async with AsyncExitStack() as stack:
             app.state.http = await stack.enter_async_context(httpx.AsyncClient(
                 timeout=httpx.Timeout(5., read=None), trust_env=False, transport=transport))
+            if recorder:
+                source = await stack.enter_async_context(httpx.AsyncClient(
+                    base_url=robot, transport=transport, trust_env=False, timeout=10.))
+                recorder.streams = Streams(source, recorder.settings.specs(), app.state.via)
+                stack.push_async_callback(recorder.streams.close)
+                stack.push_async_callback(recorder.stop, "proxy shutdown")
             for child in children.values():
                 await stack.enter_async_context(child.router.lifespan_context(child))
                 child.state.client.headers["Via"] = app.state.via
@@ -245,6 +268,12 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
     app.add_middleware(LocalBoundary, via=app.state.via)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     remote_names = None
+    if recorder:
+        app.mount("/local", create_recorder(recorder))
+
+        @app.get("/local")
+        async def local_redirect():
+            return RedirectResponse("/local/")
 
     @app.exception_handler(httpx.HTTPError)
     async def unavailable(req, exc):
@@ -296,6 +325,8 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
             await r.aclose()
         remote_names = upstream_names
         registry["client"] = dict(here, lineage=lineage)
+        if recorder:
+            registry["client"]["recording"] = "/local/"
         return JSONResponse(registry, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/nodes")
@@ -330,6 +361,14 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
             url = _url(local, suffix, query)
             return _response(await _send(app.state.http, request, url, prefix=prefix), prefix)
         url = _url(robot, raw, query)
+        if recorder and request.method == "GET" and request.url.path.endswith("/stream"):
+            # Only standard anonymous, unconditional GETs may share the recorder's source.
+            safe = {"accept", "accept-encoding", "accept-language", "connection", "host", "origin",
+                    "referer", "user-agent", "cache-control", "pragma", "sec-fetch-site", "sec-fetch-mode",
+                    "sec-fetch-dest", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "priority"}
+            shared = recorder.streams
+            if set(request.headers) <= safe and shared.key(url) in shared.allowed:
+                return _response(await shared.open(url))
         return _response(await _send(app.state.http, request, url))
 
     return app

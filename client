@@ -1,0 +1,21 @@
+#!/bin/sh
+# Run this checkout on the workstation. No installer, service manager or robot changes.
+set -eu
+base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+cd "$base"
+config=deploy/client.yaml
+if [ -f .client/client.yaml ]; then config=.client/client.yaml; fi
+python=python3
+if [ -x .client/python ]; then python=.client/python; fi
+if [ -x .venv/bin/python ]; then python=.venv/bin/python; fi
+upstream=${ROBOT_UPSTREAM:-}
+if [ -z "$upstream" ] && [ -f .client/upstream ]; then upstream=$(cat .client/upstream); fi
+case "${1:-}" in
+  http://*|https://*) upstream=$1; shift ;;
+  -h|--help) echo 'usage: ./client [http://robot-or-relay] [--port 8189]'; exit 0 ;;
+esac
+# A plain .local origin uses the robot LAN even when Tailscale is active.
+# Never switch upstream during a session or replay a command over another route.
+upstream=${upstream:-http://botcore-desktop.local}
+export PYTHONPATH="$base/src${PYTHONPATH:+:$PYTHONPATH}"
+exec "$python" -m robot_utils.frontend --port 8189 --upstream "$upstream" --client-config "$config" "$@"

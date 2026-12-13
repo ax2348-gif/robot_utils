@@ -5,3 +5,5 @@ dist/
 .venv/
 .DS_Store
 MUJOCO_LOG.TXT
+# Local proxy configuration, recordings, exports and browser indexes
+/.client/

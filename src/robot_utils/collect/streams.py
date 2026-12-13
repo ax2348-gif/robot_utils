@@ -153,6 +153,7 @@ class StreamRecorder:
         self._gap: Optional[dict] = None  # open gap (between an error and the first timed record after)
         self._last_flush = time.monotonic()
         self.files: list[str] = []
+        self.write_error = None
 
     # -- files ---------------------------------------------------------------------------------
 
@@ -239,7 +240,11 @@ class StreamRecorder:
             else:
                 t = header_time(h)
             self.stats.dropped += int(h.get("dropped") or 0)
-        self._write_record(raw)
+        try:
+            self._write_record(raw)
+        except OSError as error:
+            self.write_error = str(error)
+            raise
         self.stats.records += 1
         if kind not in ("schema", "ping"):
             self.stats.count(items)

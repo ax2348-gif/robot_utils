@@ -102,3 +102,9 @@ level arms and nominal joint zeros put both shoulders about 22 mm below CAD.
 A few degrees of angular bias explain a similar displacement at these reaches.
 Keep the per-arm transforms in perception and leave physical joint zeros and
 global mounting coordinates unchanged until independently constrained.
+
+## 2026-12-13 · Shared workstation proxy
+
+The four-core robot reached about 95% busy with the tag viewer open. Median send age in the parked test was 1.02 s, versus about 0.12 s without detection. Sending synchronized input for workstation detection measured 0.20 s before network and host costs. Keep calibration separate from fusion.
+
+The [workstation launcher](../client.md) runs the same checkout with a local recorder and viewer. The recorder uses passive collect sessions. Six simultaneous simulated color and marker viewers shared one feed. Concurrent snapshots saw the same sequence. Test data and host-specific settings stay outside Git.

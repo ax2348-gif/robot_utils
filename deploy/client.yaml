@@ -1,5 +1,8 @@
 # Optional additive client registry for python -m robot_utils.frontend --upstream URL
 label: laptop
+recording:
+  directory: ../.client
+  reserve_mb: 2048
 # host_id: workstation  # defaults to the hostname, same for every frontend on this computer
 client_nodes:
   - name: hand_view

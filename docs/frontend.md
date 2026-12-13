@@ -65,6 +65,8 @@ Nodes keep running: managed ones are separate units.
 
 ## Client frontend
 
+For the workstation launcher, shared streams and recording UI, see [client.md](client.md).
+
 Start on a trusted workstation with one upstream origin. For example, with the
 simulator frontend on port 8186 and the `fiducials` extra installed, run
 
