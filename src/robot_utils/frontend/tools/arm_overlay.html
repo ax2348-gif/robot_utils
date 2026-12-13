@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arm overlay</title>
+<meta name="description" content="Live check of the arm mounts against the head camera: every arm's boxes drawn into the colour image. Read only.">
+<!--
+  Read only (no lease, nothing moves). About twice a second it fetches the head camera's colour snapshot and each arm
+  node's GET /geometry (its boxes in the base frame, through the description's arm mount), and draws the boxes into
+  the image with the description's camera pose (camera/depth_optical in base, camera/color_optical in it) and the
+  camera's colour intrinsics. The x / z nudges move the drawn boxes only (to try a mount offset by eye); they change
+  nothing on the robot. Every request goes to this frontend's proxy, relative to this page: ../nodes/<node>/<path>.
+-->
+<link rel="stylesheet" href="../common/ui.css">
+<style>
+  :root { color-scheme: light dark; font-family: var(--font); }
+  body { margin: 0; padding: 10px; box-sizing: border-box; background: var(--bg, Canvas); color: var(--ink, CanvasText); }
+  .bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 14px; margin-bottom: 8px; }
+  .bar label { display: flex; gap: 6px; align-items: center; }
+  canvas { width: 100%; height: auto; display: block; border: 1px solid var(--rule); border-radius: 6px; }
+  .status { font: 12px var(--mono); opacity: .8; margin-top: 6px; white-space: pre-wrap; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; }
+  input[type=range] { width: 140px; }
+</style><script src="../themes/theme.js"></script></head>
+<body>
+<div class="bar">
+  <span id="arms"></span>
+  <label>nudge x <input id="dx" type="range" min="-100" max="100" value="0"> <span id="dxv">0</span> mm</label>
+  <label>nudge z <input id="dz" type="range" min="-150" max="150" value="0"> <span id="dzv">0</span> mm</label>
+  <button id="reset">reset nudges</button>
+  <label><input id="run" type="checkbox" checked> live</label>
+</div>
+<canvas id="c" width="1280" height="720"></canvas>
+<div class="status" id="status">loading…</div>
+<script>
+const N = p => `../nodes/${p}`;
+const COLORS = ["#ff8c00", "#a066ff", "#00b4d8", "#2a9d8f"];
+const $ = id => document.getElementById(id);
+const cv = $("c"), g = cv.getContext("2d");
+let cam = null, K = null, arms = [], show = {}, frameAge = "";
+const mat = (r, t) => [[r[0][0], r[0][1], r[0][2], t[0]], [r[1][0], r[1][1], r[1][2], t[1]], [r[2][0], r[2][1], r[2][2], t[2]], [0, 0, 0, 1]];
+const mul = (A, B) => A.map((row, i) => B[0].map((_, j) => row.reduce((s, v, k) => s + v * B[k][j], 0)));
+async function getJSON(p) { const r = await fetch(N(p), {cache: "no-store"}); if (!r.ok) throw new Error(`${p}: HTTP ${r.status}`); return r.json(); }
+async function setup() {
+  const d = await getJSON("description/description");
+  const c = d.cameras.camera, f = d.frames["camera/color_optical"];
+  const Tbd = c.pose_in_base.matrix, Tdc = mat(f.rotation, f.translation);
+  cam = {T: mul(Tbd, Tdc), from: c.from};
+  K = (await getJSON("camera/calibration")).color;
+  arms = (d.arms || [{name: "arm"}]).map(a => a.name);
+  $("arms").innerHTML = arms.map((a, i) => `<label><input type="checkbox" data-a="${a}" checked> <span class="sw" style="background:${COLORS[i % 4]}"></span> ${a}</label>`).join(" ");
+  document.querySelectorAll("[data-a]").forEach(el => { show[el.dataset.a] = true; el.onchange = () => show[el.dataset.a] = el.checked; });
+}
+function project(p) {                       // base point -> colour pixel (canvas coords) or null behind the camera
+  const T = cam.T, d = [p[0] - T[0][3], p[1] - T[1][3], p[2] - T[2][3]];
+  const x = T[0][0] * d[0] + T[1][0] * d[1] + T[2][0] * d[2], y = T[0][1] * d[0] + T[1][1] * d[1] + T[2][1] * d[2],
+        z = T[0][2] * d[0] + T[1][2] * d[1] + T[2][2] * d[2];
+  if (z < 0.03) return null;
+  return [(K.fx * x / z + K.cx) * cv.width / K.width, (K.fy * y / z + K.cy) * cv.height / K.height];
+}
+const EDGES = []; for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) { const x = i ^ j; if (x === 1 || x === 2 || x === 4) EDGES.push([i, j]); }
+function drawBoxes(geo, color, shift) {
+  g.strokeStyle = color; g.lineWidth = 1.5;
+  for (const b of geo.boxes) {
+    const c = b.center.base, A = b.axes_base, h = b.size_m.map(v => v / 2), P = [];
+    for (let k = 0; k < 8; k++) {
+      const s = [k & 1 ? 1 : -1, k & 2 ? 1 : -1, k & 4 ? 1 : -1];
+      P.push(project([0, 1, 2].map(r => c[r] + shift[r] + A[0][r] * s[0] * h[0] + A[1][r] * s[1] * h[1] + A[2][r] * s[2] * h[2])));
+    }
+    g.beginPath();
+    for (const [i, j] of EDGES) if (P[i] && P[j]) { g.moveTo(...P[i]); g.lineTo(...P[j]); }
+    g.stroke();
+  }
+}
+async function tick() {
+  if (!$("run").checked) return;
+  try {
+    const img = new Image(); img.crossOrigin = "anonymous";
+    const t0 = performance.now();
+    await new Promise((ok, bad) => { img.onload = ok; img.onerror = () => bad(new Error("camera snapshot failed")); img.src = N(`camera/snapshot/color?format=jpg&t=${Date.now()}`); });
+    const geos = await Promise.all(arms.map(a => getJSON(`${a}/geometry`).catch(e => ({error: String(e)}))));
+    if (cv.width !== img.naturalWidth) { cv.width = img.naturalWidth; cv.height = img.naturalHeight; }
+    g.drawImage(img, 0, 0, cv.width, cv.height);
+    const shift = [+$("dx").value / 1000, 0, +$("dz").value / 1000];
+    const lines = [];
+    geos.forEach((geo, i) => {
+      const a = arms[i];
+      if (geo.error) { lines.push(`${a}: ${geo.error}`); return; }
+      const m = geo.frames.arm_in_base;
+      lines.push(`${a}: mount xyz ${m.xyz.map(v => v.toFixed(4)).join(", ")} (${(m.source || "").slice(0, 40)})`);
+      if (show[a]) drawBoxes(geo, COLORS[i % 4], shift);
+    });
+    const from = cam.from || {};
+    $("status").textContent = `camera from: ${Object.keys(from).filter(k => from[k] && k !== "residual_deg").join(" + ")} · ` +
+      `frame ${Math.round(performance.now() - t0)} ms · nudge ${$("dx").value} / ${$("dz").value} mm (display only)\n` + lines.join("\n");
+  } catch (e) { $("status").textContent = String(e); }
+}
+for (const id of ["dx", "dz"]) $(id).oninput = () => $(id + "v").textContent = $(id).value;
+$("reset").onclick = () => { $("dx").value = $("dz").value = 0; $("dxv").textContent = $("dzv").textContent = "0"; };
+setup().then(async () => { for (;;) { await tick(); await new Promise(r => setTimeout(r, 500)); } })
+       .catch(e => $("status").textContent = "setup failed: " + e);
+</script>
+</body></html>
