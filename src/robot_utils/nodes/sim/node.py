@@ -79,12 +79,18 @@ def world_from(source: str, config: dict, robot=None) -> World:
     except Exception as e:  # noqa: BLE001 - the model came; the serials fall back to the config's
         log.warning("description %s: GET /description failed (%s): sim camera serials from the config", source, e)
         desc = None
+    if source == "local" and config.get("render", {}).get("fiducials"):
+        from ...robots import load
+        from ..description.fiducials import inventory
+        desc = inventory(load(robot).description)
     serials = apply_camera_serials(config, desc)
     mounts = {name: c.get("from") for name, c in ((desc or {}).get("cameras") or {}).items()}
     log.info("camera serials %s; camera mounts %s", serials, mounts or "nominal (no description node)")
     return World(urdf, assets, config, {"source": how, "model_version": info.get("model_version"),
                                         "camera_serials": serials, "camera_mounts": mounts,
-                                        "arms": info.get("arms"), "frames_in_base": info.get("frames_in_base")})
+                                        "arms": info.get("arms"), "frames_in_base": info.get("frames_in_base"),
+                                        "fiducials": (desc or {}).get("fiducials", {}),
+                                        "palettes": (desc or {}).get("palettes", {})})
 
 
 class SimNode:

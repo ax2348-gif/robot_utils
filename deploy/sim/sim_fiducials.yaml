@@ -1,0 +1,11 @@
+# OpenArm with printed tags instead of the stock wrist camera covers. No changes to collision geometry.
+components:
+  arms:
+    arm_left: {start_gap_m: 0.045}
+    arm_right: {start_gap_m: 0.030}
+render:
+  fiducials: true
+cameras:
+  camera:
+    color: {width: 1280, height: 720, fps: 10, fovy_deg: 65}
+    jpeg_quality: 94

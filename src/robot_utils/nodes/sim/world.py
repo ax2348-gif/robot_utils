@@ -1107,6 +1107,13 @@ class World:
                 # pose (motors off, so no watchdog), then the enable state and fault carry over below
                 self.arms[name] = Arm(self.arm_cfg(name)["start_q"])
                 d.qpos[ix.q] = self.arms[name].q_ref
+                if "start_gap_m" in self.arm_cfg(name):
+                    gap = float(self.arm_cfg(name)["start_gap_m"])
+                    gt = self.gripper(name)
+                    if not 0 <= gap <= 2 * gt.travel:
+                        raise SimError(f"{name}: start_gap_m outside jaw travel")
+                    d.qpos[ix.finger_q] = gap / 2
+                    self.arms[name].g_ref = -gap / gt.gap_per_rad
             for name, o in self.objects.items():
                 b, qa, _ = self.obj_idx[name]
                 if qa is None:

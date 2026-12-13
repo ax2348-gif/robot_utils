@@ -45,3 +45,17 @@ observations follow the persona. Fresh starts without field memory. A comparison
 needs a clean chat and a new session since a switch cannot retract context.
 Keep the opening persona with the transcript, and record later changes as turns.
 Rapid starts can land in the same second, so disambiguate their transcript IDs.
+
+## 2026-12-13 · Observing the hands in simulation
+
+The Anvil prints use a purple field and blue code. Each has its own adjustable RGB
+pair. The bimanual head camera sees both IDs at the nominal pose. With 45 and
+30 mm jaw gaps the stationary simulated TCP differences were about 4 and 5 mm.
+Those figures include image sampling and pose estimation error. They say nothing
+yet about the real mounts. An older cached camera snapshot put the lens below
+the work and left both tags edge-on. Use an isolated description for this demo.
+
+When the prints are installed, sample each colour pair under work lighting.
+Check orientation and camera-frame fingertip projections across several poses
+before attributing residuals to any single calibration. Base coordinates still
+use the head mount. Gap comes from telemetry.

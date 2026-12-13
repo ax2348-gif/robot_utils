@@ -268,6 +268,7 @@ class LookOut(Reply):
                                             "a session camera correction in use.")
     grid_image: str = Field(description="Relative URL of the snapshot with a labelled pixel grid.")
     grid: Optional["GridInfo"] = Field(None, description="With grid values: the grid and the sampled values.")
+    observations: Optional[dict] = Field(None, description="Same-frame marker and gripper report when requested.")
 
 
 class GridSample(BaseModel):

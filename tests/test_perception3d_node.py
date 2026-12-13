@@ -50,7 +50,7 @@ def test_rotation_only_with_the_fake_camera(camera):
             meta = c.get("/meta")
             assert meta["kind"] == "3d_perception" and meta["actuated"] is False
             page = c.http.get("/").text
-            assert 'src="common/ui.js"' in page and 'RU.stream("stream"' in page
+            assert 'src="common/ui.js"' in page and 'RU.stream("stream?observe=true"' in page
             assert 'api("/' not in page and 'stream("/' not in page and 'sse("/' not in page   # relative URLs only
     finally:
         stop((srv, t))

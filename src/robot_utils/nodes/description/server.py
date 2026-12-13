@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel, WithJsonSchema
 from ..common.server import (EStopCleared, EStopState, EStopTriggered, Event, LockOut, add_base_routes,
                              add_page_routes, node_meta, setup_app, sse)
 from . import __version__
+from .fiducials import Fiducial, Palette
 from .node import DescriptionNode
 from .routines import LIMITS, PIVOT_LIMITS, GroundParams, PivotParams, YawParams
 from .store import TYPES
@@ -239,6 +240,8 @@ class DescriptionOut(BaseModel):
                                                               "(its description frame), mirror, boxes (another arm type's: its "
                                                               "arm node's GET links boxes; null for the reBot)}.")
     cameras: dict[str, CameraOut] = Field(description="Each camera of the description by name.")
+    palettes: dict[str, Palette] = Field(description="Named field and code RGB pairs.")
+    fiducials: dict[str, Fiducial] = Field(description="Body markers by name, including nominal mounts.")
     conventions: Conventions
 
 
@@ -925,6 +928,16 @@ def create_app(node: DescriptionNode, start: bool = True) -> FastAPI:
              summary="All frames, cameras and conventions")
     async def description():
         return await asyncio.to_thread(node.description)
+
+    @app.post("/palettes/{name}", response_model=Palette, tags=["description"],
+              summary="Save measured RGB samples shared by all markers using this palette")
+    def set_palette(name: str, body: Palette):
+        if name not in node.store.description().get("palettes", {}):
+            raise bad(KeyError(f"unknown marker palette {name!r}"))
+        samples = body.model_dump(mode="json")
+        node.store.set_override(["palettes", name], samples)
+        node.events.add(f"marker palette {name!r} updated")
+        return samples
 
     @app.get("/transform", response_model=Pose, tags=["description"],
              summary="Pose of frame `to` in frame `from` (p_from = T p_to)")

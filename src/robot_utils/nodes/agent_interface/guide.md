@@ -81,6 +81,14 @@ curl -s -X POST $N/look -H 'content-type: application/json' -d '{"grid": true}'
 curl -s -o s1.jpg $N/images/s1.jpg                                      # then view the file
 ```
 
+Add `"observe": true` to the look request to include the same frame's `observations`.
+Check `markers` for visible tags and ambiguity, then `grippers[arm_name].vision.camera`
+for TCP, jaw midpoint and, with a fresh encoder gap, both fingertips in metres.
+`fk` is the separate measured kinematic estimate. Null vision means no accepted tag.
+The camera estimate uses the printed mount. Base conversion depends on the description's
+camera pose and excludes session corrections. Compare points in camera coordinates when
+the base calibration is suspect.
+
 The colour image's size is `image_size` (e.g. 640x480); selections are in its pixels. `grid: true`
 draws labelled pixel lines every 100 px, so you can name coordinates; `{"grid": {"step": 50,
 "values": "xz"}}` sets the spacing and also writes the depth's base-frame values at each grid

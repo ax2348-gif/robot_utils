@@ -498,6 +498,30 @@ model.json): one `Arm` each, one backend socket each (`<arm>.sock`; the one-arm 
 `/state` `arms` (and `arm`: the primary one), robot_state.v1 overlay `arms`. Per-arm sim config:
 `components.arms.<name>` over `components.arm`. docs/plans/bimanual_and_robot_swap.md.
 
+## Printed grippers in the head camera
+
+Use the `sim` and `fiducials` extras. From the repository root, start an isolated stack
+with the nominal bimanual description. A cached snapshot may place the camera at the
+height of a different robot even with `--no-pull`.
+
+```bash
+run_dir=$(mktemp -d /tmp/tag-sim.XXXXXX)
+sed -e "s|~/.local/share/robot_utils/sim/description|$run_dir/description|" \
+    -e "s|\[--no-require-imu\]|[--no-require-imu, --data-dir, $run_dir/transcripts]|" \
+    src/robot_utils/nodes/sim/stack_nodes.yaml > "$run_dir/stack.yaml"
+ROBOT_SIM_CONFIG="$PWD/deploy/sim/sim_fiducials.yaml" \
+python -m robot_utils.nodes.sim.stack --robot openarm_bimanual --no-pull \
+  --runtime-dir "$run_dir" --config "$run_dir/stack.yaml" --host 127.0.0.1 --port 8186 \
+  --nodes description,sim,arm_left,arm_right,swerve,camera,estimator,3d_perception,agent_interface
+```
+
+Open [3D perception](http://127.0.0.1:8186/nodes/3d_perception/).
+The demo sets `start_gap_m` to 45 and 30 mm. With `render.fiducials` enabled, MuJoCo
+draws the cells on the corresponding bodies and hides stock wrist camera visuals.
+Collision shapes are unchanged. Printed colours and mounts come from the initial model.
+Detection uses camera JPEGs and the current description, so palette edits change
+detection while the rendered print stays fixed until a model reload.
+
 ## The robot's calibrations in the sim
 
 The sim's camera mounts come from the description node it loads the model from, with `mounts=calibrated`. In the

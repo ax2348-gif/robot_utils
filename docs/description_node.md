@@ -53,6 +53,23 @@ direction 1, the nominal axes 0.001 as a weak prior, so a ground-only calibratio
 heading). `GET /description` shows, per camera, `pose_in_base`, which calibrations it came `from`,
 and the per-pair `residual_deg` (large residuals = the calibrations disagree).
 
+## Body fiducials
+
+`GET /description` publishes `fiducials` and `palettes`. Each tag has a unique
+(family, id), a rigid parent such as `arm_left/end_link`, a side length `size_m`
+across the coded square **excluding the quiet border**, and a nominal `pose`
+(xyz in metres, rpy in radians). Tag axes point right, up and out from the printed
+centre in dictionary orientation. Optional `calibrated_pose` supersedes the nominal mount.
+
+The bimanual OpenArm profile specifies AprilTag 25h9 IDs 2 and 13, each 33.6 mm across.
+Other supported dictionaries are `apriltag_36h11` and `aruco_4x4_50`.
+Omit `palette` for black on white or select a named RGB pair. Use different names
+for independent adjustment. To change just the left gripper to black on white send
+`POST /palettes/left_gripper` with `{"field":[255,255,255],"code":[0,0,0]}`.
+The field includes the quiet border, and the code includes the solid rim.
+Saving a pair writes a description override and leaves camera calibration untouched.
+The [3D perception page](perception3d_node.md#body-marker-observations) can sample both colours.
+
 ## Calibrations
 
 ### Ground plane (never moves)

@@ -27,6 +27,26 @@ sim_only: false
 description:
   extends: rebot
   overlay:
+    # Shared RGB samples, overridden in description.yaml after sampling the actual filaments.
+    palettes:
+      # Starting RGB estimates, independent even when printed together. Field = quiet border.
+      left_gripper: {field: [128, 75, 177], code: [40, 110, 215]}
+      right_gripper: {field: [128, 75, 177], code: [40, 110, 215]}
+    fiducials:
+      left_gripper:
+        parent: arm_left/end_link
+        family: apriltag_25h9
+        id: 2
+        size_m: 0.0336
+        palette: left_gripper
+        pose: {xyz: [-0.1279, -0.0011, 0.0329], rpy: [0, 0, 1.57079632679]}
+      right_gripper:
+        parent: arm_right/end_link
+        family: apriltag_25h9
+        id: 13
+        size_m: 0.0336
+        palette: right_gripper
+        pose: {xyz: [-0.1279, -0.0011, 0.0329], rpy: [0, 0, 1.57079632679]}
     frames:
       arm: null
       # x from the 2026-12-12 wall probes (preliminary: guarded touches against camera-measured wall planes, the pivot-

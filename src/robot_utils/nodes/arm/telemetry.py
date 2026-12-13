@@ -39,15 +39,17 @@ _JAM = [("jam", "bool")]   # appended: existing columns keep their positions
 _MEAS = [("t_meas", "s"), ("t_meas_mot", "s")]   # appended
 _STREAM = [("stream_seq", "count"), ("stream_age", "s"), ("stream_lat", "s")]   # appended
 _STIC = [(f"j{i}_tau_s", "Nm") for i in range(1, N + 1)]                         # appended
-_RIP = [(f"j{i}_tau_r", "Nm") for i in range(1, N + 1)]                          # appended last
+_RIP = [(f"j{i}_tau_r", "Nm") for i in range(1, N + 1)]                          # appended
+_OFFSET = [(f"tcp_offset_{axis}", "m") for axis in "xyz"]
 _ALL = (_BASE + [(f"j{i}_{n}", u) for i in range(1, N + 1) for n, u in JOINT_COLS] + _TCP + _GRIP + _MOTION + _JAM
-        + _MEAS + _STREAM + _STIC + _RIP)
+        + _MEAS + _STREAM + _STIC + _RIP + _OFFSET)
 FIELDS = [n for n, _ in _ALL]
 UNITS = [u for _, u in _ALL]
 COL = {n: i for i, n in enumerate(FIELDS)}
 JAC_FIELDS = ["t_tick"] + [f"J{r}{c}" for r in range(6) for c in range(1, N + 1)]
 JAC_UNITS = ["s"] + [""] * 36
 FIELD_DOC = {
+    "tcp_offset_x/y/z": "TCP position in end_link at this tick (m)",
     "state": "index into " + ", ".join(STATES),
     "servo / g_servo": "arm / gripper closed loop engaged",
     "source": "arm motion source in force: index into " + ", ".join(SOURCES) + " (none = not servoing)",
@@ -155,6 +157,7 @@ def tick_row(now: float, base: list, r, kin, profile, q_cmd: Optional[np.ndarray
         row[COL["j1_tau_s"]:COL["j1_tau_s"] + N] = tau_s
     if tau_r is not None:
         row[COL["j1_tau_r"]:COL["j1_tau_r"] + N] = tau_r
+    row[COL["tcp_offset_x"]:] = kin.tcp_offset
     return row, J
 
 

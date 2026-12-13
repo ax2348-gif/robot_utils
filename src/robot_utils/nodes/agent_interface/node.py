@@ -727,7 +727,7 @@ class AgentNav:
     # -- perception (read-only) -------------------------------------------------------------------
 
     def look(self, actor: str, scale: Optional[float] = None, grid=False, settle: bool = False,
-             comment: str = "") -> dict:
+             comment: str = "", observe: bool = False) -> dict:
         """grid: False | True (100 px) | {"step": px, "values": x|y|z|range|xyz}."""
         gspec = None if not grid else ({} if grid is True else dict(grid))
         self._need_session(actor)
@@ -745,7 +745,8 @@ class AgentNav:
                 self._call("perception", "POST", "/settings", {"scale": scale})
                 restore = cur
         try:
-            h, payload = self._frame(cal, want_w=None if scale is None else int(round(cal["color"]["width"] * scale)))
+            want_w = None if scale is None else int(round(cal["color"]["width"] * scale))
+            h, payload = self._frame(cal, want_w=want_w, observe=observe)
         finally:
             if restore is not None:
                 try:
@@ -795,6 +796,13 @@ class AgentNav:
                "pose_world": None if p is None else [round(v, 4) for v in p[:3]], "mode": snap.mode,
                "depth_fraction": round(float((depth > 0).mean()), 3), "moving": moving, "warnings": warnings,
                "grid_image": f"images/{sid}/grid.jpg"}
+        if observe:
+            if "observations" in h:
+                out["observations"] = h["observations"]
+                if self._corr_active("camera"):
+                    warnings.append("observations use description geometry without session camera correction")
+            else:
+                warnings.append("no observations returned by 3d_perception")
         if ginfo and ginfo.get("values"):
             out["grid"] = ginfo
         self.turn(actor, "look", {"scale": scale, "grid": grid, "settle": settle}, out, comment, [img, bev])
@@ -823,12 +831,12 @@ class AgentNav:
                   {k: v for k, v in out.items() if k != "samples"}, comment, [img])
         return out
 
-    def _frame(self, cal, want_w=None):
+    def _frame(self, cal, want_w=None, observe=False):
         deadline = time.monotonic() + 6
         while True:
             try:
                 with self._client("perception", 8) as c:
-                    for h, payload, _ in c.records("/frame", max_age=0.3, timeout=3):
+                    for h, payload, _ in c.records("/frame", max_age=0.3, timeout=3, observe=observe):
                         if h.get("type") == "fused":
                             if want_w is None or h["depth"]["width"] == want_w:
                                 return h, payload

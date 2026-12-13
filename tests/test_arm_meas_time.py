@@ -46,12 +46,13 @@ def run(tmp_path, bus_cls):
 
 def test_measurement_columns_are_appended():
     from robot_utils.nodes.arm.config import N
-    tail = len(FIELDS) - 2 * N                          # the boost's then the ripple compensation's columns, appended last
+    tail = len(FIELDS) - 2 * N - 3                          # the boost's then the ripple compensation's columns, appended last
     assert FIELDS[tail - 5:tail - 3] == ["t_meas", "t_meas_mot"] and UNITS[tail - 5:tail - 3] == ["s", "s"]
     assert COL["jam"] == tail - 6                       # the columns before keep their positions
     assert FIELDS[tail - 3:tail] == ["stream_seq", "stream_age", "stream_lat"]    # then the joint channel's
     assert FIELDS[tail:tail + N] == [f"j{i}_tau_s" for i in range(1, N + 1)]  # then the boost's
-    assert FIELDS[tail + N:] == [f"j{i}_tau_r" for i in range(1, N + 1)]      # then the ripple compensation's, last
+    assert FIELDS[tail + N:-3] == [f"j{i}_tau_r" for i in range(1, N + 1)]
+    assert FIELDS[-3:] == ["tcp_offset_x", "tcp_offset_y", "tcp_offset_z"]
 
 
 @pytest.mark.parametrize("bus_cls", [SimBus, PipelinedBus])

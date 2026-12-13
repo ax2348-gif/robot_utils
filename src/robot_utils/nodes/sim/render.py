@@ -226,6 +226,10 @@ class Cameras:
                 self._close_renderers()
                 self._m, self._gen = w.m, w.generation
                 self._rd = mujoco.MjData(w.m)
+                self._tags = []
+                if w.cfg.get("render", {}).get("fiducials"):
+                    from .fiducials import markers
+                    self._tags = list(markers(w.m, w.model_info))
             rd = self._rd
             rd.qpos[:] = w.d.qpos
             rd.time = w.d.time
@@ -253,6 +257,9 @@ class Cameras:
         rc = self.world.cfg.get("render") or {}
         r.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = bool(rc.get("shadows", True))
         r.scene.flags[mujoco.mjtRndFlag.mjRND_REFLECTION] = bool(rc.get("reflections", True))
+        if self._tags:
+            from .fiducials import draw
+            draw(r.scene, rd, self._tags)
         img = r.render()
         if stream == "color":
             from ..orbbec.encode import encode_jpeg

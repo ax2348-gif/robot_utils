@@ -36,6 +36,34 @@ with NodeClient("http://botcore/nodes/3d_perception") as p:       # on the robot
     print(q["depth_mm"], q["point"], q["point_base"], q["mode"])   # m, colour camera frame / base frame
 ```
 
+## Body marker observations
+
+Install the `fiducials` extra and configure [body tags](description_node.md#body-fiducials).
+On the page, cyan shows vision and dashed amber shows measured forward kinematics (FK).
+The large ring is the TCP. Small rings mark the jaw centre and individual fingertips.
+The connecting lines are schematic. Select a palette and choose **Freeze & sample**.
+Click inside the outer field and then a solid code cell. The picker uses median RGB in a
+3×3 area of the original image. Check the swatches, save through the stack proxy and
+allow one description refresh for the change.
+
+- `GET /fiducials` returns the full report. `GET /links/observed` and `GET /grippers/observed`
+  provide subsets. With `/frame?observe=true` or `/stream?observe=true` the binary header
+  includes `observations` from the same image. Plain streams skip detection.
+- Detection groups identical pairs and dictionaries. It projects normalised RGB onto
+  the two colour directions, or uses luminance for black and white. Square pose estimation
+  uses full-resolution colour pixels and lens distortion. It checks facing, positive
+  depth and a 2.5 px reprojection RMS limit. Check `ambiguous` when an alternative is
+  within 0.25 px. Small pixel residuals alone cannot establish millimetre accuracy.
+- Pose matrices (4×4, metres) transform local points into the named frame. The camera
+  frame is colour optical. Link pose uses the inverse tag mount. Base coordinates inherit
+  camera extrinsic error and are null unless a transform is available and allowed.
+  Check `base_source`. Agent session corrections are separate.
+- An arm's `end_link` tag gives a visual midpoint and TCP. The closest measured arm tick
+  within 50 ms supplies jaw gap, current TCP offset and FK. Otherwise the profile supplies
+  the default offset and individual jaws and FK are omitted. `sample_dt_s` is measurement
+  time minus colour time. `delta` reports TCP and midpoint separations in metres and
+  rotation in degrees. Missing vision stays null even when FK is present.
+
 ## Why (and what the camera SDK would do instead)
 
 The Orbbec SDK can pair and align itself (`frame_sync` / `align` on the camera node), but that holds

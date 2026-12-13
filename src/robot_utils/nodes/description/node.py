@@ -30,6 +30,7 @@ from .frames import FrameTree, describe_T, frame_T, make_T, matrix_to_rpy
 from .routines import (Aborted, GroundParams, HttpCameraIO, HttpSwerveIO, PivotParams, YawParams, pivot_xy, run_ground,
                        run_pivot, run_yaw)
 from .solvers import angle_deg, solve_rotation
+from .fiducials import inventory
 from .store import Store
 
 log = logging.getLogger("description")
@@ -281,11 +282,11 @@ class DescriptionNode:
                  "bodies": self._base_bodies(d)}
         from ...robots import ProfileError, arms_of
         try:
-            arms = [{"name": a.name, "frame": a.frame, "mirror": a.mirror, "boxes": _arm_type_boxes(a)} for a in arms_of(d)]
+            arms = [{"name": a.name, "frame": a.frame, "mirror": a.mirror, "boxes": _arm_type_boxes(a), "tcp": list(a.tcp)} for a in arms_of(d)]
         except ProfileError:
             arms = []
         return {"frames": frames, "frames_in_base": in_base, "robot": robot, "profile": self.profile.name, "arms": arms,
-                "cameras": cams,
+                "cameras": cams, **inventory(d),
                 "conventions": {"base": "floor level, centre of the wheels; x forward, y left, z up",
                                 "optical": "x right, y down, z out of the lens",
                                 "transform": "p_parent = R p_child + t; rpy = fixed-axis X, Y, Z (URDF), rad"}}

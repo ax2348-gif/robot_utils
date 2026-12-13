@@ -180,6 +180,31 @@ class RowsReader(StreamReader):
         return rows
 
 
+class ArmReader(RowsReader):
+    """Measured pose history, separate from the camera queue (never delays registration)."""
+    def __init__(self, name, events):
+        super().__init__(name, name, "/stream", None, events, {"batch_ms": 10})
+        self.history = deque(maxlen=200)
+
+    def handle(self, h, p):
+        rows = super().handle(h, p)
+        if rows is None:
+            return
+        for r in rows:
+            t = float(r["t_meas"])
+            if not np.isfinite(t):
+                continue
+            offset = [float(r["tcp_offset_"+a]) for a in "xyz"] if "tcp_offset_x" in rows.dtype.names else None
+            position = np.array([r[a] for a in "xyz"])
+            quat = np.array([r["q"+a] for a in "wxyz"])
+            pose = None
+            if np.isfinite(position).all() and np.isfinite(quat).all() and np.linalg.norm(quat) > .99:
+                pose = position, quat
+            if offset and not np.isfinite(offset).all():
+                offset = None
+            self.history.append((t-self.offset, {"pose": pose, "offset": offset, "g_gap": float(r["g_gap"])}))
+
+
 # -- latest fused frame -> event loop -------------------------------------------------------------
 
 @dataclass
@@ -191,6 +216,7 @@ class Fused:
     color_k: Intrinsics             # full colour intrinsics
     T_cd_base: Optional[np.ndarray] = None   # colour camera in base (for point_base), or None
     t_published: float = 0.0
+    marker_config: Optional[dict] = None
 
 
 class FrameSlot:
@@ -286,6 +312,9 @@ class PerceptionNode:
         self.skipped = 0
         self.error: Optional[str] = None
         self.clients = 0
+        self.arm_readers = {}
+        self.marker_config = {}
+        self.last_observation_request = -float("inf")
         self._last_demand = time.monotonic()
         self._stats: deque = deque(maxlen=100)       # per published frame
         self._color_times: deque = deque(maxlen=50)
@@ -304,6 +333,8 @@ class PerceptionNode:
 
     def close(self):
         self.stop.set()
+        for r in self.arm_readers.values():
+            r.stop.set()
         for r in self.inputs.values():
             r.stop.set()
 
@@ -379,6 +410,7 @@ class PerceptionNode:
             except Exception as e:
                 with self.lock:
                     self.desc, self.desc_error = None, f"{type(e).__name__}: {e}"
+                    self.marker_config = {}
                 if desc is not None:
                     desc.close()
                 desc = None
@@ -393,13 +425,49 @@ class PerceptionNode:
         c = (cal or {}).get(k)
         return f"{c['width']}x{c['height']}" if c else "none"
 
+    def _marker_setup(self, d):
+        from ..common.serve import check_name
+        tags = d.get("fiducials") or {}
+        parents = {tag["parent"] for tag in tags.values()}
+        grippers = {a["name"]: {"tcp": a["tcp"], "mount": d["frames_in_base"].get(a["frame"])}
+                    for a in d.get("arms", []) if a["name"]+"/end_link" in parents and "tcp" in a}
+        readers = {}
+        for name in grippers:
+            reader = self.arm_readers.get(name)
+            if reader is None:
+                reader = ArmReader(check_name(name), self.events)
+                reader.paused_fn = lambda: time.monotonic() - self.last_observation_request > 5
+                if not self.stop.is_set():
+                    reader.start()
+            readers[name] = reader
+        for old in self.arm_readers.keys() - readers.keys():
+            self.arm_readers[old].stop.set()
+        self.arm_readers = readers
+        return {"palettes": d.get("palettes", {}), "fiducials": tags, "grippers": grippers}
+
+    def marker_demand(self):
+        self.last_observation_request = time.monotonic()
+        for r in self.arm_readers.values():
+            r.wake.set()
+
+    def awaiting_samples(self, f: Fused):
+        from .fiducials import sample
+        return any(sample(list(r.history), f.header["t_color"]) is None for r in self.arm_readers.values())
+
+    def observations(self, f: Fused):
+        from .fiducials import observe
+        samples = {name: list(r.history) for name, r in self.arm_readers.items()}
+        return observe(f, f.marker_config or {}, samples)
+
     def _apply_description(self, d: dict):
+        config = self._marker_setup(d)
         cams = d.get("cameras") or {}
         entry = next((c for c in cams.values() if c.get("node") == self.camera_target), None)
         if entry is None and len(cams) == 1:
             entry = next(iter(cams.values()))
         if entry is None or not entry.get("pose_in_base"):
             with self.lock:
+                self.marker_config = config
                 self.desc, self.desc_error = None, f"no camera for node {self.camera_target!r} in the description"
             return
         src = entry.get("from") or {}
@@ -408,6 +476,7 @@ class PerceptionNode:
                "calibrated": calibrated, "serial": entry.get("serial")}
         with self.lock:
             old = self.desc
+            self.marker_config = config
             self.desc, self.desc_error = new, None
         if old is None or old["from"] != src or not np.allclose(old["T_bd"], new["T_bd"]):
             what = ", ".join(f"{k} {v}" for k, v in src.items() if k in ("ground", "yaw") and v) or "nominal only"
@@ -544,7 +613,7 @@ class PerceptionNode:
         reg = self._calibration(hc, hd)
         use_imu, use_pose = self._sources()
         with self.lock:
-            d = self.desc
+            d, config = self.desc, self.marker_config
         self.comp.use_imu, self.comp.use_pose = use_imu, use_pose
         self.comp.set_base_to_depth(d["T_bd"] if d is not None and (d["calibrated"] or self.params.allow_nominal) else None)
         dt = None if (t_c is None or t_d is None) else t_c - t_d
@@ -593,7 +662,9 @@ class PerceptionNode:
             "compute_ms": round(compute_ms, 3), "cpu_ms": round(cpu_ms, 3),
             "latency_ms": None if t_c is None else round((t_done - t_c) * 1e3, 3),
         }
-        f = Fused(header, cbytes, img, o, reg.color, T_cd_base, t_done)
+        marker_config = dict(config, base_source=(
+            "calibrated" if d and d["calibrated"] else "nominal"))
+        f = Fused(header, cbytes, img, o, reg.color, T_cd_base, t_done, marker_config)
         with self.lock:
             self._stats.append({"mode": mode, "compute_ms": compute_ms, "cpu_ms": cpu_ms,
                                 "latency_ms": header["latency_ms"], "dt_ms": None if dt is None else dt * 1e3,

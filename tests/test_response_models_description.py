@@ -127,6 +127,13 @@ def test_every_json_endpoint_is_typed_and_lossless(api, tmp_locks_dir):
     untyped = {f"{m} {p}" for (m, p), r in routes.items()
                if r.include_in_schema and p not in NON_JSON and r.response_model is None}
     assert not untyped
+    original = {"field": [128, 75, 177], "code": [40, 110, 215]}
+    node.store.set_override(["palettes"], {"left": original, "right": original})
+    bw = {"field": [255, 255, 255], "code": [0, 0, 0]}
+    assert call("POST", "/palettes/left", "/palettes/{name}", json=bw) == bw
+    assert call("GET", "/description")["palettes"] == {"left": bw, "right": original}
+    assert client.post("/palettes/left", json=dict(bw, field=bw["code"])).status_code == 422
+    assert client.post("/palettes/missing", json=bw).status_code == 400
     call("GET", "/time")
     assert call("GET", "/health")["state"] == "ready"
     assert call("GET", "/meta")["moves"]                                # an extra key survives

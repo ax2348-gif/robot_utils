@@ -31,6 +31,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+fiducials = ["opencv-python-headless>=4.8"]
 # page previews and visual safety checks (robot_utils.dev.preview); then: python -m playwright install chromium
 dev = ["playwright>=1.40"]
 # the power node's UPS HAT on I2C (robot_utils.nodes.power); optional: the node reports the HAT as

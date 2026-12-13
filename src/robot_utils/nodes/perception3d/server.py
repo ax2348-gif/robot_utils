@@ -22,6 +22,7 @@ KIND = "3d_perception"
 TAGS = [
     {"name": "state", "description": "Status, inputs, timing, events, calibration."},
     {"name": "frames", "description": "Fused RGB-D frames: colour + depth registered into the colour image."},
+    {"name": "observations", "description": "Body markers, links and grippers from the colour image."},
     {"name": "query", "description": "Depth and 3D point at a colour pixel (for click-to-servo tools)."},
     {"name": "control", "description": "Registration settings."},
 ]
@@ -34,7 +35,68 @@ FRAME_DOC = (
     "`header.depth.offset/len` locate them. Header: `seq`, `t_color`, `t_depth` (Pi monotonic s, "
     "capture times), `dt_color_depth`, `mode` (full | base | rotation | none | no_depth), `motion` "
     "(4x4, depth frame at t_depth -> depth frame at t_color, applied), `rotation_deg`, `translation_mm`, "
-    "`compute_ms`, `cpu_ms`, `latency_ms` (published - t_color), `dropped` (frames skipped for this client).")
+    "`compute_ms`, `cpu_ms`, `latency_ms` (published - t_color), `dropped` (frames skipped for this client). "
+    "With observe=true the header includes observations from this same image, as in GET /fiducials.")
+
+
+class ObservationInfo(BaseModel):
+    seq: int
+    t_color: float | None
+    frame: Literal["color_optical"]
+    base_source: Literal["calibrated", "nominal"] | None
+    warnings: list[str]
+
+
+class TransformPair(BaseModel):
+    camera: list[list[float]]
+    base: list[list[float]] | None
+
+
+class Marker(BaseModel):
+    family: str
+    id: int
+    parent: str
+    corners: list[list[float]]
+    pose: TransformPair
+    rms_px: float
+    alternate_rms_px: float | None
+    ambiguous: bool
+
+
+class Link(BaseModel):
+    parent: str
+    pose: TransformPair
+    mount: Literal["calibrated", "nominal"]
+
+
+class Landmarks(BaseModel):
+    end_link: TransformPair
+    camera: dict[str, list[float]]
+    base: dict[str, list[float]] | None
+    pixels: dict[str, list[float]]
+
+
+class Comparison(BaseModel):
+    marker: str | None
+    vision: Landmarks | None
+    fk: Landmarks | None
+    delta: dict[str, float] | None
+    gap_m: float | None
+    sample_dt_s: float | None
+    tcp_offset: list[float]
+
+
+class ObservedLinks(ObservationInfo):
+    links: dict[str, Link]
+
+
+class ObservedGrippers(ObservationInfo):
+    grippers: dict[str, Comparison]
+
+
+class Observations(ObservedLinks, ObservedGrippers):
+    markers: dict[str, Marker]
+    palettes: dict[str, dict[str, list[int]]]
 
 
 class SettingsIn(BaseModel):
@@ -317,8 +379,54 @@ def create_app(node: PerceptionNode, start: bool = True) -> FastAPI:
 
     stream_headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
-    def record(f: Fused, color: bool, depth: bool, dropped: int) -> list:
+    detection_lock = asyncio.Lock()
+    cached_frame = cached_report = None
+
+    async def report(f):
+        nonlocal cached_frame, cached_report
+        node.marker_demand()
+        async with detection_lock:
+            if cached_frame is not f:
+                try:
+                    cached_report = await asyncio.to_thread(node.observations, f)
+                except Exception as exc:
+                    # A broken optional detector must not interrupt the camera stream.
+                    cached_report = dict(seq=f.header["seq"], t_color=f.header["t_color"],
+                                         frame="color_optical", base_source=None, markers={}, links={},
+                                         grippers={}, palettes=(f.marker_config or {}).get("palettes", {}),
+                                         warnings=[f"Detection unavailable: {type(exc).__name__}: {exc}"])
+                cached_frame = f
+            return cached_report
+
+    async def observed_frame(max_age, timeout):
+        node.marker_demand()
+        # On a cold request, briefly allow the on-demand arm streams to catch up.
+        # Missing arms never prevent a camera-only observation.
+        deadline = time.monotonic() + min(.35, timeout)
+        f = await fresh(max_age, timeout)
+        while node.awaiting_samples(f):
+            fut = node.slot.changed()
+            left = deadline - time.monotonic()
+            if left <= 0 or not (await asyncio.wait({fut}, timeout=left))[0]:
+                break
+            f = node.slot.get()
+        if time.monotonic() - f.t_published > max_age:
+            raise HTTPException(503, "no fresh camera frame for observation")
+        return f
+
+    @app.get("/fiducials", tags=["observations"], response_model=Observations,
+             summary="Visible body markers, observed links and same-frame gripper comparison")
+    @app.get("/links/observed", tags=["observations"], response_model=ObservedLinks,
+             summary="Vision-derived parent link poses keyed by marker")
+    @app.get("/grippers/observed", tags=["observations"], response_model=ObservedGrippers,
+             summary="Vision and measured FK in metres, delta rotation in degrees")
+    async def observations(max_age: float = Query(.5, gt=0), timeout: float = Query(3., gt=0, le=30)):
+        return await report(await observed_frame(max_age, timeout))
+
+    def record(f: Fused, color: bool, depth: bool, dropped: int, observations=None) -> list:
         h = dict(f.header)
+        if observations is not None:
+            h["observations"] = observations
         hc, hd = dict(h["color"]), dict(h["depth"])
         parts, off = [], 0
         for on, sub, data in ((color, hc, lambda: f.color), (depth, hd, lambda: memoryview(f.depth.astype("<u2", copy=False)).cast("B"))):
@@ -337,8 +445,11 @@ def create_app(node: PerceptionNode, start: bool = True) -> FastAPI:
              summary="Every fused frame (latest-wins) as binary records",
              responses={200: {"content": {"application/octet-stream": {}}, "description": FRAME_DOC}})
     async def stream(color: bool = Query(True, description="Include the colour JPEG."),
-                     depth: bool = Query(True, description="Include the registered depth (uint16 mm).")):
+                     depth: bool = Query(True, description="Include the registered depth (uint16 mm)."),
+                     observe: bool = False):
         async def gen():
+            if observe:
+                node.marker_demand()
             node.clients += 1
             node.demand()
             last = 0
@@ -349,7 +460,9 @@ def create_app(node: PerceptionNode, start: bool = True) -> FastAPI:
                     if f is not None and f.header["seq"] > last:
                         dropped = f.header["seq"] - last - 1 if last else 0
                         last = f.header["seq"]
-                        for part in record(f, color, depth, dropped):
+                        if observe and time.monotonic() - f.t_published > .5:
+                            continue
+                        for part in record(f, color, depth, dropped, await report(f) if observe else None):
                             yield part
                         continue
                     done, _ = await asyncio.wait({fut}, timeout=PING_S)
@@ -362,11 +475,12 @@ def create_app(node: PerceptionNode, start: bool = True) -> FastAPI:
 
     @app.get("/frame", tags=["frames"], response_class=Response, summary="The latest fused frame as one binary record",
              responses={200: {"content": {"application/octet-stream": {}}, "description": FRAME_DOC}})
-    async def frame(color: bool = True, depth: bool = True,
+    async def frame(color: bool = True, depth: bool = True, observe: bool = False,
                     max_age: float = Query(0.5, gt=0, description="Wait for a frame newer than this (s)."),
                     timeout: float = Query(3.0, gt=0, le=30)):
-        f = await fresh(max_age, timeout)
-        return Response(b"".join(bytes(p) for p in record(f, color, depth, 0)), media_type="application/octet-stream",
+        f = await (observed_frame if observe else fresh)(max_age, timeout)
+        parts = record(f, color, depth, 0, await report(f) if observe else None)
+        return Response(b"".join(bytes(p) for p in parts), media_type="application/octet-stream",
                         headers={"Cache-Control": "no-store"})
 
     @app.get("/color.jpg", tags=["frames"], response_class=Response, summary="The colour image of the latest fused frame",

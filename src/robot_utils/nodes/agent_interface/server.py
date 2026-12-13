@@ -105,6 +105,7 @@ class ViewIn(Commented):
 
 
 class LookIn(Commented):
+    observe: bool = Field(False, description="Include same-frame fiducial observations in full colour pixels.")
     scale: Optional[float] = Field(None, description="Depth grid = colour x scale; default the node's (0.5); 1.0 = full "
                                    "resolution (slower, briefly applies to every viewer).")
     grid: bool | GridIn = Field(False, description="Draw a labelled pixel grid on the returned image: true (100 px), or "
@@ -595,7 +596,7 @@ def create_app(node: AgentNav, start: bool = True) -> FastAPI:
     @app.post("/look", response_model=M.LookOut, response_model_exclude_unset=True, tags=["perception"], summary="Capture a snapshot (colour + registered depth + pose)")
     async def look(body: LookIn = LookIn(), x_operator: Optional[str] = Operator):
         grid = body.grid.model_dump() if isinstance(body.grid, GridIn) else body.grid
-        return await run(node.look, actor(x_operator), body.scale, grid, body.settle, body.comment)
+        return await run(node.look, actor(x_operator), body.scale, grid, body.settle, body.comment, body.observe)
 
     @app.post("/view", response_model=M.ViewOut, response_model_exclude_unset=True, tags=["perception"],
               summary="A camera's latest colour frame, at once (base64 JPEG; no snapshot)")
