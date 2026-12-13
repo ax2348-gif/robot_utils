@@ -1,0 +1,16 @@
+# Optional additive client registry for python -m robot_utils.frontend --upstream URL
+label: laptop
+# host_id: workstation  # defaults to the hostname, same for every frontend on this computer
+client_nodes:
+  - name: hand_view
+    kind: marker_overlay
+    source: 3d_perception
+    color_only: true
+    max_fps: 6
+    tag_axes: true
+    # fits: [left_gripper.json, right_gripper.json]  # relative to this file
+  # - {name: arm_estimator, kind: loopback, port: 8190, needs: [hand_view]}  # independently served on this computer
+
+# Only HTML navigation to the node root is redirected. Omit to retain the upstream page.
+pages:
+  3d_perception: hand_view

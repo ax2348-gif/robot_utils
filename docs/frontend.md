@@ -63,6 +63,55 @@ unit; the page waits until the new process answers (`GET /api/frontend` reports 
 and reloads. It refuses (409) when the frontend was started by hand rather than as the service.
 Nodes keep running: managed ones are separate units.
 
+## Client frontend
+
+Start on a trusted workstation with one upstream origin. For example, with the
+simulator frontend on port 8186 and the `fiducials` extra installed, run
+
+```bash
+python -m robot_utils.frontend --upstream http://127.0.0.1:8186 --client-config deploy/client.yaml
+```
+
+Open http://127.0.0.1:8188/. Omit `--client-config` for the dashboard and forwarding alone.
+The upstream can be the robot, a transparent relay such as erid or another client.
+Each client binds to loopback. Use a trusted tunnel between machines. Anyone able
+to call this endpoint can issue upstream requests, including commands.
+
+- The robot owns its configured core, boot settings, leases, locks and lifecycle.
+  Clients never run start recipes, boot sync or the robot observer. Keep a direct
+  robot URL available in case a client or its network fails.
+- [client.yaml](../deploy/client.yaml) adds `hand_view` under `/nodes/hand_view/`.
+  `marker_overlay` consumes its upstream `source`, running detection and optional
+  fusion locally. Fit paths are relative to the config. Use fits for the actual camera.
+  `loopback` exposes an already running, trusted, non-actuating service by local port.
+  It shares the dashboard origin. List its providers in `needs`.
+- Optional `pages` entries redirect HTML GETs of the exact node index to a local
+  page. API paths, streams and writes keep their original owner. HTTP requests
+  pass through without automatic retries. Upstream registry names win on discovery,
+  including disabled entries. Reload the dashboard after an upstream registry change.
+- `GET /api/nodes` adds `placement` and preserves each client node's original
+  `owner` and `owner_label`. `client.lineage` lists frontend instances from here
+  toward the robot. `label` is for display. Use the same `host_id` (default hostname)
+  for every frontend on a machine, distinct across machines. `robot` is reserved.
+
+### Dependency checks
+
+An edge runs from a consumer to a provider it needs. The registry checks for
+cycles among nodes and separately among hosts, including forwarding links.
+For example, A → B → C is an acyclic node chain. Placing A and C on the laptop
+and B on the workstation creates a host cycle. Adjacent frontends on one host
+are fine. A downstream addition cannot supply a missing upstream dependency.
+
+The robot checks its configured registry on load. Clients check the merged
+registry during discovery (409 for invalid dependencies). The HTTP proxy also
+rejects its own Via token or 16 incoming hops with 508. Direct robot requests
+can pass even if discovery fails. The dashboard uses the robot's `/api/estop`
+if it has no robot inventory.
+
+These checks cover declared edges and advertised hosts. They cannot infer
+undeclared runtime calls, aliases for one machine or transparent network hops.
+A transparent proxy such as erid contributes no logical node or client entry.
+
 ## Node registry (`nodes.yaml`)
 
 The default is packaged at `src/robot_utils/frontend/nodes.yaml`; `--config PATH` replaces it.
@@ -90,6 +139,7 @@ nodes:
 | `kind` | optional, default = `name` | what the node is (camera, swerve, ...) |
 | `port` | optional | a local instance's TCP port, used only while its socket doesn't exist (a node not on the `serve` helper), and as an "already up" check |
 | `host` | optional, with `port` | a node on another machine, reached through the frontend's own proxy |
+| `needs` | optional list | node names this node depends on, also used for boot warnings |
 | `enabled` | optional, default `true` | `false`: listed under "Planned", not polled, not e-stopped |
 | `start` | optional | `{module: ..., args: [...]}`: the landing page can start/stop this node (below). Local nodes only (no `host`) |
 

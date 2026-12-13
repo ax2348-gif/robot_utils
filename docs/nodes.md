@@ -83,6 +83,8 @@ planned for now (HTTP/2 over TLS would lift the limit).
 
 ## Design rules
 
+- **Keep node and host dependencies acyclic.** Declare providers in `needs`. A reply or a telemetry stream on a consumer-initiated request does not add a reverse dependency. Keep the robot core independent of optional offboard services. See [dependency checks](frontend.md#dependency-checks).
+
 - **One hardware-owner thread per node.** Only that thread calls the hardware library; the
   async web server never does, and never blocks its event loop. Owner → web handoff:
   `common.hub` (thread-safe, wakes the event loop, no polling).

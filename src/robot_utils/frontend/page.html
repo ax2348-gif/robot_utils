@@ -183,6 +183,7 @@
     </button>
   </header>
   <section id="estop-result" aria-live="assertive"></section>
+  <p id="empty" role="status">Loading node list…</p>
   <section id="locks" aria-live="polite" data-panel="locks" data-role="control">
     <div id="lock-list"></div>
     <div id="lock-ctl">
@@ -221,7 +222,7 @@
       </div>
     </div>
   </section>
-  <section id="grid" class="ru-body" aria-live="polite" data-panel="nodes" data-role="telemetry"><p id="empty">Loading node list…</p></section>
+  <section id="grid" class="ru-body" aria-live="polite" data-panel="nodes" data-role="telemetry"></section>
   <p id="planned"></p>
   <section id="tools-section" hidden data-panel="tools" data-role="control">
     <h2>Tools</h2>
@@ -312,7 +313,7 @@ function row(dl, label, value, cls) {
 function render(n) {
   const ui = n.ui, m = n.meta || {}, s = n.state || {};
   ui.title.textContent = m.title || n.cfg.name;
-  const kindBits = [m.kind || n.cfg.kind, m.version && "v" + m.version,
+  const kindBits = [n.cfg.owner_label || n.cfg.placement, m.kind || n.cfg.kind, m.version && "v" + m.version,
                     n.cfg.host ? n.cfg.host + ":" + n.cfg.port : "/nodes/" + n.cfg.name + "/"];
   ui.kind.textContent = kindBits.filter(Boolean).join(" · ");
   const latched = !!(n.up && s.estop && s.estop.latched);
@@ -556,7 +557,20 @@ async function estopAll() {
   const box = document.getElementById("estop-result");
   box.className = "show bad";
   box.replaceChildren(h("h2", { textContent: "E-STOP sent…" }));
-  const targets = nodes.slice();
+  const targets = nodes.filter(n => n.cfg.placement !== "client");
+  // Discovery may still be loading or rejected. The robot has its own registry.
+  if (!targets.length) {
+    let confirmed = false;
+    try {
+      const r = await fetchJson("api/estop", { method: "POST" }, 4000);
+      confirmed = r.ok && r.body?.ok === true;
+    } catch (_) { /* leave unconfirmed */ }
+    box.className = "show " + (confirmed ? "good" : "bad");
+    box.replaceChildren(h("h2", { textContent: confirmed
+      ? "Robot frontend confirmed E-STOP on all actuated nodes."
+      : "E-STOP NOT CONFIRMED. Stop the robot another way!" }));
+    return;
+  }
   const results = await Promise.all(targets.map(estopOne));
   const attempted = results.filter(r => r.status !== "skipped");
   const latched = attempted.filter(r => r.status === "latched").length;
@@ -586,13 +600,26 @@ async function start() {
   document.getElementById("restart").addEventListener("click", restartFrontend);
   let cfg;
   for (;;) {
+    let detail = "";
     try {
       const r = await fetchJson("api/nodes", {}, 3000);
-      if (r.ok && r.body && Array.isArray(r.body.nodes)) { cfg = r.body.nodes; break; }
+      if (typeof r.body?.detail === "string") detail = r.body.detail;
+      if (r.ok && r.body && Array.isArray(r.body.nodes)) {
+        cfg = r.body.nodes;
+        if (r.body.client) {
+          const {lineage, conflicts} = r.body.client;
+          document.getElementById("where").textContent = location.host + " · " +
+            [...lineage.map(h => h.label), lineage.at(-1).upstream].join(" → ") +
+            (conflicts.length ? " · upstream owns " + conflicts.join(", ") : "");
+          document.getElementById("restart").textContent = "Restart upstream frontend";
+        }
+        break;
+      }
     } catch (_) { /* retry */ }
-    document.getElementById("empty").textContent = "Cannot load the node list from this frontend; retrying…";
+    document.getElementById("empty").textContent = (detail || "Cannot load the node list.") + " Retrying…";
     await new Promise(res => setTimeout(res, 2000));
   }
+  document.getElementById("empty").remove();
   const grid = document.getElementById("grid");
   grid.replaceChildren();
   for (const c of cfg.filter(c => c.enabled !== false)) {

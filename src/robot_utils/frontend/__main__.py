@@ -19,11 +19,37 @@ from .config import ConfigError, load_config, load_remote_proxies
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m robot_utils.frontend", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--upstream", help="robot origin for a loopback-only client frontend (default port 8188)")
+    ap.add_argument("--client-config", help="optional YAML of client extensions and page overrides")
     ap.add_argument("--config", help="node registry YAML (default: the packaged nodes.yaml)")
     ap.add_argument("--no-observe", action="store_true",
                     help="don't run the access-log / connections / uplink observer (frontend/observe.py)")
     add_serve_args(ap, "frontend")
+    ap.set_defaults(host=None)
     args = ap.parse_args(argv)
+
+    if args.upstream is not None:
+        import httpx
+        import uvicorn
+        import yaml
+        from .client import create_client, load_registry
+        if args.config or args.uds or args.name != "frontend" or args.host not in (None, "127.0.0.1"):
+            ap.error("client mode uses --client-config and loopback TCP only")
+        port = args.port if args.port is not None else 8188
+        if not 1 <= port <= 65535:
+            ap.error("client port must be between 1 and 65535")
+        try:
+            app = create_client(args.upstream, load_registry(args.client_config), port=port)
+        except (OSError, ValueError, yaml.YAMLError, httpx.InvalidURL) as e:
+            print(f"invalid client configuration: {e}", file=sys.stderr)
+            return 2
+        uvicorn.run(app, host="127.0.0.1", port=port, proxy_headers=False)
+        return 0
+
+    if args.client_config:
+        ap.error("--client-config requires --upstream")
+    if args.host is None:
+        args.host = "0.0.0.0"
 
     try:
         nodes = load_config(args.config)

@@ -75,3 +75,13 @@ At six frames per second the simulated scene transferred about 117 kB per
 frame including about 1.8 kB of extra metadata, versus 576 kB for full RGB-D.
 The simulation host spent about 34 ms of CPU time on a two-tag frame in a
 standalone timing run. Less than 1 ms was fusion. Robot CPU headroom remains unmeasured.
+
+## 2026-12-13 · Client frontend
+
+The bench registry had 16 local entries. Only remote and ik_wbc declared
+dependencies. That graph passed both checks, but many runtime calls are
+implicit. The [client frontend](../frontend.md#client-frontend) preserves
+upstream ownership across hops. In simulation a second client could see
+both hands through the first client's overlay and read the original arm page.
+The arm page needed a duplicate JavaScript declaration fixed before it could run.
+No physical calibration or robot deployment in this test.

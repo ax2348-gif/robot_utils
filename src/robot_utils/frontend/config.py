@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
+from graphlib import CycleError, TopologicalSorter
 from importlib import resources
 from pathlib import Path
 
@@ -17,6 +19,28 @@ _MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 
 class ConfigError(ValueError):
     pass
+
+
+def validate_topology(needs: Mapping[str, Iterable[str]], hosts: Mapping[str, str],
+                      links: Iterable[tuple[str, str]] = ()) -> None:
+    """Edges point from consumer to provider. Grouping a DAG by host can create a cycle."""
+    nodes, machines = TopologicalSorter(), TopologicalSorter()
+    for name, providers in needs.items():
+        for provider in providers:
+            if provider not in needs:
+                raise ConfigError(f"{name!r} needs unknown node {provider!r}")
+            nodes.add(name, provider)
+            if hosts[name] != hosts[provider]:
+                machines.add(hosts[name], hosts[provider])
+    for client, parent in links:
+        if client != parent:
+            machines.add(client, parent)
+    for kind, graph in (("node", nodes), ("host", machines)):
+        try:
+            graph.prepare()
+        except CycleError as exc:
+            path = " -> ".join(reversed(exc.args[1]))
+            raise ConfigError(f"{kind} dependency cycle: {path}") from exc
 
 
 @dataclass(frozen=True)
@@ -115,6 +139,8 @@ def parse_config(data: object, source: str = "<config>") -> list[NodeEntry]:
         unknown = [x for x in n.needs if x not in seen]
         if unknown:
             raise ConfigError(f"{source}: node {n.name!r} needs {unknown}, which are not in the registry")
+    validate_topology({n.name: n.needs for n in nodes}, {n.name: n.host or "robot" for n in nodes},
+                      (("robot", n.host) for n in nodes if n.host))
     return nodes
 
 
