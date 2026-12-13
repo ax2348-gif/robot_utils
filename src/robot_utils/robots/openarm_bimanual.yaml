@@ -14,6 +14,7 @@
 # H = 1.313 m and the shoulder height 0.818 H = 1.074 m (from the upper arm alone H would be 1.18 m, from the forearm
 # 1.48 m: OpenArm's forearm is long for its upper arm; the sum is the rule's "shoulder to wrist"). The shoulder centre
 # lies in the plane of each arm's base_link (joint1's axis meets joint2's origin there), so base_link z = 1.074 m.
+# SUPERSEDED 2026-12-12 (frames below): z = 1.212 m from CAD (the arm mount on the MAXTube column), x from wall probes.
 # x = 0.12 m (the torso on the base's front half), y = +-0.03 m (where OpenArm's body places its arms relative to its
 # centre line; the shoulder centres then 0.306 m apart). For comparison OpenArm's own body on our base would put them
 # at 0.92 m: Enactic's own v2 example URDF mounts the arm base_links 0.697 m above openarm_body_link0, +-0.03 m. (Enactic's
@@ -29,16 +30,20 @@ description:
     frames:
       arm: null
       # x from the 2026-12-12 wall probes (preliminary: guarded touches against camera-measured wall planes, the pivot-
-      # calibrated camera; was 0.12 for both): the arms sit ~6 cm further back than described. y, z still nominal (z
-      # from CAD to come; y needs more approach angles)
+      # calibrated camera; was 0.12 for both): the arms sit ~6 cm further back than described. y still nominal (needs
+      # more approach angles).
+      # z from CAD (the owner, 2026-12-12; was 1.074): joint 1's axis passes through the centre of the arm mount
+      # (OpenArm Mount.stl: OpenArm holes at +-39 mm about it); the mount's top OpenArm hole centres are 3.5 in below the
+      # top of the 2x2x47 in MAXTube column, whose bottom edge is 1 in above the 2x1 frame's top (4.75 in: the 3 in
+      # wheel's axle is 3.25 in below it). 4.75 + 1 + 47 - 3.5 = 49.25 in = 1.25095 m, - 39 mm = 1.21195 m
       arm_left:
         parent: base
-        xyz: [0.057, 0.03, 1.074]
+        xyz: [0.057, 0.03, 1.212]
         rpy: [0.0, 0.0, 0.0]
         doc: left arm base (OpenArm base_link), its body-side mount; axes as base
       arm_right:
         parent: base
-        xyz: [0.063, -0.03, 1.074]
+        xyz: [0.063, -0.03, 1.212]
         rpy: [0.0, 0.0, 0.0]
         doc: right arm base (OpenArm base_link), its body-side mount; axes as base
     cameras:
@@ -62,7 +67,7 @@ description:
         source: procedural
         type: box
         parent: base_link
-        mount: {xyz: [0.12, 0.0, 1.074], rpy: [0.0, 0.0, 0.0]}  # centred on the shoulders: 0.984 .. 1.164 m
+        mount: {xyz: [0.12, 0.0, 1.212], rpy: [0.0, 0.0, 0.0]}  # centred on the shoulders: 1.122 .. 1.302 m (z with the arms, CAD)
         size: [0.15, 0.06, 0.18]                   # OpenArm's chest cover, about
         mass: 0.7                                  # ESTIMATE
         doc: shoulder block (OpenArm's chest cover, about); the arms' base_links on its sides
