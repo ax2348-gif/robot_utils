@@ -768,6 +768,30 @@ def test_encoder_offset_frozen_at_rest_followed_slowly_while_moving(rig):
     assert np.all(moved > 0.02) and np.all(moved < 1.2 * m["duration"] / ENC_OFFSET_TAU), moved
 
 
+def test_a_joint_at_its_stop_starts_a_move_without_a_refusal(rig):
+    """2026-12-12, the right arm at home: joint4 resting on its stop, output -0.09 deg, motor -0.01 deg. Servoing sent
+    the motor's own position first (the driver's last setpoint); as the move began the offset follower nudged the
+    offset, so the next setpoint landed a hair further outside the limit than that one: refused, a fault. Sends are
+    kept no further outside a limit than the last one, as the driver demands."""
+    from types import SimpleNamespace
+    n = engaged(rig).node
+    lo = n.kin.lo
+    q_mot = n.kin.lo.copy()
+    q_mot[1] -= 0.0002                                 # the motor a hair past joint2's lower stop
+    q_out = q_mot - 0.0014                             # the output further out still
+    n._enc_off = q_out - q_mot
+    n._sent_q = q_mot.copy()                           # what the driver was seeded with
+    later = q_mot.copy(); later[1] -= 0.0002           # a tick later the motor reads a hair further out
+    r = SimpleNamespace(q=q_out, q_mot=later)
+    n._enc_off = n._enc_off + 0.0003                   # and the follower has nudged the offset
+    sent = n._to_motor(q_out, r)                       # the command still at the start pose
+    assert sent[1] >= q_mot[1] - 1e-12                 # no further outside than the last setpoint
+    rig.sim._q_last = q_mot.copy()
+    rig.sim.send(sent, np.zeros(6), np.ones(6), np.ones(6), np.zeros(6), 0, 0, 1, 0, 0)   # the driver accepts it
+    inside = q_mot.copy(); inside[1] = lo[1] + 0.01    # moving in: the limit tightens to the real one again
+    assert n._to_motor(inside + n._enc_off, r)[1] >= lo[1] - 1e-12
+
+
 def test_driver_refusal_faults(rig):
     n = engaged(rig).node
     with pytest.raises(Exception):

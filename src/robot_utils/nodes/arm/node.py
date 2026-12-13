@@ -237,6 +237,7 @@ class ArmNode(JointStream, ArmRequests):
         self._goal_pose: Optional[pin.SE3] = None
         self._tau_s = np.zeros(N)                # the stiction boost sent this tick (Nm per joint)
         self._enc_off = None                     # output - motor encoder per joint (measured at engage; slow, moving only)
+        self._sent_q = None                      # the last arm setpoint sent (motor frame): the driver's limit rule
         self._tau_r = np.zeros(N)                # the ripple compensation sent this tick (Nm per joint)
         self._g = {"tau_est": math.nan, "force": math.nan, "demand": math.nan, "ff": 0.0, "limiting": False, "tau_g": None}
         self._thread: Optional[threading.Thread] = None
@@ -698,6 +699,7 @@ class ArmNode(JointStream, ArmRequests):
         the command is ever replaced by where the arm is (call under _lock, control thread)."""
         self.q_cmd = r.q.copy()                  # the output frame
         self._enc_off = np.clip(r.q - r.q_mot, -ENC_MISMATCH_ENABLE, ENC_MISMATCH_ENABLE)   # the first send: q_mot
+        self._sent_q = r.q_mot.copy()            # what the driver is seeded with below
         self.v_cmd = np.asarray(v, float).copy()
         self.hold_q = None
         self.bus.seed(self._to_motor(self.q_cmd, r))
@@ -714,10 +716,14 @@ class ArmNode(JointStream, ArmRequests):
 
     def _to_motor(self, q_cmd: np.ndarray, r) -> np.ndarray:
         """An output-frame command in the motor encoders' frame (what each MIT loop servos on), kept within the
-        joint limits widened to where the motor is (the driver refuses a setpoint past a limit)."""
+        joint limits widened only to the last setpoint sent: the driver refuses a setpoint further outside a limit than
+        its last one (2026-12-12: a joint resting at its stop, home's joint4 at 0 deg, its output reading jittering
+        0.01 deg further out, was refused at the first tick of a move when this widened to the motor's reading)."""
         off = self._enc_off if self._enc_off is not None else np.zeros(N)
-        lo, hi = np.minimum(self.kin.lo, r.q_mot), np.maximum(self.kin.hi, r.q_mot)
-        return np.clip(q_cmd - off, lo, hi)
+        last = self._sent_q if self._sent_q is not None else r.q_mot
+        lo, hi = np.minimum(self.kin.lo, last), np.maximum(self.kin.hi, last)
+        self._sent_q = np.clip(q_cmd - off, lo, hi)
+        return self._sent_q.copy()
 
     def _command_step(self, q_goal: np.ndarray) -> None:
         """Move q_cmd one tick toward the (literal) goal (call under _lock): at most the joint speed
