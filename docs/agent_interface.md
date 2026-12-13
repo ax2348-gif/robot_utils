@@ -1,5 +1,10 @@
 # Agent MoMa node (`agent_interface`)
 
+Through the [workstation proxy](client.md#agent-moma), check `GET meta` for
+`workstation.paths`. The proxy can supply `recording/` and `observations/` tools
+at this same node. Its guide and OpenAPI list the active tools. The robot service
+runs independently and a recording can outlive the agent session.
+
 Started on 2026-11-11 as a copy of agent_nav (docs/agent_nav.md, now frozen). The plan is
 docs/plans/agent_node_v1.md. On top of agent_nav's design (below):
 

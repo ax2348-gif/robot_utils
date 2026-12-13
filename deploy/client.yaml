@@ -1,5 +1,6 @@
 # Optional additive client registry for python -m robot_utils.frontend --upstream URL
 label: laptop
+agent_overlay: hand_view  # Add observation and recording handlers to Agent MoMa
 recording:
   directory: ../.client
   reserve_mb: 2048
@@ -14,6 +15,6 @@ client_nodes:
     # fits: [left_gripper.json, right_gripper.json]  # relative to this file
   # - {name: arm_estimator, kind: loopback, port: 8190, needs: [hand_view]}  # independently served on this computer
 
-# Only HTML navigation to the node root is redirected. Omit to retain the upstream page.
+# Stack the local marker view on its source tile. The upstream APIs stay available.
 pages:
   3d_perception: hand_view

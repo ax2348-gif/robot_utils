@@ -35,6 +35,8 @@ def test_extension_and_page_do_not_take_over_node_api():
         assert req.url.host == "robot.invalid"
         if req.url.path == "/api/nodes":
             return inventory("3d_perception", "arm_left")
+        if req.url.path == "/nodes/3d_perception/openapi.json":
+            return httpx.Response(200, json={"paths": {"/frame": {"get": {}}}})
         if req.url.path == "/nodes/3d_perception/frame":
             assert req.url.params["marker_input"] == "true"
             assert req.url.params["depth"] == "false"
@@ -54,13 +56,20 @@ def test_extension_and_page_do_not_take_over_node_api():
         path = "/nodes/3d_perception/"
         html = {"accept": "text/html,application/xhtml+xml"}
         r = c.get(path+"?grid=1", headers=html)
-        assert r.status_code == 307 and r.headers["location"] == "/nodes/hand_view/?grid=1"
+        assert r.status_code == 200 and "Local markers" in r.text
+        assert '<base href="/nodes/hand_view/">' in r.text
+        assert 'RU.stream("../3d_perception/overlays/hand_view/stream?' in r.text
+        assert c.get(path+"?view=robot", headers=html).json()["path"] == path
+        assert body["client"]["overlays"][0]["target"] == "3d_perception"
+        assert "hand_view" not in body["nodes"][0].get("needs", [])
+        assert c.get(path+"overlays/hand_view/fiducials").json()["seq"] == 3
+        assert "/overlays/hand_view/frame" in c.get(path+"openapi.json").json()["paths"]
         assert c.get(path).json()["path"] == path
         assert c.get(path+"state", headers=html).json()["path"] == path+"state"
         assert c.post(path, headers=html).json()["method"] == "POST"
         assert c.get(path+"fiducials").json()["path"] == path+"fiducials"
         assert c.get("/nodes/hand_view").headers["location"] == "/nodes/hand_view/"
-        assert "Local overlays" in c.get("/nodes/hand_view/").text
+        assert c.get("/nodes/hand_view/").headers["location"] == path
         meta = c.get("/nodes/hand_view/meta").json()
         assert meta["name"] == "hand_view" and meta["kind"] == "marker_overlay" and not meta["actuated"]
         assert "/stream" in c.get("/nodes/hand_view/openapi.json").json()["paths"]
@@ -212,13 +221,21 @@ def test_validate_nodes_and_hosts_independently():
 
 
 def test_chain_preserves_ownership_and_rejects_return_to_host():
-    with client(lambda req: inventory("3d_perception"), host_id="laptop",
-                label="vision", client_nodes=[OVERLAY]) as first:
+    def robot(req):
+        if req.url.path == "/api/nodes":
+            return inventory("3d_perception")
+        return httpx.Response(200, json={"paths": {}})
+
+    with client(robot, host_id="laptop",
+                label="vision", client_nodes=[OVERLAY], pages={"3d_perception": "hand_view"}) as first:
         parent = first.get("/api/nodes").json()
     assert parent["nodes"][-1]["needs"] == ["3d_perception"]
     with client(lambda req: httpx.Response(200, json=parent), host_id="laptop", label="viewer") as second:
         same = second.get("/api/nodes").json()
     assert same["nodes"] == parent["nodes"]
+    assert parent["client"]["overlays"][0]["target"] == "3d_perception"
+    assert same["client"]["lineage"][1]["overlays"] == parent["client"]["overlays"]
+    assert "needs" not in parent["nodes"][0]
     assert same["nodes"][-1]["owner"] == parent["client"]["id"]
     assert [h["label"] for h in same["client"]["lineage"]] == ["viewer", "vision"]
     with client(lambda req: httpx.Response(200, json=same), host_id="desk",
@@ -258,3 +275,28 @@ def test_http_loop_stops_without_discovery():
         assert c.post("/nodes/arm/goal", json={"seq": 1}).status_code == 508
         assert c.get("/time", headers={"via": ", ".join(["1.1 upstream"] * 16)}).status_code == 508
     assert len(calls) == 2
+
+
+def test_marker_namespace_is_additive_and_failed_discovery_disables_it():
+    schema = {"paths": {}}
+    path = "/nodes/3d_perception/overlays/hand_view/"
+
+    def upstream(req):
+        if req.url.path == "/api/nodes":
+            return inventory("3d_perception")
+        if req.url.path.endswith("openapi.json"):
+            return httpx.Response(200, json=schema)
+        return httpx.Response(200, json={"original": True})
+
+    with client(upstream, client_nodes=[OVERLAY], pages={"3d_perception": "hand_view"}) as c:
+        assert c.get(path+"shared").json()["streams"] == []
+        assert c.get(path+"other").json()["original"]
+        assert c.post(path+"shared").json()["original"]
+        schema["paths"]["/overlays/{provider}/shared"] = {"get": {}}
+        result = c.get("/api/nodes").json()["client"]
+        assert result["overlays"] == []
+        assert "upstream owns" in result["overlay_errors"]["3d_perception"]
+        assert c.get(path+"shared").json()["original"]
+        schema.clear()
+        assert c.get("/api/nodes").json()["client"]["overlays"] == []
+        assert c.get(path+"shared").json()["original"]

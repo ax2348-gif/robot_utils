@@ -146,3 +146,103 @@ def test_credentialed_and_different_queries_stay_separate(tmp_path):
         assert c.get(path).headers["X-Source"] == "direct"
         assert c.get(path+"?batch_ms=50", headers={"authorization": "secret"}).headers["X-Source"] == "secret"
         assert "X-Source" not in c.get(path+"?batch_ms=50").headers
+
+
+def test_agent_overlay_shares_recorder_and_preserves_robot_api(tmp_path):
+    calls = []
+    agent = "/nodes/agent_interface/"
+    node = "/nodes/recorder/"
+    registry = {"nodes": [{"name": "3d_perception"}, {"name": "agent_interface", "needs": ["3d_perception"]},
+                          {"name": "arm_left"}, {"name": "camera"}]}
+
+    def serve(req):
+        path = req.url.path
+        calls.append((req.method, path))
+        assert "overlays/" not in path and "/recording/" not in path and "/observations/" not in path
+        if path == "/api/nodes":
+            return httpx.Response(200, json=registry)
+        if path == agent + "guide.md":
+            return httpx.Response(200, text="Original guide")
+        if path.endswith("/openapi.json"):
+            return httpx.Response(200, json={"paths": {"/look": {"post": {}}}, "info": {"title": "Robot"}})
+        if path.endswith("/stream"):
+            return httpx.Response(200, stream=Frames())
+        if path == agent + "look":
+            return httpx.Response(409, json={"detail": "upstream"})
+        return httpx.Response(200, json={})
+
+    config = Registry(recording=Settings(directory=tmp_path, telemetry=("arm_left/stream",)),
+                      client_nodes=[{"name": "hand_view", "kind": "marker_overlay"}],
+                      pages={"3d_perception": "hand_view"}, agent_overlay="hand_view")
+    with TestClient(create_client(ORIGIN, config, transport=httpx.MockTransport(serve)), base_url=LOCAL) as c:
+        assert c.post(agent+"look").status_code == 409
+        assert calls == [("POST", agent+"look")]
+        assert c.get(agent+"recording/state").json()["state"] == "idle"
+        assert calls[1] == ("GET", "/api/nodes")
+        assert {path for method, path in calls[2:]} == {
+            agent+"openapi.json", "/nodes/3d_perception/openapi.json"}
+        body = c.get("/api/nodes").json()
+        assert body["client"]["recording"] == node
+        assert body["nodes"][1]["needs"] == ["3d_perception"]
+        assert body["nodes"][-2]["needs"] == ["arm_left", "camera"]
+        assert [v["target"] for v in body["client"]["overlays"]] == ["3d_perception", "agent_interface"]
+        assert not c.get(node+"meta").json()["actuated"]
+        guide = c.get(agent+"guide.md").text
+        assert "Original guide" in guide and "/observations/window" in guide
+        paths = c.get(agent+"openapi.json").json()["paths"]
+        assert "/look" in paths and "/observations/stream" in paths
+        ids = [op["operationId"] for path in paths.values() for op in path.values() if "operationId" in op]
+        assert len(ids) == len(set(ids)) == 10
+        assert "202" in paths["/recording/start"]["post"]["responses"]
+        assert len(c.get(agent+"meta").json()["workstation"]["paths"]) == 10
+        assert c.get(agent+"observations/frame.jpg").status_code == 404
+        assert c.post(agent+"recording/start", json={"task":"x"}, headers={"origin":"https://bad.invalid"}).status_code == 403
+        assert c.post(agent+"recording/start", json={"task":"x", "color":1}).status_code == 422
+        started = c.post(agent+"recording/start", json={"task":"x", "color":True})
+        assert started.status_code == 202
+        key = started.json()["id"]
+        assert wait(c, "recording")["id"] == key == c.get(node+"state").json()["id"]
+        assert c.get(agent+"observations/frame.jpg").content == b"image"
+        data = c.get(agent+"observations/window/arm_left").content
+        assert RecordReader().feed(data)[0][1] == b"image"
+        assert len([url for method, url in calls if url.endswith("/stream")]) == 2
+        assert c.post(agent+"recording/stop", json={"id":key}).json()["state"] == "stopped"
+        assert c.get(node+"browse/api/library").json()["items"][0]["key"] == key
+        assert calls.count(("POST", agent+"look")) == 1
+
+
+def test_upstream_recorder_collision_keeps_local_alias(tmp_path):
+    def serve(req):
+        if req.url.path == "/api/nodes":
+            return httpx.Response(200, json={"nodes":[{"name":"recorder"},{"name":"agent_interface"},
+                                                      {"name":"3d_perception"}]})
+        return httpx.Response(200, json={"upstream": True})
+
+    config = Registry(recording=Settings(directory=tmp_path), agent_overlay="hand_view",
+                      client_nodes=[{"name": "hand_view", "kind": "marker_overlay"}])
+    with TestClient(create_client(ORIGIN, config, transport=httpx.MockTransport(serve)), base_url=LOCAL) as c:
+        registry = c.get("/api/nodes").json()
+        assert registry["client"]["recording"] == "/local/"
+        assert registry["client"]["overlays"] == []
+        assert c.get("/nodes/recorder/state").json()["upstream"]
+        assert c.get("/nodes/agent_interface/meta").json() == {"upstream": True}
+        assert c.get("/local/state").json()["state"] == "idle"
+
+
+@pytest.mark.parametrize("existing", ["/recording/start", "/observations/window/arm_left",
+                                      "/observations/window/{stream}"])
+def test_agent_api_collisions_preserve_original_handler(tmp_path, existing):
+    def serve(req):
+        if req.url.path == "/api/nodes":
+            return httpx.Response(200, json={"nodes": [{"name":"agent_interface"}, {"name":"3d_perception"}]})
+        if req.url.path.endswith("openapi.json"):
+            return httpx.Response(200, json={"paths": {existing: {}}})
+        return httpx.Response(200, json={"original": True})
+
+    config = Registry(recording=Settings(directory=tmp_path), agent_overlay="hand_view",
+                      client_nodes=[{"name": "hand_view", "kind": "marker_overlay"}])
+    with TestClient(create_client(ORIGIN, config, transport=httpx.MockTransport(serve)), base_url=LOCAL) as c:
+        result = c.get("/api/nodes").json()["client"]
+        assert result["overlay_errors"]["agent_interface"] == "upstream owns " + existing
+        assert c.post("/nodes/agent_interface/recording/start", json={"task": "check"}).json()["original"]
+        assert c.get("/local/state").json()["state"] == "idle"

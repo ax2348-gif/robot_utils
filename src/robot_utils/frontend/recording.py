@@ -50,14 +50,14 @@ class Settings(BaseModel):
         return out
 
 
-class Start(BaseModel):
+class RecordingStart(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     task: str = Field(min_length=1, max_length=140, pattern=r"^[^<>\x00-\x1f]+$")
     color: bool = Field(False, strict=True, description="Explicitly save the head camera MJPEG stream.")
     duration_s: float | None = Field(None, gt=0, le=86400, allow_inf_nan=False)
 
 
-class Stop(BaseModel):
+class RecordingStop(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(min_length=1, description="Current ID from /state. An old tab cannot stop a newer capture.")
 
@@ -124,7 +124,7 @@ class Recorder:
                     streams=stats.get("streams", {}), bytes=stats.get("bytes", 0), free_mb=self.space(),
                     directory=str(self.path), feeds=self.streams.stats(), telemetry=self.settings.telemetry)
 
-    async def start(self, body: Start):
+    async def start(self, body: RecordingStart):
         if self.active:
             raise HTTPException(409, "A recording is already active on this proxy.")
         if self.space() <= self.settings.reserve_mb:
@@ -200,12 +200,16 @@ class Recorder:
 
 
 def create_recorder(rec):
-    app = FastAPI(title="Local recording")
-    add_page_routes(app, node_meta("recorder", "Local recording", "1", "recorder", actuated=False))
+    app = FastAPI(title="Recorder & playback")
+    add_page_routes(app, node_meta("recorder", "Recorder & playback", "1", "recorder", actuated=False))
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def home():
         return Path(__file__).with_name("recorder.html").read_text()
+
+    @app.get("/health")
+    async def health():
+        return {"ok": True}
 
     @app.get("/connection")
     async def connection():
@@ -242,12 +246,23 @@ def create_recorder(rec):
     async def state():
         return rec.state()
 
+    @app.get("/events")
+    async def events():
+        from fastapi.responses import StreamingResponse
+
+        async def stream():
+            while True:
+                yield "data: " + json.dumps(rec.state(), default=lambda x: x.model_dump()) + "\n\n"
+                await asyncio.sleep(1)
+
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
     @app.post("/start", status_code=202)
-    async def start(body: Start):
+    async def start(body: RecordingStart):
         return await rec.start(body)
 
     @app.post("/stop")
-    async def stop(body: Stop):
+    async def stop(body: RecordingStop):
         if not rec.session or rec.session.dir.name != body.id:
             raise HTTPException(409, "Recording ID does not match. Refresh /state.")
         await rec.stop("requested")

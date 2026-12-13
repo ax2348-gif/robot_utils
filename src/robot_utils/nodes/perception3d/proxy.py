@@ -209,11 +209,20 @@ def create_app(upstream: str, *, fits=None, overlays: dict[str, Overlay] | None 
     def process(h, p):
         return annotate(h, p, fits or {}, overlays or {})
 
-    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    async def page():
+    def page_html(marker=None, source_name=None):
         html = PAGE.replace('<script src="../../themes/theme.js"></script>', '')
-        html = html.replace('3D perception <span', 'Local overlays · read only <span')
-        html = html.replace('<title>3D perception', '<title>Local perception overlays')
+        if marker:
+            source = f"/nodes/{source_name}/"
+            html = html.replace("<head>", f'<head><base href="/nodes/{marker}/">', 1)
+            # RU.url always resolves against the document base, even for a leading slash.
+            html = html.replace('RU.stream("stream?', f'RU.stream("../{source_name}/overlays/{marker}/stream?')
+            html = html.replace("3D perception <span", '3D perception <span class="ru-pill">Local markers</span> <span')
+            html = html.replace('href="docs">API docs</a>',
+                                f'href="{source}?view=robot">Robot depth &amp; settings</a>'
+                                f'<a class="ru-muted" href="{source}docs">API docs</a>')
+        else:
+            html = html.replace('3D perception <span', 'Local overlays · read only <span')
+            html = html.replace('<title>3D perception', '<title>Local perception overlays')
         html = html.replace('<b>Timing</b>', '<b>Upstream timing</b>')
         html = html.replace('<b>Inputs</b>', '<b>Upstream inputs</b>')
         html = html.replace("(settings are the node's: they apply to every client)", "(upstream settings)")
@@ -224,6 +233,12 @@ def create_app(upstream: str, *, fits=None, overlays: dict[str, Overlay] | None 
             html = html.replace("</style>", "#depthControls,#bar,#bar+.ru-row{display:none}</style>")
             html = html.replace("hover the image for depth and the 3D point (colour camera frame)", "Colour only")
         return html
+
+    app.state.page = page_html
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    async def page():
+        return page_html()
 
     # Only known GETs. Never relay local cookies, credentials or control requests.
     @app.get("/health")

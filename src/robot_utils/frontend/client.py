@@ -1,6 +1,7 @@
 """Loopback client frontend. The upstream owns the robot registry and service lifecycle."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from socket import gethostname
@@ -14,6 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .node_overlays import check_api, create_agent_tools, extend_document, marker_schema
 from .app import load_page
 from .feeds import Streams
 from .recording import Recorder, Settings, create_recorder
@@ -53,6 +55,7 @@ class Service(BaseModel):
 class Registry(BaseModel):
     model_config = ConfigDict(extra="forbid")
     recording: Settings | None = None
+    agent_overlay: Name | None = None
     label: Name | None = None
     host_id: Name = Field(default_factory=gethostname)
     client_nodes: list[Annotated[Overlay | Service, Field(discriminator="kind")]] = Field(default_factory=list)
@@ -62,11 +65,16 @@ class Registry(BaseModel):
     def validate_names(self):
         packaged = load_config()
         reserved = {n.name for n in packaged} | {n.node_kind for n in packaged} | {"arm_left", "arm_right", "sim", "remote"}
+        if self.recording:
+            reserved.add("recorder")
         names = set()
         for node in self.client_nodes:
             if node.name in reserved or node.name in names:
                 raise ValueError(f"reserved or duplicate client node {node.name!r}")
             names.add(node.name)
+        if self.agent_overlay and (not self.recording or not any(
+                isinstance(n, Overlay) and n.name == self.agent_overlay for n in self.client_nodes)):
+            raise ValueError("agent_overlay needs recording and a configured marker overlay")
         if self.host_id == "robot":
             raise ValueError("host_id 'robot' is reserved for the upstream robot")
         for node in self.client_nodes:
@@ -212,6 +220,13 @@ def _validate_registry(entries, lineage):
         else:
             hosts[name] = entry.get("host") or "robot"
             links.append(("robot", hosts[name]))
+    # A composed view consumes the original and its local providers. The original
+    # never depends on the view. Views are sinks of data, never node providers.
+    for hop in lineage:
+        for index, view in enumerate(hop.get("overlays", [])):
+            key = (hop["id"], index)
+            hosts[key] = hop["host_id"]
+            needs[key] = [view["target"], *view["needs"]]
     validate_topology(needs, hosts, links)
 
 
@@ -232,17 +247,23 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
             raise ValueError("a loopback service cannot point to the client or upstream")
     page = load_page()
     recorder = Recorder(config.recording, str(robot).rstrip("/")) if config.recording else None
+    recorder_app = create_recorder(recorder) if recorder else None
+    agent = create_agent_tools(recorder_app, children[config.agent_overlay]) if config.agent_overlay else None
+    agent_schema = agent.openapi() if agent else None
+    markers = {source: target for source, target in config.pages.items()
+               if target in children and nodes[target].source == source}
+    marker_docs = {source: marker_schema(children[target], f"/overlays/{target}")
+                   for source, target in markers.items()}
+    schemas = dict(marker_docs)
+    if agent:
+        schemas["agent_interface"] = agent_schema
+    agent_routes = [r for r in agent.routes if r.path in agent_schema["paths"]] if agent else []
+    local_names = set(nodes)
     if recorder:
-        page = page.replace('<span id="where">', '<a id="capture" href="/local/">Recorder &amp; playback</a> · <span id="where">')
-        page = page.replace('</body>', """<script>
-        (function pollRecorder(){
-          fetch('/local/state',{cache:'no-store'}).then(r=>r.json()).then(s=>{
-            const a=document.getElementById('capture');
-            a.textContent=s.active ? '● '+s.state+' · '+(s.options.color?'camera + telemetry':'telemetry')+' · '+Math.floor(s.elapsed_s)+'s' : 'Recorder & playback';
-            a.style.color=s.active?'var(--stop)':'';
-          }).catch(()=>{}).finally(()=>setTimeout(pollRecorder,2000));
-        })();
-        </script></body>""")
+        local_names.add("recorder")
+        page = page.replace('<!-- workstation recorder -->',
+                            '<a id="capture" href="/nodes/recorder/">Recorder &amp; playback</a> · ')
+
     instance = uuid4().hex
     label = config.label or f"client-{port or instance[:6]}"
 
@@ -268,8 +289,10 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
     app.add_middleware(LocalBoundary, via=app.state.via)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     remote_names = None
+    active_views = set()
     if recorder:
-        app.mount("/local", create_recorder(recorder))
+        # Old links and scripts remain usable, including offline playback.
+        app.mount("/local", recorder_app)
 
         @app.get("/local")
         async def local_redirect():
@@ -284,7 +307,7 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
         return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
     async def discover(req):
-        nonlocal remote_names
+        nonlocal remote_names, active_views
         url = _url(robot, b"/api/nodes", req.scope["query_string"] if req.url.path == "/api/nodes" else b"")
         # Fetch an unconditional JSON snapshot, never a partial or compressed cached variant.
         headers = [(k, v) for k, v in _forward_headers(req, robot)
@@ -301,20 +324,45 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
             if not isinstance(entries, list) or not isinstance(lineage, list):
                 raise ValueError("invalid registry")
             if len(lineage) >= 16 or any(hop["id"] == instance for hop in lineage):
+                remote_names = None
                 return JSONResponse({"detail": "cyclic frontend lineage"}, 508)
             upstream_names = {item["name"] for item in entries}
             for item in entries:
                 item.setdefault("placement", "robot")
             # An upstream dependency must never be satisfied by a downstream addition.
             _validate_registry(entries, lineage)
+            enabled = {e["name"] for e in entries if e.get("enabled", True)}
+            conflicts = upstream_names & local_names
+            views = []
+            if recorder and "recorder" not in conflicts:
+                # Playback works even if some or all live inputs are absent.
+                inputs = {"description", "camera", *(s.split("/")[0] for s in config.recording.telemetry)}
+                entry = NodeEntry(name="recorder", kind="recorder", needs=tuple(sorted(inputs & upstream_names)))
+                entries.append(dict(entry.as_dict(), placement="client", owner=instance, owner_label=label))
             for name, n in nodes.items():
-                if name not in upstream_names:
+                if name not in conflicts:
                     entries.append(dict(NodeEntry(name=name, kind=n.kind, needs=n.needs).as_dict(),
                                         placement="client", owner=instance, owner_label=label))
-            here = {"id": instance, "label": label, "host_id": config.host_id,
-                    "upstream": str(robot).rstrip("/"), "conflicts": sorted(upstream_names & nodes.keys())}
+            for source, target in config.pages.items():
+                if source in enabled and target not in conflicts:
+                    views.append(dict(target=source, provider=target, needs=[target],
+                                      label="Local markers" if source in markers else target))
+            if agent and "agent_interface" in enabled and not conflicts.intersection({"recorder", config.agent_overlay}):
+                views.append(dict(target="agent_interface", needs=["recorder", config.agent_overlay],
+                                  label="Recording & observations"))
+            here = {"id": instance, "label": label, "host_id": config.host_id, "overlays": views,
+                    "upstream": str(robot).rstrip("/"), "conflicts": sorted(conflicts)}
             lineage = [here, *lineage]
             _validate_registry(entries, lineage)
+            # Verify additions only after both dependency graphs pass. Never make
+            # controls wait for this check. A failed check disables just that layer.
+            checks = {v["target"]: check_api(app.state.http,
+                      robot.copy_with(path=f"/nodes/{v['target']}/openapi.json"), headers, schemas[v["target"]])
+                      for v in views if v["target"] in schemas}
+            results = await asyncio.gather(*checks.values())
+            errors = {key: reason for key, reason in zip(checks, results) if reason}
+            here["overlay_errors"] = errors
+            views[:] = [v for v in views if v["target"] not in errors]
         except ConfigError as exc:
             remote_names = None
             return JSONResponse({"detail": str(exc)}, 409)
@@ -324,37 +372,75 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
         finally:
             await r.aclose()
         remote_names = upstream_names
+        active_views = {v["target"] for v in views}
         registry["client"] = dict(here, lineage=lineage)
         if recorder:
-            registry["client"]["recording"] = "/local/"
+            registry["client"]["recording"] = "/local/" if "recorder" in upstream_names else "/nodes/recorder/"
         return JSONResponse(registry, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/nodes")
     async def registry(request: Request):
         return await discover(request)
 
-    # Only local names and optional page redirects need an inventory. Remote control paths
+    # Only local names and overlay requests need an inventory. Remote control paths
     # never depend on discovery, a local service, a health probe or an overlay calculation.
     @app.api_route("/{path:path}", methods=METHODS)
     async def route(path: str, request: Request):
         parts = path.split("/", 2)
         name = parts[1] if len(parts) > 1 and parts[0] == "nodes" else None
-        target = config.pages.get(name) if (request.method == "GET" and path == f"nodes/{name}/"
-                                            and "text/html" in request.headers.get("accept", "")) else None
-        if (name in nodes or target) and remote_names is None:
+        subpath = parts[2] if len(parts) == 3 else None
+        html = request.method == "GET" and subpath == "" and "text/html" in request.headers.get("accept", "")
+        target = config.pages.get(name) if html else None
+        is_agent = agent is not None and name == "agent_interface"
+        marker = markers.get(name)
+        document = request.method == "GET" and (
+            ((marker or is_agent) and subpath in ("openapi.json", "meta"))
+            or (is_agent and subpath in ("", "guide.md")))
+        agent_tool = is_agent and subpath and any(
+            request.method in r.methods and r.path_regex.fullmatch("/" + subpath) for r in agent_routes)
+        marker_tool = (marker and request.method == "GET" and subpath
+                       and "/" + subpath in marker_docs[name]["paths"])
+        if (name in local_names or target or agent_tool or marker_tool or document) and remote_names is None:
             failed = await discover(request)
             if failed.status_code != 200:
                 return failed
         raw = request.scope.get("raw_path", request.url.path.encode())
         query = request.scope["query_string"]
         suffix = "?" + query.decode("ascii") if query else ""
-        if target and name in remote_names and target not in remote_names:
-            return RedirectResponse(f"/nodes/{target}/" + suffix, status_code=307)
-        if name in nodes and name not in remote_names:
+        if name in active_views and remote_names is not None:
+            if agent_tool:
+                return MountedResponse(agent, "/nodes/agent_interface")
+            if marker_tool:
+                return MountedResponse(children[marker], f"/nodes/{name}/overlays/{marker}")
+            if document:
+                # Never transform a controller reply or an upstream error.
+                url = _url(robot, raw, query)
+                headers = [(k, v) for k, v in _forward_headers(request, robot)
+                           if k.lower() in {b"cookie", b"authorization", b"x-operator", b"user-agent", b"via", b"accept"}]
+                req = httpx.Request("GET", url, headers=headers, extensions={"timeout": httpx.Timeout(8).as_dict()})
+                r = await app.state.http.send(req, stream=True)
+                if r.status_code != 200:
+                    return _response(r)
+                try:
+                    await r.aread()
+                    return extend_document(subpath, r, schemas[name], agent=is_agent)
+                finally:
+                    await r.aclose()
+            if target and marker and request.query_params.get("view") != "robot":
+                return HTMLResponse(children[target].state.page(marker, name),
+                                    headers={"Cache-Control": "no-store"})
+            if target and not marker:
+                return RedirectResponse(f"/nodes/{target}/" + suffix, status_code=307)
+        if name in local_names and name not in remote_names:
             prefix = f"/nodes/{name}"
             if len(parts) == 2:
                 return RedirectResponse(prefix+"/" + suffix, status_code=307)
+            if name == "recorder":
+                return MountedResponse(recorder_app, prefix)
             if name in children:
+                source = nodes[name].source
+                if subpath == "" and request.method == "GET" and markers.get(source) == name and source in active_views:
+                    return RedirectResponse(f"/nodes/{source}/" + suffix)
                 return MountedResponse(children[name], prefix)
             local = httpx.URL(f"http://127.0.0.1:{nodes[name].port}")
             suffix = b"/" + raw.split(b"/", 3)[-1]

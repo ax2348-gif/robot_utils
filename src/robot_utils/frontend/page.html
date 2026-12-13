@@ -48,6 +48,21 @@
   #estop-result .detail { color: var(--muted); font-size: 13px; }
 
   #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+  .group-title { grid-column:1 / -1; display:flex; align-items:center; gap:12px; margin:6px 0 0;
+                 font-size:15px; color:var(--muted); font-weight:600; }
+  .group-title::after { content:""; flex:1; border-top:1px solid var(--line); }
+  .layers { display:grid; align-self:start; gap:7px; }
+  .layers > strong { font-size:13px; color:var(--muted); }
+  .layer { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px;
+           border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--link);
+           font:600 14px var(--font); cursor:pointer; text-align:left; overflow-wrap:anywhere; }
+  .layer:hover, .tile:focus { outline:2px solid var(--link); outline-offset:2px; }
+  .layer small { font-size:12px; color:var(--muted); font-weight:400; }
+  .extensions { display:flex; gap:8px; align-items:baseline; justify-content:space-between;
+                font-size:13px; color:var(--muted); }
+  .extensions a { flex-shrink:0; color:var(--link); }
+  #capture {color:var(--link)}
+  #capture.active {color:var(--bad); font-weight:700}
   .tile { background: var(--panel); border: 1px solid var(--line); border-left: 6px solid var(--off);
           border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .tile.up { border-left-color: var(--ok); }
@@ -173,7 +188,7 @@
 <body data-page="landing">
 <main data-view="robot">
   <header class="ru-head">
-    <h1>Robot nodes <span class="sub"><span id="where"></span>
+    <h1>Robot nodes <span class="sub"><!-- workstation recorder --><span id="where"></span>
       · <button id="restart" type="button" title="Restart this landing page (robot-frontend.service): reloads nodes.yaml and the code. Running nodes keep running.">Restart landing page</button>
       <span id="restart-msg"></span>
       · <label id="theme-label" title="Page theme for this browser. 'Robot default' follows the theme an admin set for the robot.">theme
@@ -303,6 +318,12 @@ function makeTile(n) {
   ui.root = h("article", { className: "tile" },
     h("div", { className: "head" }, ui.title, ui.pill), ui.kind, ui.dl, ui.ctl, ui.logs,
     h("div", { className: "foot" }, ui.age, ui.link));
+  if (n.views.length) {
+    ui.root.tabIndex = -1;
+    const docs = h("a", {href:new URL("docs", proxyBase(n)).href, textContent:"API docs ↗"});
+    ui.dl.before(h("div", {className:"extensions"},
+      h("span", {textContent:n.views.map(v => v.label).join(" · ")}), docs));
+  }
   return ui;
 }
 
@@ -315,6 +336,7 @@ function render(n) {
   ui.title.textContent = m.title || n.cfg.name;
   const kindBits = [n.cfg.owner_label || n.cfg.placement, m.kind || n.cfg.kind, m.version && "v" + m.version,
                     n.cfg.host ? n.cfg.host + ":" + n.cfg.port : "/nodes/" + n.cfg.name + "/"];
+  for (const view of n.views) view.title.textContent = ui.title.textContent;
   ui.kind.textContent = kindBits.filter(Boolean).join(" · ");
   const latched = !!(n.up && s.estop && s.estop.latched);
   const chocked = !!(n.up && s.chocked), covered = !!(n.up && s.covered);
@@ -327,6 +349,17 @@ function render(n) {
   if (n.up) {
     row(ui.dl, "state", s.state != null ? String(s.state) : "—");
     if (s.error) row(ui.dl, "error", String(s.error), "err");
+    if (n.cfg.kind === "recorder" && n.cfg.placement === "client") {
+      const link = document.getElementById("capture");
+      if (link && n.cfg.owner === n.localId) {
+        link.textContent = s.active ? "● " + s.state + " · " + (s.options?.color ? "camera + telemetry" : "telemetry") +
+          " · " + Math.floor(s.elapsed_s) + "s" : "Recorder & playback";
+        link.classList.toggle("active", !!s.active);
+      }
+      if (s.active) row(ui.dl, "task", s.options.task);
+      if (Number.isFinite(s.free_mb)) row(ui.dl, "free", (s.free_mb / 1000).toFixed(1) + " GB");
+      row(ui.dl, "library", h("a", {href:new URL("browse/", proxyBase(n)).href, textContent:"Browse recordings →"}));
+    }
     if (s.lease && typeof s.lease === "object") {
       row(ui.dl, "lease", s.lease.held ? h("span", { className: "pill warn", textContent: s.lease.holder || "held" })
                                        : h("span", { className: "pill", textContent: "free" }));
@@ -598,7 +631,7 @@ async function start() {
   document.getElementById("where").textContent = location.host;
   document.getElementById("estop").addEventListener("click", estopAll);
   document.getElementById("restart").addEventListener("click", restartFrontend);
-  let cfg;
+  let cfg, localId, layers = [];
   for (;;) {
     let detail = "";
     try {
@@ -607,10 +640,18 @@ async function start() {
       if (r.ok && r.body && Array.isArray(r.body.nodes)) {
         cfg = r.body.nodes;
         if (r.body.client) {
-          const {lineage, conflicts} = r.body.client;
+          const {lineage, conflicts, recording} = r.body.client;
+          localId = r.body.client.id;
+          for (const hop of lineage) {
+            for (const v of hop.overlays || []) layers.push({...v, owner:hop.id, host:hop.label,
+              title:h("span", {textContent:v.target})});
+          }
+          if (recording && document.getElementById("capture")) document.getElementById("capture").href = recording;
           document.getElementById("where").textContent = location.host + " · " +
             [...lineage.map(h => h.label), lineage.at(-1).upstream].join(" → ") +
-            (conflicts.length ? " · upstream owns " + conflicts.join(", ") : "");
+            (conflicts.length ? " · upstream owns " + conflicts.join(", ") : "") +
+            lineage.flatMap(hop => Object.entries(hop.overlay_errors || {}))
+              .map(([name, reason]) => " · " + name + " overlay off (" + reason + ")").join("");
           document.getElementById("restart").textContent = "Restart upstream frontend";
         }
         break;
@@ -622,13 +663,40 @@ async function start() {
   document.getElementById("empty").remove();
   const grid = document.getElementById("grid");
   grid.replaceChildren();
-  for (const c of cfg.filter(c => c.enabled !== false)) {
-    const n = { cfg: c, meta: null, state: null, up: undefined, err: null, lastOk: 0, busy: false,
-                managed: null, ctlBusy: false, ctlMsg: "", ctlErr: false };
-    n.ui = makeTile(n);
-    grid.append(n.ui.root);
-    nodes.push(n);
-    render(n);
+  // The view belongs to the decorating host. Only real, visible nodes get a poll.
+  const visible = cfg.filter(c => c.enabled !== false &&
+    !layers.some(v => v.owner === c.owner && v.provider === c.name));
+  const local = visible.filter(c => c.placement === "client" && c.owner === localId);
+  const remote = visible.filter(c => c.placement === "client" && c.owner !== localId);
+  const robot = visible.filter(c => c.placement !== "client");
+  const groups = [["Local", local, layers.filter(v => v.owner === localId)],
+                  ["Upstream clients", remote, layers.filter(v => v.owner !== localId)],
+                  ["Robot", robot, []]];
+  for (const [title, group, views] of groups) {
+    if ((group.length || views.length) && (local.length || remote.length || layers.length)) {
+      grid.append(h("h2", {className:"group-title", textContent:title}));
+    }
+    for (const c of group) {
+      const n = { cfg: c, localId, views: layers.filter(v => v.target === c.name),
+                  meta: null, state: null, up: undefined, err: null, lastOk: 0, busy: false,
+                  managed: null, ctlBusy: false, ctlMsg: "", ctlErr: false };
+      n.ui = makeTile(n);
+      grid.append(n.ui.root);
+      nodes.push(n);
+      render(n);
+    }
+    if (views.length) {
+      const box = h("div", {className:"layers"}, h("strong", {textContent:"Overlays"}));
+      for (const v of views) {
+        box.append(h("button", {type:"button", className:"layer", title:v.host + " · " + v.target,
+          onclick:() => {
+            const card = nodes.find(n => n.cfg.name === v.target)?.ui.root;
+            card?.focus({preventScroll:true});
+            card?.scrollIntoView({block:"center"});
+          }}, v.title, h("small", {textContent:v.label + " ↓"})));
+      }
+      grid.append(box);
+    }
   }
   if (!nodes.length) grid.append(h("p", { id: "empty", textContent: "No nodes enabled in the frontend's nodes.yaml." }));
   const planned = cfg.filter(c => c.enabled === false);

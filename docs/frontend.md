@@ -82,15 +82,26 @@ to call this endpoint can issue upstream requests, including commands.
 - The robot owns its configured core, boot settings, leases, locks and lifecycle.
   Clients never run start recipes, boot sync or the robot observer. Keep a direct
   robot URL available in case a client or its network fails.
-- [client.yaml](../deploy/client.yaml) adds `hand_view` under `/nodes/hand_view/`.
-  `marker_overlay` consumes its upstream `source`, running detection and optional
+- [client.yaml](../deploy/client.yaml) adds a [local recorder](client.md) at
+  `/nodes/recorder/`. The Nodes panel shows local services first, compact links
+  for overlays, any upstream clients and then the robot. Each decorated node
+  has a single card, status poll and page link. The registry retains the providers.
+- `marker_overlay` consumes its upstream `source`. It runs detection and optional
   fusion locally. Fit paths are relative to the config. Use fits for the actual camera.
   `loopback` exposes an already running, trusted, non-actuating service by local port.
   It shares the dashboard origin. List its providers in `needs`.
-- Optional `pages` entries redirect HTML GETs of the exact node index to a local
-  page. API paths, streams and writes keep their original owner. HTTP requests
-  pass through without automatic retries. Upstream registry names win on discovery,
-  including disabled entries. Reload the dashboard after an upstream registry change.
+- `pages` maps an upstream index to a local view. A marker view on its source
+  keeps the original page URL and adds `overlays/<provider>/` observation calls.
+  Use `?view=robot` for the original HTML. Other mappings redirect HTML navigation.
+  `agent_overlay` names the marker provider for the Agent MoMa recording and
+  observation extensions. It requires a recorder. The proxy augments the guide,
+  metadata and OpenAPI locally and forwards existing robot commands without retries.
+- Upstream registry names win, including disabled entries. On discovery the proxy
+  checks proposed API paths against the target's OpenAPI in parallel, once per
+  target. A literal or parameterized path overlap or an unavailable schema disables
+  that target's additions and appears in `client.overlay_errors`. A control call
+  never waits for discovery. Reload the dashboard after an upstream change.
+  Checks depend on accurate upstream schemas and cannot detect undocumented routes.
 - `GET /api/nodes` adds `placement` and preserves each client node's original
   `owner` and `owner_label`. `client.lineage` lists frontend instances from here
   toward the robot. `label` is for display. Use the same `host_id` (default hostname)
@@ -103,6 +114,12 @@ cycles among nodes and separately among hosts, including forwarding links.
 For example, A → B → C is an acyclic node chain. Placing A and C on the laptop
 and B on the workstation creates a host cycle. Adjacent frontends on one host
 are fine. A downstream addition cannot supply a missing upstream dependency.
+
+Each client declares its views in its own lineage entry under `overlays`.
+The view consumes the upstream target and its local providers. For example,
+the proxy's Agent MoMa view depends on the original Agent MoMa, recorder and
+marker provider. The robot's own dependencies stay unchanged. The client validates
+the upstream graph before adding its own nodes and validating the result.
 
 The robot checks its configured registry on load. Clients check the merged
 registry during discovery (409 for invalid dependencies). The HTTP proxy also
