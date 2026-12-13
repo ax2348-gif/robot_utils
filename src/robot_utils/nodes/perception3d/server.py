@@ -36,7 +36,8 @@ FRAME_DOC = (
     "capture times), `dt_color_depth`, `mode` (full | base | rotation | none | no_depth), `motion` "
     "(4x4, depth frame at t_depth -> depth frame at t_color, applied), `rotation_deg`, `translation_mm`, "
     "`compute_ms`, `cpu_ms`, `latency_ms` (published - t_color), `dropped` (frames skipped for this client). "
-    "With observe=true the header includes observations from this same image, as in GET /fiducials.")
+    "With observe=true the header includes observations from this same image, as in GET /fiducials. "
+    "Alternatively, marker_input=true includes synchronized inputs for offboard detection with the colour JPEG.")
 
 
 class ObservationInfo(BaseModel):
@@ -435,8 +436,14 @@ def create_app(node: PerceptionNode, start: bool = True) -> FastAPI:
     async def observations(max_age: float = Query(.5, gt=0), timeout: float = Query(3., gt=0, le=30)):
         return await report(await observed_frame(max_age, timeout))
 
-    def record(f: Fused, color: bool, depth: bool, dropped: int, observations=None) -> list:
+    def check_options(color, observe, marker_input):
+        if marker_input and (observe or not color):
+            raise HTTPException(422, "marker_input requires color=true and observe=false")
+
+    def record(f: Fused, color: bool, depth: bool, dropped: int, observations=None, marker_input=False) -> list:
         h = dict(f.header)
+        if marker_input:
+            h["marker_input"] = node.marker_input(f)
         if observations is not None:
             h["observations"] = observations
         hc, hd = dict(h["color"]), dict(h["depth"])
@@ -458,23 +465,31 @@ def create_app(node: PerceptionNode, start: bool = True) -> FastAPI:
              responses={200: {"content": {"application/octet-stream": {}}, "description": FRAME_DOC}})
     async def stream(color: bool = Query(True, description="Include the colour JPEG."),
                      depth: bool = Query(True, description="Include the registered depth (uint16 mm)."),
-                     observe: bool = False):
+                     observe: bool = False, marker_input: bool = False,
+                     max_hz: float = Query(0, ge=0, le=120, description="Per-client frame limit, 0 for all.")):
+        check_options(color, observe, marker_input)
+
         async def gen():
-            if observe:
+            if observe or marker_input:
                 node.marker_demand()
             node.clients += 1
             node.demand()
             last = 0
+            due = 0.
             try:
                 while True:
+                    if max_hz and due > time.monotonic():
+                        await asyncio.sleep(due - time.monotonic())
                     fut = node.slot.changed()
                     f = node.slot.get()
                     if f is not None and f.header["seq"] > last:
                         dropped = f.header["seq"] - last - 1 if last else 0
                         last = f.header["seq"]
-                        if observe and time.monotonic() - f.t_published > .5:
+                        if (observe or marker_input) and time.monotonic() - f.t_published > .5:
                             continue
-                        for part in record(f, color, depth, dropped, await report(f) if observe else None):
+                        if max_hz:
+                            due = time.monotonic() + 1 / max_hz
+                        for part in record(f, color, depth, dropped, await report(f) if observe else None, marker_input):
                             yield part
                         continue
                     done, _ = await asyncio.wait({fut}, timeout=PING_S)
@@ -487,11 +502,12 @@ def create_app(node: PerceptionNode, start: bool = True) -> FastAPI:
 
     @app.get("/frame", tags=["frames"], response_class=Response, summary="The latest fused frame as one binary record",
              responses={200: {"content": {"application/octet-stream": {}}, "description": FRAME_DOC}})
-    async def frame(color: bool = True, depth: bool = True, observe: bool = False,
+    async def frame(color: bool = True, depth: bool = True, observe: bool = False, marker_input: bool = False,
                     max_age: float = Query(0.5, gt=0, description="Wait for a frame newer than this (s)."),
                     timeout: float = Query(3.0, gt=0, le=30)):
-        f = await (observed_frame if observe else fresh)(max_age, timeout)
-        parts = record(f, color, depth, 0, await report(f) if observe else None)
+        check_options(color, observe, marker_input)
+        f = await (observed_frame if observe or marker_input else fresh)(max_age, timeout)
+        parts = record(f, color, depth, 0, await report(f) if observe else None, marker_input)
         return Response(b"".join(bytes(p) for p in parts), media_type="application/octet-stream",
                         headers={"Cache-Control": "no-store"})
 

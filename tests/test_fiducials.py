@@ -23,7 +23,7 @@ K = Intrinsics(700, 700, 320, 240, 640, 480)
 def scene():
     config = inventory(load("openarm_bimanual").description)
     config["base_source"] = "nominal"
-    config["grippers"] = {"arm_left": {"mount": np.eye(4), "tcp": [-.2026, 0., 0.]}}
+    config["grippers"] = {"arm_left": {"mount": np.eye(4).tolist(), "tcp": [-.2026, 0., 0.]}}
     # Two palettes in a single frame. Left is equal luma, right conventional.
     config["palettes"]["left_gripper"] = dict(field=[220, 78, 66], code=[24, 158, 169])
     config["palettes"]["right_gripper"] = dict(field=[255]*3, code=[0]*3)
@@ -105,6 +105,39 @@ def test_observation_routes():
         f.t_published -= 2
         assert client.get("/fiducials?timeout=0.01").status_code == 503
 
+
+
+def test_offboard_record_is_equivalent_without_server_detection(monkeypatch):
+    from robot_utils.nodes.perception3d.fiducials import observe_record
+    from types import SimpleNamespace
+    from threading import Event
+
+    node = PerceptionNode(None, None, None)
+    f = scene()
+    # A fit never crosses the wire, even if one is installed on the upstream node.
+    f.marker_config["fits"] = {"private": object()}
+    history = [(10.003, {"pose": (np.array([.1, .05, .5]), np.array([1., 0., 0., 0.])),
+                         "offset": [-.1, 0., 0.], "g_gap": .043})]
+    node.arm_readers["arm_left"] = SimpleNamespace(history=history, wake=Event(), stop=Event())
+    def fail(*args):
+        pytest.fail("offboard-only request must not call upstream detector")
+    monkeypatch.setattr(node, "observations", fail)
+    with TestClient(create_app(node, start=False)) as client:
+        f.t_published = time.monotonic()
+        node.slot.publish(f)
+        data = client.get("/frame?marker_input=true&depth=false").content
+        n, = struct.unpack(">I", data[:4])
+        header, payload = json.loads(data[4:4+n]), data[4+n:]
+        assert payload == f.color
+        assert not header["depth"]["len"] and "observations" not in header
+        assert "fits" not in header["marker_input"]["config"]
+        assert observe_record(header, payload) == observe(f, f.marker_config, {"arm_left": history})
+        assert client.get("/frame?observe=true&marker_input=true").status_code == 422
+        assert client.get("/frame?color=false&marker_input=true").status_code == 422
+        with pytest.raises(ValueError, match="complete"):
+            observe_record(header, payload[:-1])
+        with pytest.raises(ValueError, match="incompatible"):
+            observe_record({}, payload)
 
 
 def test_camera_fit_and_gated_fusion():

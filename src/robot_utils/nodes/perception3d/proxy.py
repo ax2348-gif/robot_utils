@@ -1,0 +1,293 @@
+"""Read-only laptop overlay proxy for one explicit 3d_perception URL.
+
+python -m robot_utils.nodes.perception3d.proxy --upstream http://localhost:8186/nodes/3d_perception \
+    --color-only --max-fps 8
+"""
+import argparse
+import asyncio
+import logging
+import math
+from contextlib import aclosing, asynccontextmanager, suppress
+from pathlib import Path
+from typing import Callable
+
+import httpx
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from ..common.protocol import RecordReader, pack_record
+from ..common.server import add_page_routes, node_meta
+from . import __version__
+from .page import PAGE
+
+log = logging.getLogger(__name__)
+BINARY = "application/octet-stream"
+CACHE = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+Overlay = Callable[[dict, bytes], dict]
+
+
+def annotate(header, payload, fits, overlays):
+    """Run trusted local functions in insertion order. Each sees prior results on this exact frame."""
+    from .fiducials import observe_record
+
+    if "marker_input" not in header:
+        raise ValueError("upstream lacks marker_input support")
+    h = dict(header)
+    h["observations"] = observe_record(h, payload, fits=fits)
+    h.pop("marker_input")
+    if overlays:
+        h["overlays"] = {}
+        for name, fn in overlays.items():
+            h["overlays"][name] = fn(h, payload)
+    return h
+
+
+def tag_axes(header, payload):
+    """Example dependent layer. Axes originate at the measured printed centre, without a second decode."""
+    import numpy as np
+    from .register import Intrinsics
+
+    report = header["observations"]
+    k = Intrinsics.from_json(report["intrinsics"])
+    paths = []
+    for marker in report["markers"].values():
+        T = np.asarray(marker["pose"]["camera"])
+        centre = T[:3, 3]
+        ends = centre + T[:3, :3].T * marker["size_m"] * .8
+        for tip, colour, label in zip(ends, ("#ff655e", "#6aff99", "#69a6ff"), "xyz"):
+            if tip[2] > .01:
+                paths.append(dict(points=np.column_stack(k.project([centre, tip])).tolist(),
+                                  colour=colour, label=label))
+    return {"paths": paths}
+
+
+def latest(queue, item):
+    if queue.full():
+        queue.get_nowait()
+    queue.put_nowait(item)
+
+
+async def frames(response, period):
+    """Keep draining the input while a slow client or detector works. Never build a backlog."""
+    pending = asyncio.Queue(maxsize=1)
+
+    async def receive():
+        reader = RecordReader()
+        try:
+            async for chunk in response.aiter_bytes():
+                for h, p in reader.feed(chunk):
+                    if h["type"] == "fused" or pending.empty():
+                        latest(pending, (h, p))
+        finally:
+            if pending.empty():
+                pending.put_nowait(None)
+
+    task = asyncio.create_task(receive())
+    try:
+        loop = asyncio.get_running_loop()
+        due = 0.
+        while True:
+            if task.done() and pending.empty():
+                break
+            await asyncio.sleep(max(0., due - loop.time()))
+            item = await pending.get()
+            if item is None:
+                break
+            if item[0]["type"] == "fused":
+                due = loop.time() + period
+            yield item
+        await task
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+class Feed:
+    """One upstream stream and one overlay pass shared by all viewers of a given format."""
+
+    def __init__(self, client, params, process, period):
+        self.viewers = set()
+        self.task = asyncio.create_task(self.pump(client, params, process, period))
+
+    async def pump(self, client, params, process, period):
+        try:
+            async with client.stream("GET", "stream", params=params) as r:
+                r.raise_for_status()
+                async with aclosing(frames(r, period)) as source:
+                    async for h, p in source:
+                        if h["type"] == "fused" and process:
+                            h = await asyncio.to_thread(process, h, p)
+                        for queue in self.viewers:
+                            if h["type"] == "fused" or queue.empty():
+                                latest(queue, (h, p))
+        except Exception:
+            log.exception("Overlay stream ended")
+        finally:
+            for queue in self.viewers:
+                if queue.empty():
+                    queue.put_nowait(None)
+
+    async def subscribe(self):
+        queue = asyncio.Queue(maxsize=1)
+        self.viewers.add(queue)
+        previous = None
+        try:
+            while not self.task.done() or not queue.empty():
+                item = await queue.get()
+                if item is None:
+                    break
+                h, p = item
+                if h["type"] == "fused":
+                    if previous is not None:
+                        h = dict(h, dropped=max(0, h["seq"] - previous - 1))
+                    previous = h["seq"]
+                yield pack_record(h, p)
+        finally:
+            self.viewers.remove(queue)
+            if not self.viewers:
+                self.task.cancel()
+
+
+def create_app(upstream: str, *, fits=None, overlays: dict[str, Overlay] | None = None,
+               max_fps=8., color_only=False, transport=None):
+    url = httpx.URL(upstream)
+    if (url.scheme not in ("http", "https") or not url.host or url.userinfo or url.query or url.fragment
+            or not math.isfinite(max_fps) or not 0 < max_fps <= 120):
+        raise ValueError("supply an HTTP(S) node URL and a frame rate in (0, 120]")
+    feeds = {}
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with httpx.AsyncClient(base_url=upstream.rstrip("/")+"/", timeout=35., transport=transport,
+                                     trust_env=False, follow_redirects=False) as client:
+            app.state.client = client
+            yield
+            for feed in feeds.values():
+                feed.task.cancel()
+            await asyncio.gather(*(f.task for f in feeds.values()), return_exceptions=True)
+
+    app = FastAPI(title="Local perception overlays", lifespan=lifespan)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+    add_page_routes(app, node_meta("overlay", "Local overlays", __version__, "3d_perception", actuated=False))
+
+    def process(h, p):
+        return annotate(h, p, fits or {}, overlays or {})
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    async def page():
+        html = PAGE.replace('<script src="../../themes/theme.js"></script>', '')
+        html = html.replace('3D perception <span', 'Local overlays · read only <span')
+        html = html.replace('<title>3D perception', '<title>Local perception overlays')
+        html = html.replace('<b>Timing</b>', '<b>Upstream timing</b>')
+        html = html.replace('<b>Inputs</b>', '<b>Upstream inputs</b>')
+        html = html.replace("(settings are the node's: they apply to every client)", "(upstream settings)")
+        html = html.replace('<div id="colors" hidden>', '<div id="colors" hidden style="display:none">')
+        for key in ("comp", "stride", "scale"):
+            html = html.replace(f'<select id="{key}"', f'<select disabled id="{key}"')
+        if color_only:
+            html = html.replace("</style>", "#depthControls,#bar,#bar+.ru-row{display:none}</style>")
+            html = html.replace("hover the image for depth and the 3D point (colour camera frame)", "Colour only")
+        return html
+
+    # Only known GETs. Never relay local cookies, credentials or control requests.
+    @app.get("/health")
+    @app.get("/time")
+    @app.get("/state")
+    @app.get("/point")
+    @app.get("/calibration")
+    async def read(request: Request):
+        path = request.scope["route"].path.lstrip("/")
+        r = await app.state.client.get(path, params=request.query_params)
+        return Response(r.content, r.status_code, media_type="application/json", headers=CACHE)
+
+    @app.exception_handler(httpx.HTTPError)
+    async def failure(request, exc):
+        return Response("Upstream perception unavailable", status_code=502)
+
+    @app.get("/events")
+    async def events():
+        async def send():
+            async with app.state.client.stream("GET", "events") as r:
+                r.raise_for_status()
+                async for chunk in r.aiter_bytes():
+                    yield chunk
+        return StreamingResponse(send(), media_type="text/event-stream", headers=CACHE)
+
+    def params(color, depth, observe):
+        if observe and not color:
+            raise HTTPException(422, "observations require color=true")
+        return dict(color=color, depth=depth and not color_only, marker_input=observe)
+
+    async def one(color, depth, observe, max_age, timeout):
+        r = await app.state.client.get("frame", params=dict(params(color, depth, observe),
+                                                           max_age=max_age, timeout=timeout))
+        if not r.is_success:
+            raise HTTPException(r.status_code, "No upstream frame")
+        reader = RecordReader()
+        records = reader.feed(r.content)
+        if reader.pending or len(records) != 1 or records[0][0]["type"] != "fused":
+            raise HTTPException(502, "Invalid upstream frame")
+        h, p = records[0]
+        if observe:
+            try:
+                h = await asyncio.to_thread(process, h, p)
+            except (ImportError, ValueError) as exc:
+                raise HTTPException(502, str(exc)) from exc
+        return h, p
+
+    @app.get("/fiducials")
+    async def observations(max_age: float = Query(.5, gt=0), timeout: float = Query(3., gt=0, le=30)):
+        h, _ = await one(True, False, True, max_age, timeout)
+        return h["observations"]
+
+    @app.get("/frame", response_class=Response)
+    async def frame(color: bool = True, depth: bool = True, observe: bool = False,
+                    max_age: float = Query(.5, gt=0), timeout: float = Query(3., gt=0, le=30)):
+        h, p = await one(color, depth, observe, max_age, timeout)
+        return Response(pack_record(h, p), media_type=BINARY, headers=CACHE)
+
+    @app.get("/stream", response_class=StreamingResponse)
+    async def stream(color: bool = True, depth: bool = True, observe: bool = False):
+        options = params(color, depth, observe)
+        key = (color, options["depth"], observe)
+
+        async def send():
+            feed = feeds.get(key)
+            if not feed or feed.task.done() or feed.task.cancelling():
+                feed = feeds[key] = Feed(app.state.client, dict(options, max_hz=max_fps),
+                                         process if observe else None, 1/max_fps)
+            async with aclosing(feed.subscribe()) as subscription:
+                async for packet in subscription:
+                    yield packet
+
+        return StreamingResponse(send(), media_type=BINARY, headers=CACHE)
+
+    return app
+
+
+def main():
+    import uvicorn
+    from .fusion import Fit
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--upstream", required=True, help="3d_perception node URL")
+    parser.add_argument("--port", type=int, default=8187)
+    parser.add_argument("--max-fps", type=float, default=8.)
+    parser.add_argument("--color-only", action="store_true", help="omit depth from all upstream frames")
+    parser.add_argument("--tag-axes", action="store_true", help="show a toggleable tag orientation layer")
+    parser.add_argument("--marker-fit", action="append", type=Path, default=[])
+    args = parser.parse_args()
+    fits = {}
+    for path in args.marker_fit:
+        fit = Fit.model_validate_json(path.read_text())
+        if fit.marker in fits:
+            parser.error(f"duplicate fit for {fit.marker}")
+        fits[fit.marker] = fit
+    layers = {"Tag axes": tag_axes} if args.tag_axes else {}
+    app = create_app(args.upstream, fits=fits, max_fps=args.max_fps, color_only=args.color_only, overlays=layers)
+    uvicorn.run(app, host="127.0.0.1", port=args.port)
+
+
+if __name__ == "__main__":
+    main()

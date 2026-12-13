@@ -64,6 +64,41 @@ allow one description refresh for the change.
   time minus colour time. `delta` reports TCP and midpoint separations in metres and
   rotation in degrees. Missing vision stays null even when FK is present.
 
+### Read-only client overlays
+
+To move image processing to a laptop, run this on the laptop with the `fiducials` extra.
+This example uses the [bimanual simulator](sim.md#printed-grippers-in-the-head-camera)
+as its upstream. The upstream must support `marker_input`.
+
+```bash
+python -m robot_utils.nodes.perception3d.proxy \
+  --upstream http://127.0.0.1:8186/nodes/3d_perception \
+  --color-only --max-fps 6 --tag-axes
+```
+
+Open [the proxy page](http://127.0.0.1:8187/). The listener binds to loopback.
+The local API includes `GET /fiducials`, `/frame?observe=true` and `/stream?observe=true`.
+The proxy has no control routes. Optional `--marker-fit FILE` arguments refer to
+reviewed files on the **client**. Omit them to compare vision and measured FK only.
+Changing a checkbox hides a drawing. The same observation data remains in the frame.
+
+The proxy requests `marker_input=true` with the original JPEG. The versioned header
+contains camera geometry, marker inventory and the nearest time-matched arm samples.
+It never sends fit files or the arm history. The upstream skips tag detection for this
+request. Other clients using `observe=true` directly still trigger upstream detection.
+The robot still runs RGB-D registration. `--color-only` removes depth bytes from the
+transfer, and `--max-fps` caps the shared stream via `max_hz`. Identical streams share
+one upstream connection and one detector pass. Slow viewers skip frames. One-shot
+requests are independent, so use a stream for continuous viewing.
+
+To compose overlays in Python, pass an ordered mapping to
+`proxy.create_app(upstream, overlays={"Tag axes": proxy.tag_axes})`. A trusted local
+function takes the frame header and payload bytes and returns a JSON-compatible dict.
+It can read `header["observations"]` and earlier entries in `header["overlays"]`.
+The viewer creates a toggle for each layer with a `paths` array. Each path has
+`points` in colour pixels, an optional CSS `colour` and optional text `label`.
+Metadata without paths is available to API consumers. No code is loaded from the wire.
+
 ### Offline eye-to-hand calibration and online fusion
 
 **Keep the dependency graph one-way.** Arm nodes publish measured FK, TCP offset and

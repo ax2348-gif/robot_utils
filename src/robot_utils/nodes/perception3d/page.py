@@ -22,7 +22,7 @@ PAGE = r"""<!doctype html>
 #comparison{white-space:pre-line;font-variant-numeric:tabular-nums;line-height:1.6;margin:6px 0}
 #tags .ctl{gap:8px} #tags input[type=color]{width:38px;height:28px;vertical-align:middle;padding:2px}
 #tags select{max-width:100%}
-#tags .posterior{border-color:#ec67fb}
+#tags .legend.posterior{border-color:#ec67fb}
 #tags hr{border:0;border-top:1px solid #8885;margin:14px 0}
 #tags .legend{border-left:4px solid #20dcea;padding-left:6px}
 #tags .pred{border-left:4px dashed #ffb337}
@@ -40,7 +40,7 @@ PAGE = r"""<!doctype html>
   <div class="ru-card" data-panel="view" data-role="view">
     <canvas id="view" width="1280" height="720"></canvas>
     <div id="readout" class="ru-muted">hover the image for depth and the 3D point (colour camera frame); click to query the node</div>
-    <div class="ctl">
+    <div class="ctl" id="depthControls">
       <span>view
         <label><input type="radio" name="vm" value="rgb" checked> RGB</label>
         <label><input type="radio" name="vm" value="blend"> blend</label>
@@ -69,6 +69,7 @@ PAGE = r"""<!doctype html>
         <label class="legend pred"><input id="fk" type="checkbox" checked> Measured FK</label>
         <label id="fusionLegend" class="legend posterior" hidden><input id="fusion" type="checkbox" checked> Fused</label>
       </div>
+      <div id="layers" hidden></div>
       <div id="comparison">Waiting for image…</div>
       <div class="ru-muted" id="quality"></div>
       <div id="colors" hidden>
@@ -194,6 +195,33 @@ function comparison(o){
   $("#comparison").textContent = lines.join("\n") || "No markers visible";
   $("#quality").textContent = [...o.warnings, o.base_source ? "Base transform · "+o.base_source : "Camera frame only"].join(" · ");
 }
+// Optional data-only layers, in full-resolution colour pixels. Names and labels are plain text.
+const layerControls = new Map();
+function drawLayers(layers){
+  const active = Object.entries(layers || {}).filter(([,layer]) => Array.isArray(layer?.paths));
+  const panel = $("#layers");
+  panel.hidden = !active.length;
+  for (const [name,input] of layerControls) input.parentNode.hidden = !layers?.[name]?.paths;
+  for (const [name,layer] of active){
+    if (!layerControls.has(name)){
+      const label = document.createElement("label"), box = document.createElement("input");
+      box.type = "checkbox"; box.checked = true; box.oninput = draw;
+      label.append(box," "+name+" "); panel.append(label); layerControls.set(name,box);
+    }
+    if (!layerControls.get(name).checked) continue;
+    vctx.save(); vctx.translate(.5,.5); vctx.lineWidth = 3;
+    vctx.shadowColor = "#000"; vctx.shadowBlur = 2; vctx.font = "bold 16px sans-serif";
+    for (const {points,colour,label} of layer.paths){
+      if (!points?.length) continue;
+      vctx.strokeStyle = vctx.fillStyle = colour || "#fff";
+      vctx.beginPath(); vctx.moveTo(...points[0]);
+      for (let i=1; i<points.length; i++) vctx.lineTo(...points[i]);
+      vctx.stroke();
+      if (label) vctx.fillText(label,...points[points.length-1]);
+    }
+    vctx.restore();
+  }
+}
 function overlay(o){
   if (!o) return;
   const c = vctx;
@@ -282,7 +310,7 @@ function draw(){
     vctx.drawImage(dcan, 0, 0, view.width, view.height);
     vctx.globalAlpha = 1;
   }
-  if (performance.now()-lastImage <= 1500) overlay(h.observations);
+  if (performance.now()-lastImage <= 1500){ overlay(h.observations); drawLayers(h.overlays); }
   if (marker){ vctx.strokeStyle = "#fff"; vctx.lineWidth = 2; vctx.beginPath(); vctx.arc(marker[0], marker[1], 9, 0, 7); vctx.stroke();
     vctx.strokeStyle = "#000"; vctx.beginPath(); vctx.arc(marker[0], marker[1], 11, 0, 7); vctx.stroke(); }
   if (hover) readout(hover[0], hover[1]);

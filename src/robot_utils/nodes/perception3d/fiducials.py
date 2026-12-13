@@ -178,6 +178,47 @@ def sample(rows, t):
     return when-t, row
 
 
+def marker_input(f, samples):
+    """The minimum synchronized state for offboard detection. No decoding, fits or history on the wire."""
+    config = f.marker_config or {}
+    selected = {}
+    for arm in config.get("grippers", {}):
+        pair = sample(samples.get(arm), f.header["t_color"])
+        if pair is None:
+            continue
+        dt, row = pair
+        p = row["pose"]
+        selected[arm] = {"dt": dt, "pose": [v.tolist() for v in p] if p is not None else None,
+                         "offset": row.get("offset"), "gap": row["g_gap"] if np.isfinite(row["g_gap"]) else None}
+    return {"version": 1, "intrinsics": f.color_k.to_json(),
+            "base_color": None if f.T_cd_base is None else f.T_cd_base.tolist(),
+            "config": {key: config[key] for key in ("serial", "base_source", "palettes", "fiducials", "grippers")
+                       if key in config}, "samples": selected}
+
+
+def observe_record(header, payload, fits=None):
+    """Run the ordinary detector on a marker_input=true fused record, including optional client-local fits."""
+    from types import SimpleNamespace
+    from .register import Intrinsics
+    data = header.get("marker_input") or {}
+    if data.get("version") != 1:
+        raise ValueError("missing or incompatible marker_input, update the upstream 3d_perception node")
+    sub = header["color"]
+    off, size = sub["offset"], sub["len"]
+    if off is None or off < 0 or size <= 0 or off + size > len(payload):
+        raise ValueError("expected a complete colour image")
+    frame = SimpleNamespace(header=header, color=memoryview(payload)[off:off+size],
+                            color_k=Intrinsics.from_json(data["intrinsics"]),
+                            T_cd_base=None if data["base_color"] is None else np.asarray(data["base_color"]))
+    samples = {}
+    for arm, item in data["samples"].items():
+        pose = item["pose"]
+        row = {"pose": None if pose is None else tuple(np.asarray(v) for v in pose),
+               "offset": item["offset"], "g_gap": np.nan if item["gap"] is None else item["gap"]}
+        samples[arm] = [(header["t_color"] + item["dt"], row)]
+    return observe(frame, dict(data["config"], fits=fits or {}), samples)
+
+
 def observe(f, config, samples):
     tags, palettes = config.get("fiducials", {}), config.get("palettes", {})
     base, k = f.T_cd_base, f.color_k

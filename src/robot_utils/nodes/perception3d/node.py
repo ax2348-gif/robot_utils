@@ -455,6 +455,11 @@ class PerceptionNode:
         from .fiducials import sample
         return any(sample(list(r.history), f.header["t_color"]) is None for r in self.arm_readers.values())
 
+    def marker_input(self, f: Fused):
+        from .fiducials import marker_input
+        self.marker_demand()
+        return marker_input(f, {name: list(r.history) for name, r in self.arm_readers.items()})
+
     def observations(self, f: Fused):
         from .fiducials import observe
         samples = {name: list(r.history) for name, r in self.arm_readers.items()}

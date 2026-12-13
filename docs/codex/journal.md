@@ -59,3 +59,19 @@ When the prints are installed, sample each colour pair under work lighting.
 Check orientation and camera-frame fingertip projections across several poses
 before attributing residuals to any single calibration. Base coordinates still
 use the head mount. Gap comes from telemetry.
+
+## 2026-12-13 · Offboard overlays
+
+Replay confirmed agreement of measured FK with MuJoCo in the stationary scene.
+Edge fitting recovered much of the loss from small JPEG colour transitions.
+The [error breakdown and injected-noise benchmark](../fiducial_benchmark.md) cover
+the limits of the calibration and the online estimate. All fusion stays above
+the arm nodes. A separate arm estimator would become useful for persistent
+state across occlusions or asynchronous observations.
+
+The client proxy consumed the matched sample with the original JPEG and
+ran the marker pipeline locally. Two matching viewers shared one upstream feed.
+At six frames per second the simulated scene transferred about 117 kB per
+frame including about 1.8 kB of extra metadata, versus 576 kB for full RGB-D.
+The simulation host spent about 34 ms of CPU time on a two-tag frame in a
+standalone timing run. Less than 1 ms was fusion. Robot CPU headroom remains unmeasured.
