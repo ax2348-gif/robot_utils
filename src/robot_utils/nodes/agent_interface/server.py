@@ -724,6 +724,17 @@ def create_app(node: AgentNav, start: bool = True) -> FastAPI:
         return await run(node.arm_forward, actor(x_operator), "arm_gripper", "POST", "/gripper", arm_body(body),
                          body.comment)
 
+    @app.post("/arm/float", response_model=M.ArmReply, response_model_exclude_unset=True, tags=["arm"],
+              summary="Float the arm: servoing off, gravity compensated, the lease kept (move it by hand); the gripper "
+                      "keeps holding", description=ARM_DOC)
+    async def arm_float(body: Commented = Commented(), x_operator: Optional[str] = Operator):
+        return await run(node.arm_forward, actor(x_operator), "arm_float", "POST", "/float", None, body.comment)
+
+    @app.post("/arms/{name}/float", response_model=M.ArmReply, response_model_exclude_unset=True, tags=["arm"],
+              summary="Float one arm (as /arm/float)", description=ARM_DOC)
+    async def arms_float(name: str, body: Commented = Commented(), x_operator: Optional[str] = Operator):
+        return await run(node.arm_forward, actor(x_operator), "arm_float", "POST", "/float", None, body.comment, arm=name)
+
     @app.post("/arm/cancel", response_model=M.ArmReply, response_model_exclude_unset=True, tags=["arm"],
               summary="End the arm's planned move: hold the current command", description=ARM_DOC)
     async def arm_cancel(body: Commented = Commented(), x_operator: Optional[str] = Operator):

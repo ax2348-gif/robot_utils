@@ -255,13 +255,14 @@ def test_proxy_forwards_to_the_node_same_origin():
     echo = EchoNode()
     with TestClient(create_app(nodes, transport=httpx.MockTransport(echo))) as c:
         r = c.post("/nodes/swerve/command?x=1", json={"twist": [0.1, 0, 0]},
-                   headers={"X-Lease-Token": "tok", "Cookie": "secret=1"})
+                   headers={"X-Lease-Token": "tok", "X-Operator": "human", "Cookie": "secret=1"})
         assert r.status_code == 201
         body = r.json()
         assert body["method"] == "POST" and body["path"] == "/command" and body["query"] == "x=1"
         assert body["token"] == "tok" and '"twist"' in body["body"]
         assert "x-internal" not in r.headers
         assert "cookie" not in {k.lower() for k in echo.seen[-1].headers}       # only allow-listed headers
+        assert echo.seen[-1].headers["x-operator"] == "human"                   # MoMa's page / tools as the human
         assert str(echo.seen[-1].url).startswith("http://swerve/")              # its unix socket
         assert echo.seen[-1].headers["x-forwarded-prefix"] == "/nodes/swerve"
         assert echo.seen[-1].headers["x-forwarded-for"] == "testclient"           # the peer, for identities

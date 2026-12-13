@@ -285,7 +285,7 @@ See `guide.md` (Reference) and `/docs`. In addition:
 - human only (`X-Operator: human`): `POST /release`, `POST /profile/{name}`, `POST /reflex?enabled=`.
 
 Several arms (a bimanual robot, `--robot rebot_bimanual`): `/arm/*` is the first arm (`arm_left`), and
-`/arms/{name}/*` (enable, disable, servo, home, gripper, cancel, ik, geometry, state) drives each arm with its own
+`/arms/{name}/*` (enable, disable, float, servo, home, gripper, cancel, ik, geometry, state, wait, trajectory) drives each arm with its own
 lease held here; `GET /arms` lists them; `POST /enable`, `/disable` and the e-stop cover every arm (`arms` in the
 replies and in `/state`). Replies and refusals name each arm (`arm_left: ...`); `/plan/check` draws every arm
 (`robot.arms`; `arms: {name: {pose | q}}` imagines each; `arm` is the first's); `q` takes one angle per joint

@@ -40,7 +40,7 @@ ESTOP_TIMEOUT_S = 1.5
 # Proxy: connecting must be quick; no read timeout, because /events and /stream never end
 # (the browser aborts slow requests itself, which closes the upstream request too).
 PROXY_TIMEOUT = httpx.Timeout(connect=1.0, read=None, write=2.0, pool=2.0)
-PROXY_REQUEST_HEADERS = ("content-type", "accept", "x-lease-token", "last-event-id")
+PROXY_REQUEST_HEADERS = ("content-type", "accept", "x-lease-token", "x-operator", "last-event-id")
 PROXY_RESPONSE_HEADERS = ("content-type", "cache-control")
 TOOL_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 SERVICE_UNIT = "robot-frontend.service"   # installed by install.sh

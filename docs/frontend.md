@@ -105,7 +105,7 @@ Adding a node is adding a line; no frontend code changes. Restart the frontend t
 - `GET /api/health` — `{"ok": true}`.
 - `/nodes/<name>/<path>` — the frontend's own **proxy** to the node's socket (or `host:port`)
   (GET, POST, DELETE, PUT, PATCH; forwards only `Content-Type`, `Accept`, `X-Lease-Token`,
-  `Last-Event-ID`, adds `X-Forwarded-Prefix`; streams the reply). Behind nginx it only sees what
+  `X-Operator` (MoMa's page and tools as the human), `Last-Event-ID`, adds `X-Forwarded-Prefix`; streams the reply). Behind nginx it only sees what
   nginx hands it: requests for a node whose socket does not answer (→ JSON 502 "not running")
   and nodes on other machines. Without nginx (`--port`) it carries all node traffic. 404 for a
   node that is not enabled in `nodes.yaml`.
@@ -238,6 +238,19 @@ one, drop an `.html` file in that folder (names: lowercase letters, digits, `_`,
   1920×1080, portrait and landscape).
 - **Quest teleop** (`tools/quest_teleop.html`): a link to the `quest_teleop` node's own page (whole-body teleop from the Quest headset through the WBC: start / stop, headset up / down, link health, top-down view;
   docs/quest_teleop_node.md). The tool is the node's page, so it has the node contract (state band, e-stop, /state) like any node; the entry here only makes it findable beside the other tools.
+- **Writing** (`tools/writing.html`): letters or mouse drawings written with a gripper-held pen, a client of
+  agent_interface (MoMa) as the human (`X-Operator: human`), so MoMa's checks and transcript apply; it calls no arm
+  node. The surface is **orientation only**: Tabletop / Wall ahead (one click each), or Look + a box on the surface
+  (`query/plane`; only its normal is kept, never a distance). Arm: Enable (floats), Float, Hold (servo here), Stop
+  motion, Release (gripper to damping: confirms); gripper gap and force. What to write: a letter (A–Z, 0–9;
+  Print, Block, Italic; English stroke order, starting at the letter's usual start) or a **drawing**: mouse /
+  pen strokes on a to-scale pad (mm grid, 240 × 160 mm; the screen scale calibrated against a 100 mm bar; the
+  limit circle around the start), undo, clear, saved by name in the browser's localStorage. The path is relative
+  to where the pen is when Write is pressed (the first stroke's start), drawn in the surface's plane (up = base z
+  projected; on a table, away from the robot), pen up / down along the normal (lift, press), at the write and
+  travel speeds. Write needs a fresh preview of the same settings (MoMa draws it into the view and checks the
+  limits), the lease and a ticked "pen tip at the start dot". Checked in the page before sending: ≤ 10 s
+  (the limit) and ≤ 200 waypoints.
 - **Swerve teleop** (`tools/swerve_teleop.html`), ported from rev_ctl `examples/teleop.py`:
   move joystick, rotate slider, page speed limits (capped at the node's soft limits), Enable,
   Disable, E-STOP and Clear e-stop. It takes the swerve node's lease ("Take control" if someone

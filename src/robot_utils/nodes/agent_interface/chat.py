@@ -9,7 +9,7 @@
     geometry | geometry camera|arm dx dy dz [roll pitch yaw (deg)] | geometry reset
     robot                          stop | enable | disable | release | estop [reason]
     note <text>                    place <name> [x y theta [frame]]
-    arms                           arm [<arm>] enable | disable | home | cancel | state
+    arms                           arm [<arm>] enable | disable | float | home | cancel | state
     arm [<arm>] servo x,y,z,r,p,y [tips] [key=value ...] | servo x,y,z tips | servo <named pose>
     arm [<arm>] run <named trajectory>                        (tuck, untuck: only from their start pose)
     arm [<arm>] move dx,dy,dz[,r,p,y] [tool] [tips] [key=value ...]
@@ -58,9 +58,9 @@ def _shape(tok: list, i: int) -> tuple[dict, int]:
     raise ValueError(f"unknown shape {k!r} (point | disk | box | poly)")
 
 
-ARM_CMDS = ("enable", "disable", "home", "cancel", "state", "servo", "run", "move", "grip", "wait", "traj", "ik", "geometry")
+ARM_CMDS = ("enable", "disable", "float", "home", "cancel", "state", "servo", "run", "move", "grip", "wait", "traj", "ik", "geometry")
 MOVE_OPTS = ("lin_vel", "lin_acc", "ang_vel", "ang_acc", "duration", "max_rot_deg")
-ARM_USAGE = "arm [<arm>] enable|disable|home|cancel|state|servo|run|move|grip|wait|traj|ik|geometry ...; try 'help'"
+ARM_USAGE = "arm [<arm>] enable|disable|float|home|cancel|state|servo|run|move|grip|wait|traj|ik|geometry ...; try 'help'"
 
 
 def _arm_name(s: str, arms) -> str:
@@ -109,7 +109,7 @@ def _arm_cmd(a: list, arms) -> tuple[str, dict]:
     sub, a = a[0].lower(), a[1:]
     fwd = lambda kind, method, path, body=None, lease=True: ("arm_forward", {
         "kind": kind, "method": method, "path": path, "body": body, "lease": lease, "arm": arm})
-    if sub in ("enable", "disable", "home", "cancel", "state"):
+    if sub in ("enable", "disable", "float", "home", "cancel", "state"):
         if a:
             raise ValueError(f"arm [<arm>] {sub} takes nothing more")
         if sub in ("enable", "disable"):

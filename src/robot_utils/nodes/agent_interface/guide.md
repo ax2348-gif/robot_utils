@@ -389,6 +389,7 @@ then `GET /memory`. Places are lost when the estimator resets.
 | `GET /arm/wait?timeout=` | long-poll until the arm's move ends |
 | `POST /arm/trajectory {waypoints, frame?, point?, preview?}`; `GET /trajectory/limits` | **bounded relative trajectory** (or its drawing); the human's limits |
 | `POST /arm/home`, `POST /arm/gripper {gap_mm, max_force_n?}`, `POST /arm/cancel` | arm home / gripper / end the move |
+| `POST /arm/float` | servoing off: the arm floats (gravity compensated, movable by hand); the lease and the gripper stay |
 | `POST /arm/enable`, `POST /arm/disable` | the arm alone on / off (lease released) |
 | `POST /arm/ik {pose, render?}`, `GET`/`POST /arm/geometry`, `GET /arm/state` | read-only: IK check, geometry, state |
 | `GET /arms`; `/arms/{name}/...` (enable, disable, servo, trajectory, wait, home, gripper, cancel, ik, geometry, state) | the arms; the same calls for each arm |

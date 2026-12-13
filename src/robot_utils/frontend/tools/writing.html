@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Writing</title>
+<meta name="description" content="Write letters with a gripper-held pen on a measured surface: plane, float / hold, gripper, letter preview and run, through MoMa.">
+<!--
+  A client of agent_interface (MoMa) as the human operator (X-Operator: human): every call is MoMa's own endpoint, so
+  its checks apply (the arm lease held by MoMa, the human's trajectory limits, the TCP ahead of the front line, the arm
+  planner's IK / joint-speed refusals) and every call is in its transcript. Nothing here talks to an arm node directly.
+  Workflow: measure the surface's orientation (look, drag a box on it), enable the arm (it floats), grip the pen, guide
+  the pen tip by hand onto the surface at the letter's start (the dot in the preview), optionally hold (servo), pick a
+  letter, preview (MoMa draws the path; checks the limits), write. The letter is written relative to where the hand is
+  when you press Write: translation only (the hand's orientation is kept), so the pen tip moves as the TCP does.
+-->
+<link rel="stylesheet" href="../common/ui.css">
+<style>
+  :root { color-scheme: light dark; font-family: var(--font); }
+  body { margin: 0; padding: 10px; box-sizing: border-box; background: var(--bg, Canvas); color: var(--ink, CanvasText); }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  .grid { display: grid; grid-template-columns: minmax(320px, 1.25fr) minmax(300px, 1fr); gap: 12px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .card { border: 1px solid var(--rule, #8884); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; font-size: 14px; }
+  .row label { display: flex; gap: 5px; align-items: center; }
+  input[type=number] { width: 4.6em; }
+  button { padding: 5px 10px; }
+  button.go { font-weight: 600; }
+  button.stop { background: #c62828; color: #fff; border: 0; font-weight: 700; }
+  .imgwrap { position: relative; }
+  #look { width: 100%; display: block; border-radius: 6px; cursor: crosshair; }
+  #box { position: absolute; border: 2px dashed #ff9800; pointer-events: none; display: none; }
+  canvas#glyph { width: 100%; max-width: 360px; aspect-ratio: 1; display: block; border: 1px solid var(--rule, #8884); border-radius: 6px; background: var(--bg2, #8881); }
+  #prev { width: 100%; display: none; border-radius: 6px; margin-top: 6px; }
+  .kv { font: 12px var(--mono, monospace); white-space: pre-wrap; opacity: .9; }
+  .warn { color: #e65100; } .bad { color: #c62828; } .ok { color: #2e7d32; }
+  #log { font: 12px var(--mono, monospace); white-space: pre-wrap; max-height: 180px; overflow: auto; opacity: .85; }
+  .letters button { width: 2.2em; padding: 4px 0; font: 600 15px var(--mono, monospace); }
+  .letters button.sel { outline: 2px solid #ff9800; }
+  .seg button.sel { outline: 2px solid #ff9800; font-weight: 600; }
+  .grid > * { min-width: 0; }
+  #drawcard { grid-column: 1 / -1; display: none; min-width: 0; }
+  .padwrap { overflow: auto; max-width: 100%; }
+  canvas#pad { display: block; touch-action: none; cursor: crosshair; border: 1px solid var(--rule, #8884); background: var(--bg2, #8881); }
+  #ruler { height: 8px; background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 10%); border-bottom: 2px solid currentColor; margin-top: 4px; }
+</style><script src="../themes/theme.js"></script></head>
+<body>
+<div class="row">
+  <b>Writing</b>
+  <label>arm <select id="arm"></select></label>
+  <span id="armstate" class="kv"></span>
+  <button class="stop" id="estop" title="E-stop every node (the landing page's E-STOP ALL)">E-STOP</button>
+</div>
+<div class="grid">
+<div>
+  <div class="card">
+    <h2>1. Writing surface (orientation only)</h2>
+    <div class="row"><button id="p_table" title="A horizontal surface: normal straight up">Tabletop</button>
+      <button id="p_wall" title="A vertical surface facing the robot: normal pointing back at it">Wall ahead</button>
+      <span class="kv">or measure:</span><button id="lookbtn">Look</button><span class="kv">then drag a box on the surface; only its orientation is used, never its distance</span></div>
+    <div class="imgwrap"><img id="look" alt=""><div id="box"></div></div>
+    <div class="row kv" id="planeinfo">no plane yet</div>
+  </div>
+  <div class="card">
+    <h2>Preview on the robot</h2>
+    <img id="prev" alt="">
+    <div class="kv" id="previnfo">Preview the letter to see the path drawn into the latest view (yellow TCP, magenta fingertips).</div>
+  </div>
+</div>
+<div>
+  <div class="card">
+    <h2>2. Arm and gripper</h2>
+    <div class="row">
+      <button id="enable" title="MoMa takes the arm's lease; the arm floats (move it by hand)">Enable (float)</button>
+      <button id="float" title="Servoing off: move it by hand; the gripper keeps holding">Float</button>
+      <button id="hold" title="Hold where the hand is now (servo)">Hold</button>
+      <button id="cancel" title="End the motion: hold where the command is">Stop motion</button>
+      <button id="release" title="Disable and release the lease: the arm floats, the gripper goes into DAMPING (it lets the pen go)">Release</button>
+    </div>
+    <div class="row">
+      <label>gap <input id="gap" type="number" min="0" max="90" step="1" value="12"> mm</label>
+      <label>force <input id="force" type="number" min="2" max="40" step="1" value="15"> N</label>
+      <button id="grip" title="Close to this gap with this force limit: it holds the pen">Grip</button>
+      <button id="open" title="Open to 40 mm">Open</button>
+      <span class="kv" id="gripinfo"></span>
+    </div>
+  </div>
+  <div class="card">
+    <h2>3. What to write</h2>
+    <div class="row seg"><button id="src_letter">Letter</button><button id="src_draw" title="Draw strokes with the mouse, to scale (the card below)">Drawing</button>
+      <span class="kv" id="srcinfo"></span></div>
+    <div id="letteropts">
+      <div class="row letters" id="letters"></div>
+      <div class="row">
+        <label>font <select id="font"><option value="print">Print</option><option value="block">Block (straight)</option><option value="italic">Italic</option></select></label>
+        <label>height <input id="height" type="number" min="10" max="100" step="5" value="40"> mm</label>
+      </div>
+    </div>
+    <div class="row">
+      <label title="pen-down speed">write <input id="vw" type="number" min="5" max="80" step="5" value="25"> mm/s</label>
+      <label title="pen-up travel speed">travel <input id="vt" type="number" min="5" max="80" step="5" value="40"> mm/s</label>
+      <label title="pen up: away from the surface along its normal">lift <input id="lift" type="number" min="2" max="30" step="1" value="8"> mm</label>
+      <label title="pen down: into the surface along its normal, for contact (the arm is position controlled: keep it small)">press <input id="press" type="number" min="0" max="5" step="0.5" value="1"> mm</label>
+    </div>
+    <div class="row">
+      <canvas id="glyph" width="360" height="360"></canvas>
+      <div class="kv" id="glyphinfo"></div>
+    </div>
+    <div class="row">
+      <button id="preview" class="go">Preview on the robot</button>
+      <label><input id="ontip" type="checkbox"> the pen tip is on the surface at the <b>&nbsp;start dot&nbsp;</b></label>
+      <button id="write" class="go" disabled>Write</button><span class="kv warn" id="why"></span>
+    </div>
+    <div class="kv" id="writeinfo"></div>
+  </div>
+  <div class="card"><h2>Log</h2><div id="log"></div></div>
+</div>
+<div class="card" id="drawcard">
+  <h2>Drawing (to scale: grid lines every 10 mm, the dashed circle is the trajectory limit around the start)</h2>
+  <div class="row">
+    <button id="d_undo">Undo stroke</button><button id="d_clear">Clear</button>
+    <span class="kv">|</span>
+    <label>name <input id="d_name" size="12" placeholder="pictogram"></label><button id="d_save">Save</button>
+    <label>saved <select id="d_list"><option value="">-</option></select></label><button id="d_load">Load</button><button id="d_del">Delete</button>
+    <span class="kv">saved in this browser only</span>
+  </div>
+  <div class="padwrap"><canvas id="pad"></canvas></div>
+  <div class="row kv" id="drawinfo"></div>
+  <div class="row">
+    <label title="Screen scale: hold a ruler to the bar below and adjust until it is 100 mm long; then the drawing on screen is life size">screen scale <input id="pxmm" type="number" min="1" max="12" step="0.05"> px/mm</label>
+    <button id="pxmm_dn">−1 %</button><button id="pxmm_up">+1 %</button>
+    <span class="kv">the bar below should measure 100 mm</span>
+  </div>
+  <div id="ruler"></div>
+</div>
+</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const M = p => `../nodes/agent_interface/${p}`;
+const H = {"X-Operator": "human", "Content-Type": "application/json"};
+const log = (m, cls) => { const d = document.createElement("div"); if (cls) d.className = cls; d.textContent = `${new Date().toLocaleTimeString()}  ${m}`; $("log").prepend(d); };
+async function api(path, method = "GET", body) {
+  const r = await fetch(M(path), {method, headers: H, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store"});
+  let d = null; try { d = await r.json(); } catch (e) {}
+  if (!r.ok) { const msg = d && d.detail ? (typeof d.detail === "string" ? d.detail : JSON.stringify(d.detail)) : `HTTP ${r.status}`; const e = new Error(msg); e.data = d; throw e; }
+  return d;
+}
+const arm = () => $("arm").value;
+const LS = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem("writing." + k)); localStorage.setItem("writing." + k, JSON.stringify(v)); } catch (e) { return null; } };
+
+// ---------------------------------------------------------------- fonts: single strokes, in English stroke order
+// Glyph units: cap height 1, baseline 0, x to the right. A stroke: "M x y" then "L x y" lines and "A cx cy r a0 a1" arcs
+// (degrees, a0 -> a1: increasing = counter-clockwise; the arc starts where the pen is, at a0 on that circle).
+// Stroke order and directions follow common school print (top to bottom, left to right; circles counter-clockwise
+// from the top right); the first point of the first stroke is the letter's start: where the pen tip is when you write.
+const PRINT = {
+  A: ["M .5 1 L 0 0", "M .5 1 L 1 0", "M .2 .4 L .8 .4"],
+  B: ["M 0 1 L 0 0", "M 0 1 L .45 1 A .45 .75 .25 90 -90 L 0 .5", "M 0 .5 L .5 .5 A .5 .25 .25 90 -90 L 0 0"],
+  C: ["M .85 .82 A .5 .5 .5 40 320"],
+  D: ["M 0 1 L 0 0", "M 0 1 L .35 1 A .35 .5 .5 90 -90 L 0 0"],
+  E: ["M 0 1 L 0 0", "M 0 1 L .7 1", "M 0 .5 L .55 .5", "M 0 0 L .7 0"],
+  F: ["M 0 1 L 0 0", "M 0 1 L .7 1", "M 0 .5 L .55 .5"],
+  G: ["M .85 .82 A .5 .5 .5 40 345 L .98 .45 L .6 .45"],
+  H: ["M 0 1 L 0 0", "M .8 1 L .8 0", "M 0 .5 L .8 .5"],
+  I: ["M .3 1 L .3 0", "M 0 1 L .6 1", "M 0 0 L .6 0"],
+  J: ["M .7 1 L .7 .3 A .35 .3 .35 0 -180"],
+  K: ["M 0 1 L 0 0", "M .75 1 L 0 .45 L .75 0"],
+  L: ["M 0 1 L 0 0 L .65 0"],
+  M: ["M 0 1 L 0 0", "M 0 1 L .45 .25 L .9 1 L .9 0"],
+  N: ["M 0 1 L 0 0", "M 0 1 L .75 0 L .75 1"],
+  O: ["M .5 1 A .5 .5 .5 90 450"],
+  P: ["M 0 1 L 0 0", "M 0 1 L .45 1 A .45 .75 .25 90 -90 L 0 .5"],
+  Q: ["M .5 1 A .5 .5 .5 90 450", "M .6 .3 L .95 -.05"],
+  R: ["M 0 1 L 0 0", "M 0 1 L .45 1 A .45 .75 .25 90 -90 L 0 .5 L .7 0"],
+  S: ["M .78 .85 A .42 .75 .25 25 270 A .42 .25 .25 90 -155"],
+  T: ["M .4 1 L .4 0", "M 0 1 L .8 1"],
+  U: ["M 0 1 L 0 .35 A .4 .35 .4 180 360 L .8 1"],
+  V: ["M 0 1 L .4 0 L .8 1"],
+  W: ["M 0 1 L .25 0 L .5 .7 L .75 0 L 1 1"],
+  X: ["M 0 1 L .8 0", "M .8 1 L 0 0"],
+  Y: ["M 0 1 L .4 .5", "M .8 1 L .4 .5 L .4 0"],
+  Z: ["M 0 1 L .8 1 L 0 0 L .8 0"],
+  "0": ["M .4 1 A .4 .5 .5 90 450"],
+  "1": ["M .1 .8 L .35 1 L .35 0"],
+  "2": ["M .05 .75 A .38 .7 .32 160 -20 L 0 0 L .75 0"],
+  "3": ["M .05 .85 A .35 .73 .25 140 -90 A .35 .27 .25 90 -140"],
+  "4": ["M .5 1 L 0 .35 L .75 .35", "M .55 1 L .55 0"],
+  "5": ["M .7 1 L .1 1 L .05 .55 A .37 .32 .32 145 -150"],
+  "6": ["M .65 .95 A .65 .55 .6 105 180 A .38 .3 .3 180 540"],
+  "7": ["M 0 1 L .75 1 L .25 0"],
+  "8": ["M .62 .9 A .38 .75 .25 30 270 A .38 .25 .25 90 -270 A .38 .75 .25 -90 30"],
+  "9": ["M .7 .7 A .38 .7 .3 0 360 L .68 0"],
+};
+function parseStroke(s) {             // -> list of segments [{t:"L", p:[x,y]} | {t:"A", c, r, a0, a1}] and the start
+  const tk = s.trim().split(/\s+/); let i = 0, start = null; const segs = [];
+  while (i < tk.length) {
+    const c = tk[i++];
+    if (c === "M") { start = [+tk[i], +tk[i + 1]]; i += 2; }
+    else if (c === "L") { segs.push({t: "L", p: [+tk[i], +tk[i + 1]]}); i += 2; }
+    else if (c === "A") { segs.push({t: "A", c: [+tk[i], +tk[i + 1]], r: +tk[i + 2], a0: +tk[i + 3], a1: +tk[i + 4]}); i += 5; }
+    else throw new Error("bad glyph token " + c);
+  }
+  return {start, segs};
+}
+// polyline of a stroke: arcs in steps of `stepDeg` (Block: 45 deg, straight sides); `shear`: italic slant
+function strokePoints(s, stepDeg, shear) {
+  const {start, segs} = parseStroke(s); const pts = [start.slice()];
+  for (const g of segs) {
+    if (g.t === "L") pts.push(g.p.slice());
+    else {
+      const n = Math.max(1, Math.ceil(Math.abs(g.a1 - g.a0) / stepDeg));
+      for (let k = 1; k <= n; k++) { const a = (g.a0 + (g.a1 - g.a0) * k / n) * Math.PI / 180; pts.push([g.c[0] + g.r * Math.cos(a), g.c[1] + g.r * Math.sin(a)]); }
+    }
+  }
+  return pts.map(([x, y]) => [x + shear * y, y]);
+}
+const FONTS = {print: {step: 12, shear: 0}, block: {step: 45, shear: 0}, italic: {step: 12, shear: 0.22}};
+function glyph(ch, font) {          // strokes as polylines, glyph units, the start at (0, 0)
+  const f = FONTS[font]; const strokes = PRINT[ch].map(s => strokePoints(s, f.step, f.shear));
+  const [x0, y0] = strokes[0][0];
+  return strokes.map(st => st.map(([x, y]) => [x - x0, y - y0]));
+}
+
+// ---------------------------------------------------------------- the plane and the writing frame
+// n: the surface normal (base frame, out of the surface, toward the robot). Writing frame: v "up" = base z projected
+// on the plane (on a near-horizontal table: base +x, away from the robot), u "right" = v x n (as seen by the writer).
+const norm = a => Math.hypot(...a), unit = a => { const l = norm(a); return a.map(v => v / l); };
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const sub = (a, b) => a.map((v, i) => v - b[i]);
+const scl = (a, s) => a.map(v => v * s);
+function frame(n) {
+  n = unit(n);
+  let up = Math.abs(n[2]) > 0.9 ? [1, 0, 0] : [0, 0, 1];
+  const v = unit(sub(up, scl(n, dot(up, n)))), u = cross(v, n);
+  return {u, v, n};
+}
+let plane = LS("plane");           // {normal, tilt, orientation, t, rms}
+
+// ---------------------------------------------------------------- the letter -> MoMa waypoints (arm frame axes)
+let Rab = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];        // the arm frame's rotation in base (GET /arms/{a}/geometry)
+const toArm = d => [0, 1, 2].map(j => Rab[0][j] * d[0] + Rab[1][j] * d[1] + Rab[2][j] * d[2]);   // R^T d
+// what to write as strokes in metres on the plane (u right, v up), the start at (0, 0)
+function strokesM() {
+  if (src === "draw") { const s = drawn.filter(st => st.length > 1); if (!s.length) return []; const [x0, y0] = s[0][0]; return s.map(st => st.map(([x, y]) => [(x - x0) / 1000, (y - y0) / 1000])); }
+  const h = +$("height").value / 1000; return glyph(sel, $("font").value).map(st => st.map(([x, y]) => [x * h, y * h]));
+}
+const what = () => src === "draw" ? `drawing${$("d_name").value ? " " + $("d_name").value : ""}` : `${sel} (${$("font").value}, ${$("height").value} mm)`;
+function plan() {
+  const P = {vw: +$("vw").value / 1000, vt: +$("vt").value / 1000, lift: +$("lift").value / 1000, press: +$("press").value / 1000};
+  const F = frame(plane.normal), strokes = strokesM();
+  const at = ([x, y], z) => toArm([0, 1, 2].map(k => F.u[k] * x + F.v[k] * y + F.n[k] * z));
+  const wps = []; let t = 0, cur = [0, 0, 0];
+  const go = (p, speed) => { const d = norm(sub(p, cur)); if (d < 1e-5) return; t += Math.max(d / speed, 0.04); wps.push({t: +t.toFixed(3), pos: p.map(v => +v.toFixed(5))}); cur = p; };
+  const vz = Math.min(P.vt, 0.02);                   // pen up / down along the normal: never faster than 20 mm/s
+  strokes.forEach((st, i) => {
+    if (i > 0) { go(at(st[0], P.lift), P.vt); }       // travel lifted to the next stroke's start
+    go(at(st[0], -P.press), vz);                       // touch down (the first: press in from the start)
+    for (const p of st.slice(1)) go(at(p, -P.press), P.vw);
+    go(at(st[st.length - 1], P.lift), vz);             // lift off
+  });
+  return {wps, strokes, P, F, duration: t};
+}
+
+// ---------------------------------------------------------------- the glyph preview (2D, plane coordinates)
+// strokes onto a canvas: ink, dashed pen-up moves, arrowheads, stroke numbers, the pink start dot. P: point -> pixels
+function paintStrokes(g, strokes, P, lw) {
+  const css = getComputedStyle(document.body).color;
+  let prevEnd = null; const labels = [];
+  strokes.forEach((st, i) => {
+    if (prevEnd) { g.setLineDash([5, 5]); g.strokeStyle = "#999"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(...P(prevEnd)); g.lineTo(...P(st[0])); g.stroke(); g.setLineDash([]); }
+    g.strokeStyle = css; g.lineWidth = lw; g.lineCap = "round"; g.lineJoin = "round"; g.beginPath();
+    st.forEach((p, k) => k ? g.lineTo(...P(p)) : g.moveTo(...P(p))); g.stroke();
+    const a = P(st[st.length - 2] || st[0]), b = P(st[st.length - 1]), ang = Math.atan2(b[1] - a[1], b[0] - a[0]);   // an arrowhead
+    g.fillStyle = "#ff9800"; g.beginPath(); g.moveTo(...b); g.lineTo(b[0] - 12 * Math.cos(ang - 0.4), b[1] - 12 * Math.sin(ang - 0.4)); g.lineTo(b[0] - 12 * Math.cos(ang + 0.4), b[1] - 12 * Math.sin(ang + 0.4)); g.fill();
+    // the stroke's number beside its start, moved along when another stroke starts at the same place (A: 1 and 2)
+    const q = P(st[0]); let lx = q[0] + 9, ly = q[1] - 9;
+    while (labels.some(([x, y]) => Math.hypot(x - lx, y - ly) < 16)) lx += 16;
+    labels.push([lx, ly]); g.fillStyle = "#ff9800"; g.font = "bold 15px sans-serif"; g.fillText(String(i + 1), lx, ly);
+    prevEnd = st[st.length - 1];
+  });
+  if (strokes.length) { const o = P(strokes[0][0]); g.fillStyle = "#e91e63"; g.beginPath(); g.arc(o[0], o[1], 7, 0, 7); g.fill(); }
+}
+function drawGlyph() {
+  const cv = $("glyph"), g = cv.getContext("2d"), W = cv.width;
+  g.clearRect(0, 0, W, W);
+  const strokes = strokesM();
+  if (!strokes.length) { $("glyphinfo").textContent = src === "draw" ? "draw in the card below" : ""; return; }
+  const xs = strokes.flat().map(p => p[0]), ys = strokes.flat().map(p => p[1]);
+  const mx = Math.min(...xs), Mx = Math.max(...xs), my = Math.min(...ys), My = Math.max(...ys);
+  const s = 0.7 * W / Math.max(Mx - mx, My - my, 0.02), ox = W / 2 - s * (mx + Mx) / 2, oy = W / 2 + s * (my + My) / 2;
+  paintStrokes(g, strokes, ([x, y]) => [ox + s * x, oy - s * y], 4);
+  if (plane) {
+    const pl = plan();
+    $("glyphinfo").innerHTML = `${strokes.length} stroke${strokes.length > 1 ? "s" : ""}, ${pl.wps.length} waypoints` +
+      (pl.wps.length > 200 ? ' <span class="bad">(over 200: simplify)</span>' : "") + `<br>` +
+      `about ${pl.duration.toFixed(1)} s` + (pl.duration > limits.max_duration_s ? ` <span class="bad">(over ${limits.max_duration_s} s)</span>` : "") +
+      `<br>${(1000 * (Mx - mx)).toFixed(0)} × ${(1000 * (My - my)).toFixed(0)} mm<br>pink dot: the start<br>(the pen tip goes there)<br>dashed: pen up`;
+  } else $("glyphinfo").textContent = "measure the surface first";
+}
+let sel = LS("letter") || "A";
+for (const ch of Object.keys(PRINT)) { const b = document.createElement("button"); b.textContent = ch; b.onclick = () => { sel = ch; LS("letter", ch); mark(); }; $("letters").appendChild(b); }
+function mark() { document.querySelectorAll(".letters button").forEach(b => b.classList.toggle("sel", b.textContent === sel)); stale(); drawGlyph(); }
+for (const id of ["font", "height", "vw", "vt", "lift", "press"]) {
+  const v = LS("cfg." + id); if (v !== null && v !== undefined) $(id).value = v;
+  $(id).onchange = () => { LS("cfg." + id, $(id).value); stale(); drawGlyph(); };
+}
+
+// ---------------------------------------------------------------- 1. the plane: look, drag a box, MoMa fits it
+let snap = null, imgSize = null, drag = null;
+function showPlane() {
+  if (!plane) { $("planeinfo").textContent = "no plane yet"; return; }
+  const n = plane.normal.map(v => v.toFixed(3)).join(", ");
+  $("planeinfo").innerHTML = `<span class="ok">plane</span> ${plane.orientation}, ${plane.tilt.toFixed(1)}° from vertical; normal (base) [${n}]` +
+    (plane.preset ? "; preset" : `; rms ${(plane.rms * 1000).toFixed(1)} mm, ${plane.inliers} points; measured ${new Date(plane.t).toLocaleString()}`);
+}
+function preset(normal, orientation, tilt) {
+  plane = {normal, tilt, orientation, rms: 0, inliers: 0, t: Date.now(), preset: true};
+  LS("plane", plane); showPlane(); stale(); drawGlyph(); log(`plane: ${orientation} (preset)`);
+}
+$("p_table").onclick = () => preset([0, 0, 1], "tabletop", 90);
+$("p_wall").onclick = () => preset([-1, 0, 0], "wall ahead", 0);
+$("lookbtn").onclick = async () => {
+  try { const r = await api("look", "POST", {comment: "writing tool: the surface"}); snap = r.snapshot; imgSize = r.image_size; $("look").src = M(r.image); log(`look: ${snap}`); }
+  catch (e) { log("look: " + e.message, "bad"); }
+};
+const imgXY = ev => { const b = $("look").getBoundingClientRect(); return [(ev.clientX - b.left) / b.width, (ev.clientY - b.top) / b.height, b]; };
+$("look").onmousedown = ev => { ev.preventDefault(); drag = imgXY(ev); };
+window.addEventListener("mousemove", ev => {
+  if (!drag) return; const [x, y, b] = imgXY(ev), x0 = Math.min(drag[0], x), y0 = Math.min(drag[1], y);
+  Object.assign($("box").style, {display: "block", left: `${x0 * b.width}px`, top: `${y0 * b.height}px`, width: `${Math.abs(x - drag[0]) * b.width}px`, height: `${Math.abs(y - drag[1]) * b.height}px`});
+});
+window.addEventListener("mouseup", async ev => {
+  if (!drag) return; const [x, y] = imgXY(ev), d = drag; drag = null;
+  if (!snap || Math.abs(x - d[0]) < 0.02 || Math.abs(y - d[1]) < 0.02) { $("box").style.display = "none"; return; }
+  const box = [Math.min(d[0], x) * imgSize[0], Math.min(d[1], y) * imgSize[1], Math.max(d[0], x) * imgSize[0], Math.max(d[1], y) * imgSize[1]].map(Math.round);
+  try {
+    const r = await api("query/plane", "POST", {snapshot: snap, select: {box}, comment: "writing tool: the surface"});
+    if (r.inlier_fraction < 0.6) log(`plane: only ${(100 * r.inlier_fraction).toFixed(0)} % of the box on one plane: select only the surface`, "warn");
+    plane = {normal: r.base.normal, tilt: r.tilt_from_vertical_deg, orientation: r.orientation, rms: r.rms_m, inliers: r.inliers, t: Date.now()};
+    LS("plane", plane); showPlane(); stale(); drawGlyph();
+    log(`plane: ${r.orientation}, ${r.tilt_from_vertical_deg.toFixed(1)}° from vertical, rms ${(r.rms_m * 1000).toFixed(1)} mm` + (r.warning ? ` (${r.warning})` : ""));
+    $("look").src = M(r.overlay);
+  } catch (e) { log("plane: " + e.message, "bad"); }
+});
+
+// ---------------------------------------------------------------- 2. arm and gripper
+async function armCall(path, body, what) {
+  try { const r = await api(`arms/${arm()}/${path}`, "POST", body || {comment: "writing tool"}); log(`${what}: ok`); refresh(); return r; }
+  catch (e) { log(`${what}: ${e.message}`, "bad"); refresh(); }
+}
+$("enable").onclick = () => armCall("enable", undefined, "enable (floats)");
+$("float").onclick = () => armCall("float", undefined, "float");
+$("hold").onclick = () => armCall("servo", {delta: {pos: [0, 0, 0]}, align_wheels: false, comment: "writing tool: hold here"}, "hold");
+$("cancel").onclick = () => armCall("cancel", undefined, "stop motion");
+$("release").onclick = () => { if (confirm("Release: the gripper goes into damping and lets the pen go. Release?")) armCall("disable", undefined, "release"); };
+$("grip").onclick = () => armCall("gripper", {gap_mm: +$("gap").value, max_force_n: +$("force").value, comment: "writing tool: grip"}, `grip ${$("gap").value} mm / ${$("force").value} N`);
+$("open").onclick = () => armCall("gripper", {gap_mm: 40, max_force_n: +$("force").value, comment: "writing tool: open"}, "open 40 mm");
+$("estop").onclick = async () => { try { await fetch("../api/estop", {method: "POST"}); log("E-STOP sent", "bad"); } catch (e) { log("e-stop: " + e.message, "bad"); } };
+let armst = null;
+async function refresh() {
+  try {
+    armst = await api(`arms/${arm()}/state`);
+    const g = armst.gripper || {}, m = armst.motion || {};
+    $("armstate").textContent = `${armst.state}` + (armst.lease && armst.lease.held ? ` · lease: ${armst.lease.holder}` : " · no lease") +
+      (m.phase ? ` · ${m.kind}${m.name ? " " + m.name : ""} ${m.phase}` : "");
+    $("gripinfo").textContent = `gap ${g.gap_mm != null ? g.gap_mm.toFixed(1) : "?"} mm` + (g.force_n != null ? `, ${g.force_n.toFixed(1)} N` : "") + (g.mode ? ` (${g.mode})` : "");
+  } catch (e) { $("armstate").textContent = e.message; }
+  gate();
+}
+
+// ---------------------------------------------------------------- 3. preview, write
+let previewed = null;                // {key, t}: the last good preview of these settings
+const key = () => JSON.stringify([src, src === "draw" ? drawn : sel, arm(), plane && plane.normal, ...["font", "height", "vw", "vt", "lift", "press"].map(i => $(i).value)]);
+function stale() { previewed = null; gate(); }
+function gate() {
+  const busy = armst && armst.motion && ["executing", "settling"].includes(armst.motion.phase);
+  const why = !plane ? "measure the surface first" : !previewed || previewed.key !== key() ? "preview first (these settings)" :
+              Date.now() - previewed.t > 120e3 ? "preview again (over 2 min old)" : !(armst && armst.lease && armst.lease.held) ? "enable the arm first" :
+              busy ? "a motion is running" : !$("ontip").checked ? "confirm the pen tip is on the surface at the start dot" : "";
+  $("write").disabled = !!why || !!$("writeinfo").dataset.busy; $("write").title = why || "write it now"; $("why").textContent = why;
+}
+$("ontip").onchange = gate;
+function body(preview) {
+  const pl = plan();
+  if (!pl.wps.length) throw new Error("nothing to write");
+  if (pl.duration > limits.max_duration_s) throw new Error(`it takes ${pl.duration.toFixed(1)} s, over the ${limits.max_duration_s} s limit: raise the write / travel speed or make it smaller`);
+  if (pl.wps.length > 200) throw new Error(`${pl.wps.length} waypoints, over 200: fewer or simpler strokes`);
+  return {waypoints: pl.wps, frame: "world", point: "fingertips", preview, align_wheels: false, comment: `writing tool: ${what()}`};
+}
+async function geometry() { const g = await api(`arms/${arm()}/geometry`); Rab = g.frames.arm_in_base.matrix.slice(0, 3).map(r => r.slice(0, 3)); return g; }
+$("preview").onclick = async () => {
+  if (!plane) { log("measure the surface first", "warn"); return; }
+  try {
+    await geometry();
+    try { await api("look", "POST", {comment: "writing tool: for the preview"}); } catch (e) {}
+    const r = await api(`arms/${arm()}/trajectory`, "POST", body(true)), t = r.trajectory;
+    const ok = t.allowed !== false;
+    $("previnfo").innerHTML = `${ok ? '<span class="ok">allowed</span>' : '<span class="bad">NOT allowed</span>'}: ${t.duration_s.toFixed(1)} s, peak ${(t.peak_speed * 1000).toFixed(0)} mm/s, ` +
+      `within ${(t.max_radius_m * 1000).toFixed(0)} mm of the start; limits ${t.limits.max_speed * 1000} mm/s, ${t.limits.radius_m * 1000} mm, ${t.limits.max_duration_s} s` +
+      ((r.warnings || []).length ? `<br><span class="warn">${r.warnings.join("<br>")}</span>` : "");
+    if (r.view) { $("prev").src = M(r.view); $("prev").style.display = "block"; }
+    previewed = ok ? {key: key(), t: Date.now()} : null;
+    log(`preview ${what()}: ${ok ? "allowed" : "NOT allowed"}`, ok ? "" : "bad");
+  } catch (e) { previewed = null; $("previnfo").innerHTML = `<span class="bad">refused</span>: ${e.message}`; log("preview: " + e.message, "bad"); }
+  gate();
+};
+$("write").onclick = async () => {
+  $("write").disabled = true; $("writeinfo").dataset.busy = "1"; $("writeinfo").textContent = "planning…";
+  try {
+    await geometry();
+    const r = await api(`arms/${arm()}/trajectory`, "POST", body(false));
+    $("writeinfo").textContent = `writing ${what()}: ${r.trajectory.duration_s.toFixed(1)} s…`; log(`write ${what()}: started (motion ${r.id})`);
+    $("ontip").checked = false;                       // the next letter starts where this one ends: confirm again
+    const w = await api(`arms/${arm()}/wait?timeout=60`);
+    const ph = (w.motion || {}).phase;
+    $("writeinfo").textContent = `${what()}: ${ph}${w.motion && w.motion.reason ? " (" + w.motion.reason + ")" : ""}; the arm holds there (pen lifted)`;
+    log(`write ${what()}: ${ph}`, ph === "done" ? "ok" : "warn");
+  } catch (e) { $("writeinfo").textContent = "refused, nothing moved: " + e.message; log("write: " + e.message, "bad"); }
+  delete $("writeinfo").dataset.busy; refresh();
+};
+
+// ---------------------------------------------------------------- the drawing: mouse strokes, in mm on the plane
+// Pad coordinates: mm, x right, y up (as the writer sees the surface), the origin at the pad's centre. The pad is to
+// scale: `pxmm` CSS pixels per mm (calibrate with the 100 mm bar), the grid in 10 mm squares. A stroke is one press
+// to release; it is thinned (points >= 0.5 mm apart) and simplified (0.3 mm) when it ends. The written path starts at
+// the first point of the first stroke: that is where the pen tip is when you press Write.
+const PAD_MM = [240, 160];
+let src = LS("src") || "letter", drawn = LS("drawing") || [], pen = null;
+let limits = {radius_m: 0.15, max_duration_s: 10};
+let pxmm = +(LS("pxmm") || 96 / 25.4);
+function rdp(pts, eps) {
+  if (pts.length < 3) return pts;
+  const [a, b] = [pts[0], pts[pts.length - 1]], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1e-9;
+  let iMax = 0, dMax = 0;
+  for (let i = 1; i < pts.length - 1; i++) { const d = Math.abs((b[0] - a[0]) * (a[1] - pts[i][1]) - (a[0] - pts[i][0]) * (b[1] - a[1])) / L; if (d > dMax) { dMax = d; iMax = i; } }
+  return dMax <= eps ? [a, b] : [...rdp(pts.slice(0, iMax + 1), eps).slice(0, -1), ...rdp(pts.slice(iMax), eps)];
+}
+function sizePad() {
+  const cv = $("pad"), dpr = window.devicePixelRatio || 1;
+  cv.style.width = `${PAD_MM[0] * pxmm}px`; cv.style.height = `${PAD_MM[1] * pxmm}px`;
+  cv.width = Math.round(PAD_MM[0] * pxmm * dpr); cv.height = Math.round(PAD_MM[1] * pxmm * dpr);
+  $("ruler").style.width = `${100 * pxmm}px`; $("pxmm").value = pxmm.toFixed(2);
+  paintPad();
+}
+function paintPad() {
+  const cv = $("pad"), g = cv.getContext("2d"), k = cv.width / PAD_MM[0];
+  const P = ([x, y]) => [(x + PAD_MM[0] / 2) * k, (PAD_MM[1] / 2 - y) * k];
+  g.clearRect(0, 0, cv.width, cv.height);
+  g.lineWidth = 1;
+  for (let x = -PAD_MM[0] / 2; x <= PAD_MM[0] / 2; x += 10) { g.strokeStyle = x % 50 ? "#8883" : "#8886"; g.beginPath(); g.moveTo(...P([x, -PAD_MM[1] / 2])); g.lineTo(...P([x, PAD_MM[1] / 2])); g.stroke(); }
+  for (let y = -PAD_MM[1] / 2; y <= PAD_MM[1] / 2; y += 10) { g.strokeStyle = y % 50 ? "#8883" : "#8886"; g.beginPath(); g.moveTo(...P([-PAD_MM[0] / 2, y])); g.lineTo(...P([PAD_MM[0] / 2, y])); g.stroke(); }
+  const strokes = drawn.filter(st => st.length > 1);
+  if (strokes.length) {           // the trajectory limit: a circle of radius_m around the start (the pen lift adds a little)
+    const o = P(strokes[0][0]); g.setLineDash([6, 6]); g.strokeStyle = "#e91e63"; g.lineWidth = 1.5;
+    g.beginPath(); g.arc(o[0], o[1], limits.radius_m * 1000 * k, 0, 7); g.stroke(); g.setLineDash([]);
+  }
+  paintStrokes(g, strokes, P, Math.max(2, 0.8 * k));
+  if (pen && pen.length > 1) { g.strokeStyle = "#ff9800"; g.lineWidth = Math.max(2, 0.8 * k); g.beginPath(); pen.forEach((p, i) => i ? g.lineTo(...P(p)) : g.moveTo(...P(p))); g.stroke(); }
+  const all = strokes.flat(), o = strokes.length ? strokes[0][0] : null;
+  const reach = o ? Math.max(...all.map(p => Math.hypot(p[0] - o[0], p[1] - o[1]))) : 0;
+  const ink = strokes.reduce((a, st) => a + st.slice(1).reduce((b, p, i) => b + Math.hypot(p[0] - st[i][0], p[1] - st[i][1]), 0), 0);
+  $("drawinfo").innerHTML = strokes.length ? `${strokes.length} stroke${strokes.length > 1 ? "s" : ""}, ${all.length} points, ink ${ink.toFixed(0)} mm, ` +
+    `farthest ${reach.toFixed(0)} mm from the start` + (reach > limits.radius_m * 1000 ? ` <span class="bad">(over the ${limits.radius_m * 1000} mm limit)</span>` : "") : "press and drag to draw a stroke";
+}
+const padMM = ev => { const b = $("pad").getBoundingClientRect(); return [(ev.clientX - b.left) / b.width * PAD_MM[0] - PAD_MM[0] / 2, PAD_MM[1] / 2 - (ev.clientY - b.top) / b.height * PAD_MM[1]]; };
+$("pad").onpointerdown = ev => { ev.preventDefault(); $("pad").setPointerCapture(ev.pointerId); pen = [padMM(ev)]; };
+$("pad").onpointermove = ev => {
+  if (!pen) return; const p = padMM(ev), q = pen[pen.length - 1];
+  if (Math.hypot(p[0] - q[0], p[1] - q[1]) >= 0.5) { pen.push(p); paintPad(); }
+};
+const penUp = () => {
+  if (!pen) return;
+  if (pen.length > 1) { drawn.push(rdp(pen, 0.3).map(([x, y]) => [+x.toFixed(2), +y.toFixed(2)])); LS("drawing", drawn); stale(); drawGlyph(); }
+  pen = null; paintPad();
+};
+$("pad").onpointerup = penUp; $("pad").onpointercancel = penUp;
+const setDrawn = d => { drawn = d; LS("drawing", drawn); stale(); drawGlyph(); paintPad(); };
+$("d_undo").onclick = () => setDrawn(drawn.slice(0, -1));
+$("d_clear").onclick = () => { if (!drawn.length || confirm("Clear the drawing?")) setDrawn([]); };
+const saved = () => LS("drawings") || {};
+function listSaved() { const s = saved(); $("d_list").innerHTML = `<option value="">-</option>` + Object.keys(s).sort().map(n => `<option>${n.replace(/</g, "&lt;")}</option>`).join(""); }
+$("d_save").onclick = () => {
+  const n = $("d_name").value.trim(); if (!n) { log("drawing: name it first", "warn"); return; }
+  if (!drawn.length) { log("drawing: nothing drawn", "warn"); return; }
+  const s = saved(); if (s[n] && !confirm(`Replace the saved "${n}"?`)) return;
+  s[n] = drawn; LS("drawings", s); listSaved(); $("d_list").value = n; log(`drawing saved: ${n}`);
+};
+$("d_load").onclick = () => { const n = $("d_list").value; if (!n) return; $("d_name").value = n; setDrawn(saved()[n]); log(`drawing loaded: ${n}`); };
+$("d_del").onclick = () => { const n = $("d_list").value; if (!n || !confirm(`Delete the saved "${n}"?`)) return; const s = saved(); delete s[n]; LS("drawings", s); listSaved(); log(`drawing deleted: ${n}`); };
+const setPx = v => { pxmm = Math.min(12, Math.max(1, v)); LS("pxmm", pxmm); sizePad(); };
+$("pxmm").onchange = () => setPx(+$("pxmm").value);
+$("pxmm_dn").onclick = () => setPx(pxmm * 0.99); $("pxmm_up").onclick = () => setPx(pxmm * 1.01);
+function setSrc(s) {
+  src = s; LS("src", s);
+  $("src_letter").classList.toggle("sel", s === "letter"); $("src_draw").classList.toggle("sel", s === "draw");
+  $("letteropts").style.display = s === "letter" ? "" : "none"; $("drawcard").style.display = s === "draw" ? "block" : "none";
+  $("srcinfo").textContent = s === "draw" ? "draw below; it is written at the drawn size" : "";
+  stale(); drawGlyph(); if (s === "draw") sizePad();
+}
+$("src_letter").onclick = () => setSrc("letter"); $("src_draw").onclick = () => setSrc("draw");
+
+// ---------------------------------------------------------------- start
+(async () => {
+  try { const a = await api("arms"); $("arm").innerHTML = a.arms.map(n => `<option>${n}</option>`).join(""); const s = LS("arm"); if (s && a.arms.includes(s)) $("arm").value = s; }
+  catch (e) { log("MoMa (agent_interface) not reachable: " + e.message, "bad"); }
+  $("arm").onchange = () => { LS("arm", arm()); stale(); refresh(); };
+  try { limits = (await api("trajectory/limits")).limits; } catch (e) {}
+  listSaved(); setSrc(src); showPlane(); mark(); refresh(); setInterval(refresh, 1500);
+})();
+</script>
+</body></html>
