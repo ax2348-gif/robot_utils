@@ -333,3 +333,39 @@ def test_a_non_finite_goal_or_pose_aborts_instead_of_turning_at_the_cap():
     sim.th = math.nan
     sim.step()
     assert sim.servo.goal is None and sim.servo.result["result"] == "aborted"
+
+
+def test_single_curve_rotation_timing_and_brake():
+    from dataclasses import replace
+    from robot_utils.nodes.common.base_path import Curve
+
+    caps = Caps(.15, .5, .2, .8, .8, 3.)
+    samples = [(.015*i, .30*math.sin(math.pi*i/120)) for i in range(121)]
+    curve = Curve(reset_id=42, xy=samples)
+    ref = curve.reference((0, 0), (1.8, 0), 42, 2.)
+    for start, goal, epoch, cap in [((0, 0), (1.8, 0), 41, 2.), ((.12, 0), (1.8, 0), 42, 2.),
+                                    ((0, 0), (1.8, 0), 42, 1.81), ((0, 0), (1., 0), 42, 2.)]:
+        with pytest.raises(ValueError):
+            curve.reference(start, goal, epoch, cap)
+    with pytest.raises(ValueError):
+        Curve(reset_id=42, xy=samples[::10]).reference((0, 0), (1.8, 0), 42, 2.)
+    for mode in ("independent", "synchronized"):
+        motion = replace(Motion.from_caps(caps), speed=.08, pos_tol=.015, mode=mode)
+        goal = Goal(1.8, 0, math.pi/2, motion, 1, ref)
+        sim = Sim(caps)
+        sim.servo.set_goal(goal)
+        assert sim.run() and not sim.bad and sim.servo.result["result"] == "reached"
+        assert math.dist((sim.x, sim.y), (1.8, 0)) <= .025
+        assert abs(sim.th - math.pi/2) < .05
+        assert all(math.hypot(n.vx, n.vy) > .04 for t, d, n in sim.log if 2 < t < sim.t-2)
+        rotation_end = max(t for t, d, n in sim.log if n and abs(n.w) > .001)
+        if mode == "independent":
+            assert rotation_end < 5
+        else:
+            assert sim.t - rotation_end < 1.5
+    sim = Sim(caps)
+    sim.servo.set_goal(goal)
+    sim.run(1.)
+    sim.y += .10
+    assert sim.run() and not sim.bad
+    assert sim.servo.result["result"] == "aborted" and "curve" in sim.servo.result["reason"]

@@ -138,7 +138,7 @@ class Released(BaseModel):
 
 
 class ProfileOut(BaseModel):
-    profile: str = Field(description="The profile now in force: cautious | normal.")
+    profile: str = Field(description="The profile now in force: cautious | normal | survey.")
     caps: Caps = Field(description="The profile's caps (apply at the next enable).")
 
 
@@ -832,7 +832,7 @@ class NavState(BaseModel):
     estop: NavEStop
     session: Optional[Session] = Field(description="The open session; null if none.")
     profile: str = Field(description="Safety profile in force (for the next enable).")
-    profiles: dict[str, Caps] = Field(description="All profiles (cautious, normal).")
+    profiles: dict[str, Caps] = Field(description="All profiles (cautious, normal, survey).")
     enabled_by: Optional[str] = Field(description="agent | human; null when disabled.")
     caps: Optional[Caps] = Field(description="Caps of the last enable; null before.")
     latch: Optional[Latch] = Field(description="The human's hold; null if none.")

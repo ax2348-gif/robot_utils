@@ -63,3 +63,75 @@ POST start returns 202 while the recorder loads the description. A second start 
 - The broker shares matching anonymous, unconditional GETs to the configured streams, including the recorder. For the shipped config use /nodes/arm_left/stream?batch_ms=50, /nodes/camera/imu/stream or /nodes/camera/stream?streams=color&mode=jpeg&every=true. Query order is immaterial. A new reader gets the current schema. A slow reader is disconnected at its queue bound. The recorder reconnects and logs gaps. Closing the last reader releases the upstream. Different batch rates, formats, credentials and control requests keep separate semantics.
 - Open the **3D perception** card for the local marker view. **Robot depth & settings** opens the original view. Use the /nodes/3d_perception/overlays/hand_view prefix with its /fiducials, /frame?observe=true, /stream?observe=true and /shared endpoints. Color-only preview clients and tag viewers share a single capped feed. Matching snapshots use a fresh frame from the active feed. Concurrent identical cold snapshots and overlay state streams are shared. The original robot operations are still forwarded. Legacy /nodes/hand_view/ API links work and its page links back to 3D perception.
 - Full-rate camera recording and the 6 Hz marker feed are distinct. The marker feed carries the robot's synchronized pose, intrinsics and calibration input. For a simple preview during capture use the recorder's own preview to avoid that second feed. An overlay may skip frames. The full-rate recorder uses the ordered camera endpoint.
+
+## Point and click navigation
+
+Start the workstation with `./client` and open [SLAM](http://127.0.0.1:8189/nodes/slam/).
+The laptop runs registration, planning, rendering and preview confirmation. It talks to
+the configured upstream for 3D perception, estimator history and Agent MoMa. It does
+not enable the robot, acquire an arm lease or start a recording. The low-level
+controller has no dependency on the workstation.
+
+### Map and observations
+
+The sample registry looks for `.client/atlas/grid.npz` (arrays `state`, `mat`, `origin`,
+`resolution`) and `.client/atlas/full-atlas.npy` (XYZ points with normals). These are
+untracked. With no atlas directory the node builds a local grid from recent observations.
+Survey samples RGB-D while the page is visible. End survey to take a stationary view.
+If the near field has never been observed, a local grid may have no valid route.
+Unknown cells, the mapped mat and recent obstacles block the swept footprint.
+
+Atlas mode uses a bounded height correlation search and point-to-plane registration,
+with recent scans transformed using odometry. If the initial estimate is far away,
+set an approximate heading and pick the robot's position on the map. Review the fix.
+A bad registration can place a clear path in the wrong aisle. The atlas cannot
+predict moved furniture, people, cables, drops or obstacles in the camera blind zone.
+Keep the arms parked and empty throughout a move.
+
+### Preview and execution
+
+All routes below are relative to `/nodes/slam/`. See also `docs` at that prefix.
+
+1. `POST observe` with `{}` returns a paired map and color image, pose and frame stamp.
+   Optional `seed` is [x, y, yaw] in metres and radians. Survey observations cannot arm a preview.
+2. `POST preview` with e.g. `{"view":"rgb","pixel":[640,600],"stamp":123.45,"heading_rad":1.57,"mode":"synchronized"}`.
+   Use the actual observation stamp and original image pixels, with the origin at top left.
+   Use `"bev"` for a map click. RGB clicks require measured floor depth. Heading is absolute
+   counterclockwise from map +X. Omit it to hold the observed yaw. Synchronized aims to
+   finish turning near arrival. Independent turns as fast as the controller permits.
+3. Inspect both returned images, `path_m`, `spread_m`, `visible_fraction` and `runnable`.
+   Gold shows the path and nominal sweep. Blue adds the modeled drift allowance. White
+   indicates final heading. Only the map shows the complete route. Run requires an open
+   Agent MoMa session with the base enabled and idle. An unavailable base or a route
+   exceeding its caps can produce a view-only preview.
+4. Confirm with `POST run` and `{"confirm":true}` from the same HTTP cookie jar.
+   Browsers echo the displayed preview's ETag in If-Match. The node holds one pending
+   preview for 20 seconds. Observing, previewing again, stopping or consuming it clears
+   the previous one. Run accepts no coordinates or path overrides. It consumes the preview
+   before rechecking localization, camera calibration, arm envelope, map, upstream snapshot,
+   session, motion limits and estimator frame. A 202 means accepted for checking.
+5. Poll `GET state` for completion. `POST stop` requests braking. A failed acknowledgement
+   never causes a second goal. If stopping is unconfirmed, check the robot directly.
+
+The planner fits a clamped cubic B-spline around an obstacle-aware grid search.
+Samples roughly 2 cm apart describe **one** reference, with clearance checked along
+the sampled chords. Curves and straight runs over 2 m require both updated robot
+services. Unsupported requests fail without retrying as a straight drive.
+Cautious and normal retain their original limits. For supervised testing the human
+can select the survey motion profile in Agent MoMa before enabling. It allows up to
+8 m of checked arc length at up to 0.08 m/s. Selecting survey in the SLAM viewer only
+changes observation cadence.
+
+### Interpreting drift
+
+The initial model combines starting pose and tracking variance, slip proportional
+to travel, a scale term, heading error and integrated heading random walk. It charges
+the entire requested rotation up front in either timing mode. The grid search uses
+a lower bound on travel. Final acceptance uses cumulative path length and the full
+modeled width at each sample, plus allowances for cell and sample spacing.
+The response lists the coefficients in `noise`. The multiplier is a design margin,
+with no calibrated confidence level. Routes over 3 m extrapolate beyond the short
+windows examined in the first lab recording. The servo tracks in the estimator frame.
+No live atlas correction is applied during a goal. Reobserve after arrival to check
+the map-relative result. A network interruption may leave an accepted robot goal
+running. The robot's own reflex and estimator checks remain active.

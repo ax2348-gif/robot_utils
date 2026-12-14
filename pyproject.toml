@@ -49,6 +49,7 @@ wbc = ["pin>=4.1", "qpsolvers>=4.13", "daqp>=0.11"]
 where = ["src"]
 
 [tool.setuptools.package-data]
+"robot_utils.frontend.slam" = ["page.html"]
 "robot_utils.frontend" = ["nodes.yaml", "page.html", "recorder.html", "tools/*.html", "themes/*.css"]
 "robot_utils.nodes.description" = ["default_description.yaml"]
 "robot_utils.nodes.sim" = ["default_sim.yaml", "stack_nodes.yaml"]

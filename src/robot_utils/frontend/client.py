@@ -43,6 +43,18 @@ class Overlay(BaseModel):
         return (self.source,)
 
 
+class Slam(BaseModel):
+    """One workstation planner, reading only upstream robot services."""
+    model_config = ConfigDict(extra="forbid")
+    name: Literal["slam"] = "slam"
+    kind: Literal["slam"]
+    atlas: Path | None = None
+
+    @property
+    def needs(self):
+        return ("3d_perception", "estimator", "agent_interface")
+
+
 class Service(BaseModel):
     """An independently running, trusted client service. No command or arbitrary destination."""
     model_config = ConfigDict(extra="forbid")
@@ -58,7 +70,7 @@ class Registry(BaseModel):
     agent_overlay: Name | None = None
     label: Name | None = None
     host_id: Name = Field(default_factory=gethostname)
-    client_nodes: list[Annotated[Overlay | Service, Field(discriminator="kind")]] = Field(default_factory=list)
+    client_nodes: list[Annotated[Overlay | Service | Slam, Field(discriminator="kind")]] = Field(default_factory=list)
     pages: dict[Name, Name] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -78,11 +90,15 @@ class Registry(BaseModel):
         if self.host_id == "robot":
             raise ValueError("host_id 'robot' is reserved for the upstream robot")
         for node in self.client_nodes:
+            if isinstance(node, Slam) and set(node.needs) & names:
+                raise ValueError("SLAM needs upstream inputs")
             if isinstance(node, Overlay) and node.source in names:
                 raise ValueError("marker_overlay needs a source on the upstream frontend")
         validate_topology({n.name: set(n.needs) & names for n in self.client_nodes},
                           dict.fromkeys(names, self.host_id))
         for source, target in self.pages.items():
+            if any(isinstance(n, Slam) and target == n.name for n in self.client_nodes):
+                raise ValueError("SLAM is a separate node, not a page replacement")
             if source in names or target not in names:
                 raise ValueError("page replacements must map a robot instance to a client instance")
         return self
@@ -98,6 +114,8 @@ def load_registry(path: str | None) -> Registry:
     for node in config.client_nodes:
         if isinstance(node, Overlay):
             node.fits = [file.parent / p for p in node.fits]
+        if isinstance(node, Slam) and node.atlas:
+            node.atlas = (file.parent / node.atlas.expanduser()).resolve()
     return config
 
 
@@ -243,6 +261,9 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
     nodes = {n.name: n for n in config.client_nodes}
     children = {n.name: _overlay(n, robot, transport) for n in nodes.values() if isinstance(n, Overlay)}
     for n in nodes.values():
+        if isinstance(n, Slam):
+            from .slam.server import create_app as create_slam
+            children[n.name] = create_slam(robot.copy_with(path="/nodes/"), n.atlas, transport)
         if isinstance(n, Service) and n.port in (port, local_port):
             raise ValueError("a loopback service cannot point to the client or upstream")
     page = load_page()
@@ -438,7 +459,7 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
             if name == "recorder":
                 return MountedResponse(recorder_app, prefix)
             if name in children:
-                source = nodes[name].source
+                source = getattr(nodes[name], "source", None)
                 if subpath == "" and request.method == "GET" and markers.get(source) == name and source in active_views:
                     return RedirectResponse(f"/nodes/{source}/" + suffix)
                 return MountedResponse(children[name], prefix)

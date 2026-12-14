@@ -37,6 +37,7 @@ from typing import Optional
 import numpy as np
 
 from ..common.client import NodeClient, NodeError
+from ..common.base_path import Curve
 from ..common.lease import RequestError
 from ..common.server import EventLog
 from ..estimator.node import Upstream
@@ -101,8 +102,10 @@ PROFILES = {
     "normal": {"max_speed": 0.3, "max_omega": 0.8, "max_accel": 0.5, "max_alpha": 1.5, "max_jerk": 2.0,
                "max_ang_jerk": 6.0, "max_distance": 3.0, "max_rotation": 3.2},
 }
+# Explicit operator selection. Long moves require a checked curve, including straight lines.
+PROFILES["survey"] = {**PROFILES["cautious"], "max_speed": .08, "max_distance": 8.0}
 GOAL_OPTIONS = ("mode", "pos_tol", "heading_tol", "on_reach", "hold_band", "speed", "omega", "accel", "alpha",
-                "jerk", "ang_jerk", "min_wheel_speed", "stall_s")
+                "jerk", "ang_jerk", "min_wheel_speed", "stall_s", "curve")
 
 
 def wrap(a: float) -> float:
@@ -209,6 +212,7 @@ class AgentNav:
         self.enabled_by: Optional[str] = None
         self.enabled_at = 0.0                   # monotonic s when our last /enable returned (watcher ignores older polls)
         self.caps: Optional[dict] = None
+        self.enabled_profile = None
         self.reflex = {"force": True, "armed": False, "last": None, "blind": None, "stops": 0,
                        "margin": REFLEX_MARGIN, "tick_errors": 0, "failsafe_stops": 0}
         self._reflex_ok_t = 0.0          # monotonic: the last completed reflex check (or the start of the motion)
@@ -557,7 +561,8 @@ class AgentNav:
         return reply
 
     def _enable_base(self, actor: str, caps: Optional[dict], name: str) -> dict:
-        base = PROFILES[self.profile]
+        profile = self.profile
+        base = PROFILES[profile]
         cfg = dict(base)
         for k, v in (caps or {}).items():
             if k not in base:
@@ -580,7 +585,7 @@ class AgentNav:
         out = self._call("pose_servo", "POST", "/enable", {"client": f"agent_interface: {name}",
                                                            "config": {**cfg, "require_imu": self.require_imu}}, timeout=8)
         with self.lock:
-            self.enabled_by, self.caps = actor, cfg
+            self.enabled_by, self.caps, self.enabled_profile = actor, cfg, profile
             self.enabled_at = time.monotonic()
         reply = {"base": True, "profile": self.profile, "caps": cfg}
         if adopted:
@@ -944,7 +949,7 @@ class AgentNav:
                 "from_world": [round(v, 4) for v in (cx, cy, cth)], "distance": round(math.hypot(dx, dy), 4)}
 
     def _check(self, resolved: dict, snapshot: Optional[str],
-                also_use: Optional[list] = None) -> tuple[dict, Optional[Snapshot]]:
+                also_use: Optional[list] = None, curve=None) -> tuple[dict, Optional[Snapshot]]:
         """Path check against the given (or latest) snapshot alone, or combined with the snapshots
         ``also_use`` names (same world frame; coverage and obstacles from all of them). Never others by
         default: an older view may hold the arm, or the scene, where it no longer is. STALE only when the
@@ -965,7 +970,7 @@ class AgentNav:
                                             "reset since): it can't be combined")
                 recent.append(o)
         chk = G.path_check(s.cloud, tuple(resolved["from_world"]), tuple(resolved["world"]),
-                           others=[o.cloud for o in recent])
+                           others=[o.cloud for o in recent], curve=curve)
         chk["against_snapshot"] = s.sid
         chk["also_used"] = [o.sid for o in recent]
         by_cloud = {id(o.cloud): o for o in [s, *recent]}
@@ -1012,10 +1017,11 @@ class AgentNav:
 
     def plan_check(self, actor: str, frame: str, x: float, y: float, theta: float, snapshot: Optional[str] = None,
                    comment: str = "", arm: Optional[dict] = None, view: bool = True,
-                   also_use: Optional[list] = None, arms: Optional[dict] = None) -> dict:
+                   also_use: Optional[list] = None, arms: Optional[dict] = None, curve=None) -> dict:
         self._need_session(actor)
         r = self.resolve(frame, x, y, theta)
-        chk, s = self._check(r, snapshot, also_use)
+        path = self._curve(curve, frame, r)
+        chk, s = self._check(r, snapshot, also_use, path)
         tag = f"check{self.n_turn + 1}"
         imgs = self._check_images(chk, s, r, tag)
         out = {"goal": r, "check": _public(chk), "bev": f"images/{imgs[0]}" if imgs else None}
@@ -1287,6 +1293,17 @@ class AgentNav:
 
     # -- motion (explicit only) ---------------------------------------------------------------------
 
+    def _curve(self, curve, frame, resolved):
+        if curve is None:
+            return None
+        if frame != "global":
+            raise ValueError("a curve requires a global goal")
+        now = self.pose_now()
+        if now is None:
+            raise RequestError(503, "no estimator pose")
+        cap = (self.caps or PROFILES[self.profile])["max_distance"]
+        return Curve.model_validate(curve).reference(resolved["from_world"], resolved["world"], now[3], cap)
+
     def goal(self, actor: str, frame: str, x: float, y: float, theta: float, options: dict,
              snapshot: Optional[str] = None, comment: str = "", also_use: Optional[list] = None) -> dict:
         self._need_session(actor)
@@ -1307,9 +1324,18 @@ class AgentNav:
         if bad:
             raise ValueError(f"unknown goal options {sorted(bad)}")
         r = self.resolve(frame, x, y, theta)
-        chk, s = self._check(r, snapshot, also_use)
+        path = self._curve(options.get("curve"), frame, r)
+        chk, s = self._check(r, snapshot, also_use, path)
+        if self.enabled_profile == "survey" and not path and math.hypot(*r["local"][:2]) > PROFILES["cautious"]["max_distance"]:
+            raise RequestError(409, "long survey moves require a curve")
+        if path and (not reflex_on or not chk.get("checked") or chk.get("obstacle_points_in_path")
+                     or chk.get("snapshot_age_s", math.inf) >= 2
+                     or any("STALE" in warning for warning in chk.get("warnings", []))):
+            raise RequestError(409, "curve requires reflex and a fresh, clear snapshot check")
         lx, ly, lth = r["local"]
         body = {"frame": "local", "x": lx, "y": ly, "theta": lth, **{k: v for k, v in options.items() if v is not None}}
+        if path:
+            body.update(frame="global", x=x, y=y, theta=theta)
         self._base_busy_t = time.monotonic()
         ps = self._call("pose_servo", "POST", "/goal", body)
         rec = GoalRec(ps["goal_id"], {"frame": frame, "x": x, "y": y, "theta": theta, **options,

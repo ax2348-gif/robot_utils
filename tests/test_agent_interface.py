@@ -748,3 +748,38 @@ def test_a_hung_reflex_stops_the_base_instead_of_failing_open(stack):
     assert time.monotonic() - t0 < REFLEX_STALE_S + 4
     assert nav.reflex["failsafe_stops"] == 1
     assert get(st, "/state").json()["pose_world"][0] < 0.5                 # stopped well short of the goal
+
+
+def test_curve_goal_through_agent_and_servo(stack):
+    st = stack
+    assert post(st, "/session", {"agent": "Curve test"}).status_code == 200
+    assert post(st, "/enable", {"base": True, "arm": False}).status_code == 200
+    snap = post(st, "/look").json()["snapshot"]
+    state = get(st, "/state").json()
+    x, y, yaw = state["pose_world"]
+    samples = [[x + .28*t, y + .04*math.sin(t*math.pi)] for t in np.linspace(0, 1, 17)]
+    body = dict(frame="global", x=x+.28, y=y, theta=yaw+.16, snapshot=snap,
+                curve=dict(reset_id=state["reset_id"], xy=samples))
+    check = post(st, "/plan/check", {**body, "view": False})
+    assert check.status_code == 200, check.text
+    assert check.json()["check"]["length_m"] > .28
+    assert post(st, "/goal", {**body, "frame": "local", "reflex": True}).status_code == 422
+    r = post(st, "/goal", {**body, "reflex": True, "speed": .08, "mode": "synchronized"})
+    assert r.status_code == 200, r.text
+    gid = r.json()["goal_id"]
+    result = get(st, f"/goals/{gid}/wait", timeout=12).json()
+    assert result["done"] and result["result"]["result"] == "reached", result
+    assert get(st, "/state").json()["pose_world"] == pytest.approx([x+.28, y, yaw+.16], abs=.06)
+
+
+def test_survey_is_operator_selected_and_requires_curve_for_distance(stack):
+    st = stack
+    post(st, "/session", {"agent": "Survey test"})
+    assert post(st, "/profile/survey").status_code == 403
+    assert post(st, "/profile/survey", human=True).status_code == 200
+    caps = post(st, "/enable", {"base": True, "arm": False}).json()["caps"]
+    assert caps["max_distance"] == 8. and caps["max_speed"] == .08
+    wait_for(lambda: get(st, "/state").json()["pose_servo"]["status"] == "idle", 5)
+    assert post(st, "/goal", {"x": 2.2, "reflex": True}).status_code == 409
+    assert get(st, "/state").json()["pose_servo"]["status"] == "idle"
+    assert not get(st, "/state").json()["goals"]

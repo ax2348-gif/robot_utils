@@ -59,6 +59,7 @@ import math
 from dataclasses import asdict, dataclass, field, replace
 from typing import Optional
 
+from ..common.base_path import Reference
 from ..swerve.constants import MODULES
 
 # Hard constraints (fixed in code).
@@ -121,6 +122,7 @@ class Goal:
     theta: float          # continuous (not wrapped): the heading to reach, turns included
     motion: Motion
     goal_id: int = 0
+    curve: Optional[Reference] = None
 
 
 @dataclass
@@ -454,6 +456,7 @@ class Servo:
     def set_goal(self, goal: Goal) -> None:
         """Replace the goal; the motion continues from the current commanded state."""
         self.goal, self.braking = goal, None
+        self.progress = 0.0
         self.lin_done = self.rot_done = False
         self.result = None
         self._progress = (math.inf, math.inf, self._t)
@@ -496,13 +499,20 @@ class Servo:
             return None, d
         caps, c = self.caps, self.cmd
         g = self.goal
+        aim = remaining = None
+        if g is not None and g.curve is not None:
+            assert pose is not None
+            self.progress, gap, aim, remaining = g.curve.follow(*pose[:2], self.progress)
+            if not gap <= .05:
+                self.stop("left the checked curve by more than 5 cm", "aborted")
+                g = None
         if g is None:      # braking: desired twist 0, with the caps' accel / jerk
             m = Motion.from_caps(caps)
             vdx = vdy = wd = 0.0
         else:
             m = g.motion
             assert pose is not None
-            vdx, vdy, wd = self._plan(g, pose, d)
+            vdx, vdy, wd = self._plan(g, pose, d, aim, remaining)
             if not all(math.isfinite(v) for v in (*pose, g.x, g.y, g.theta, vdx, vdy, wd)):
                 # backstop: a non-finite goal or pose must never become a command (min() / copysign() turned a
                 # NaN heading error into the full omega cap)
@@ -583,11 +593,13 @@ class Servo:
             return False
         return self._t - since > g.motion.stall_s
 
-    def _plan(self, g: Goal, pose, d: Diag) -> tuple[float, float, float]:
+    def _plan(self, g: Goal, pose, d: Diag, aim=None, remaining=None) -> tuple[float, float, float]:
         x, y, th = pose
         m = g.motion
-        ex, ey = g.x - x, g.y - y
-        dist = math.hypot(ex, ey)
+        tx, ty = aim if aim is not None else (g.x, g.y)
+        ex, ey = tx - x, ty - y
+        direction_norm = math.hypot(ex, ey)
+        dist = direction_norm if remaining is None else remaining
         eth = g.theta - th
         d.err_pos, d.err_theta = dist, eth
         # acceptance region with hysteresis
@@ -603,7 +615,7 @@ class Servo:
         # current commanded velocity in the world frame
         ct, st = math.cos(th), math.sin(th)
         vwx, vwy = ct * c.vx - st * c.vy, st * c.vx + ct * c.vy
-        ux, uy = (ex / dist, ey / dist) if dist > 1e-9 else (0.0, 0.0)
+        ux, uy = (ex / direction_norm, ey / direction_norm) if direction_norm > 1e-9 else (0.0, 0.0)
         v_along = vwx * ux + vwy * uy
         w_along = c.w * (1.0 if eth >= 0 else -1.0)
         A_l, J_l = PLAN_MARGIN * m.accel, PLAN_MARGIN * m.jerk

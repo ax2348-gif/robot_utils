@@ -244,6 +244,15 @@ agent (curl) ──HTTP──► agent ──► 3d_perception  /frame, /calibra
 - **Profiles** (server side; the human chooses, the agent may only lower):
   - `cautious` (default): 0.15 m/s, 0.5 rad/s, 0.2 m/s², 0.8 rad/s², jerk 0.8 / 3.0, goals ≤ 2 m / 3.2 rad.
   - `normal`: pose_servo's defaults, goals ≤ 3 m.
+  - `survey` is an operator-selected profile for supervised navigation. It uses cautious
+    acceleration and rotation limits and a speed cap of 0.08 m/s. Goals beyond 2 m
+    require a checked reference. The maximum arc length is 8 m.
+- **Continuous navigation** accepts the same optional `curve` on `POST /plan/check`
+  and `POST /goal`. Use a global goal with the current estimator `reset_id` and sampled
+  world XY in `curve.xy` as described in [pose servo](pose_servo_node.md).
+  A curve needs a fresh, clear snapshot check and an active reflex. Curves execute
+  as a single goal. Use the [workstation planner](client.md#point-and-click-navigation)
+  for map and camera previews, drift margins and single-use confirmation.
 - **Transcript:** every call is a dialogue turn: caller (agent, human or robot), kind, request
   (selections stay vector), reply, comment, images. It goes to memory (the last 1000) and to
   `<data dir>/<session>/log.jsonl`, with a 320 px thumbnail per image in `thumbs/`. Robot events
@@ -325,7 +334,7 @@ replies and in `/state`). Replies and refusals name each arm (`arm_left: ...`); 
 ## Options
 
 `--pose-servo`, `--perception`, `--estimator`, `--description`, `--arm` (instance names or URLs; `none` to
-skip the last two; `--arm` takes several, comma-separated, default the `--robot` profile's arms), `--profile cautious|normal`,
+skip the last two; `--arm` takes several, comma-separated, default the `--robot` profile's arms), `--profile cautious|normal|survey`,
 `--data-dir`, `--no-require-imu` (simulation only: lets goals proceed without an IMU-fused heading).
 
 ## Simulation

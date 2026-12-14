@@ -12,6 +12,7 @@ from fastapi import FastAPI, Header, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ..common.base_path import Curve
 from ..common.hub import RowHub
 from ..common.lease import RequestError
 from ..common.server import add_base_routes, add_page_routes, node_meta, setup_app, sse
@@ -182,6 +183,7 @@ class ArmAt(BaseModel):
 
 
 class CheckIn(PoseIn):
+    curve: Optional[Curve] = Field(None, description="Sampled world-frame spline for one global pose goal.")
     snapshot: Optional[str] = Field(None, description="Check against this snapshot (default: the latest).")
     also_use: Optional[list[str]] = Field(
         None, description="Other snapshots of this session to combine with `snapshot` (coverage and obstacles), in the "
@@ -645,11 +647,11 @@ def create_app(node: AgentNav, start: bool = True) -> FastAPI:
 
     # -- planning -----------------------------------------------------------------------------------------
 
-    @app.post("/plan/check", response_model=M.PlanCheckOut, response_model_exclude_unset=True, tags=["planning"], summary="Check a straight move against a snapshot (loud, advisory)")
+    @app.post("/plan/check", response_model=M.PlanCheckOut, response_model_exclude_unset=True, tags=["planning"], summary="Check a move against a snapshot (loud, advisory)")
     async def plan_check(body: PlanCheckIn, x_operator: Optional[str] = Operator):
         return await run(node.plan_check, actor(x_operator), body.frame, body.x, body.y, body.theta, body.snapshot, body.comment,
                          None if body.arm is None else body.arm.model_dump(exclude_none=True), body.view, body.also_use,
-                         None if body.arms is None else {k: v.model_dump(exclude_none=True) for k, v in body.arms.items()})
+                         None if body.arms is None else {k: v.model_dump(exclude_none=True) for k, v in body.arms.items()}, body.curve)
 
     @app.post("/plan/approach", response_model=M.ApproachOut, response_model_exclude_unset=True, tags=["planning"], summary="Propose a goal in front of a queried surface (moves nothing)")
     async def plan_approach(body: ApproachIn, x_operator: Optional[str] = Operator):
@@ -662,6 +664,8 @@ def create_app(node: AgentNav, start: bool = True) -> FastAPI:
         """The path is checked against the latest (or given) snapshot and the result reported loudly in
         `warnings`; the goal is executed as issued. Wait with `GET /goals/{id}/wait` in the background."""
         opts = body.model_dump(exclude={"frame", "x", "y", "theta", "snapshot", "comment", "also_use"})
+        if opts.get("curve") is None:
+            opts.pop("curve", None)
         return await run(node.goal, actor(x_operator), body.frame, body.x, body.y, body.theta, opts, body.snapshot, body.comment,
                          body.also_use)
 

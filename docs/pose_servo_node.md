@@ -217,3 +217,19 @@ staying "moving".
   - Local goal (0.4, 0.2, 0.6 rad) reached within 3 cm and 0.05 rad.
   - Every twist the swerve accepted re-checked against the caps: no violation.
   - The control loop runs at about 50 Hz.
+
+## Continuous reference for a global goal
+
+An optional `curve` in `POST /goal` supplies `reset_id` and `xy`, an ordered list
+of 3 to 512 XY samples in estimator world metres. It must start within 35 mm of
+the base, end within 1 mm of the requested XY, and have 0.01–40 mm spacing.
+The goal must start idle and terminate on reach. The controller checks arc length
+plus the approach to the first sample against the enabled distance cap. It rejects
+a mismatched estimator reset. The usual shortest global yaw turn applies.
+
+At each tick the servo projects onto a local window of the reference, advances
+monotonically and aims 75 mm ahead. Remaining arc length drives braking, progress
+and synchronized heading timing. A cross-track discrepancy above 50 mm requests
+a controlled abort. These errors are measured in the estimator frame. The controller
+has no camera or map correction and cannot detect shared odometry drift by itself.
+The existing twist, steering, jerk, stall and estimator checks apply.

@@ -1,5 +1,5 @@
 """python -m robot_utils.nodes.agent_interface [--name agent] [--pose-servo NAME|URL] [--perception NAME|URL]
-                                       [--estimator NAME|URL] [--profile cautious|normal] [--data-dir DIR]
+                                       [--estimator NAME|URL] [--profile cautious|normal|survey] [--data-dir DIR]
 
 The agent <-> robot boundary (docs/agent_interface.md; agents read GET /guide.md). Read-only perception and
 planning; motion only by explicit goals through pose_servo; a stop-only reflex; a dialogue transcript.
@@ -21,7 +21,7 @@ def main() -> None:
     p.add_argument("--robot", default=None, help="robot profile (robots/; default $ROBOT_UTILS_ROBOT, else rebot)")
     p.add_argument("--cameras", default="camera,wrist_camera",
                    help="cameras POST /view may read: names of camera node instances, or name=URL, comma separated")
-    p.add_argument("--profile", default="cautious", choices=["cautious", "normal"])
+    p.add_argument("--profile", default="cautious", choices=["cautious", "normal", "survey"])
     p.add_argument("--no-require-imu", action="store_true", help="allow goals without IMU heading (simulation)")
     p.add_argument("--data-dir", default=None, help="transcripts (default ~/.local/share/robot_utils/agent_interface)")
     p.add_argument("-v", "--verbose", action="store_true")

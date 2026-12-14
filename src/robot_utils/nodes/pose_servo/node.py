@@ -26,6 +26,7 @@ from typing import Optional
 
 import numpy as np
 
+from ..common.base_path import Curve
 from ..common.hub import RowHub
 from ..common.lease import RequestError
 from ..common.server import EventLog
@@ -610,6 +611,8 @@ class PoseServoNode:
             # motion: config defaults, per-goal overrides (limits must be within the caps)
             kw = {k: getattr(cfg, k) for k in MOTION_KEYS}
             lim = {k: getattr(cfg, cap) for k, cap in GOAL_LIMIT_KEYS.items()}
+            overrides = dict(overrides)
+            curve = overrides.pop("curve", None)
             for k, v in overrides.items():
                 if v is None:
                     continue
@@ -638,8 +641,14 @@ class PoseServoNode:
                 raise ValueError(f"goal is {dist:.3f} m away; max_distance is {cfg.max_distance:g} m")
             if rot > cfg.max_rotation:
                 raise ValueError(f"goal turns {rot:.3f} rad; max_rotation is {cfg.max_rotation:.3f} rad")
+            reference = None
+            if curve is not None:
+                if frame != "global" or self.servo.active or motion.on_reach != "terminate":
+                    raise ValueError("curve requires global frame, idle start and terminate")
+                reference = Curve.model_validate(curve).reference((px, py), (gx, gy), self.est.reset_id, cfg.max_distance)
+                dist = reference.lengths[-1]
             self.goal_count += 1
-            g = Goal(gx, gy, gth, motion, self.goal_count)
+            g = Goal(gx, gy, gth, motion, self.goal_count, reference)
             moving = self.servo.active
             self._clear_align_locked(f"goal {g.goal_id}")
             self.servo.set_goal(g)

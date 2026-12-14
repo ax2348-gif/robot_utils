@@ -10,6 +10,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
+from ..common.base_path import Curve
 from ..common.server import (Event, LockOut, add_base_routes, add_page_routes, node_meta, rows_stream, setup_app,
                              sse)
 from ..common.realtime import RealtimeOut
@@ -57,6 +58,7 @@ class EnableIn(BaseModel):
 
 
 class GoalIn(BaseModel):
+    curve: Optional[Curve] = Field(None, description="Sampled world-frame spline for one global pose goal.")
     frame: Literal["local", "global"] = Field("local", description="local: relative to the current pose (x forward, "
                                               "y left, theta = turn, taken literally: 2π = a full turn); global: the "
                                               "estimator's world frame (theta: shortest turn)")
@@ -219,6 +221,7 @@ class SwerveView(BaseModel):
     lease_id: float = Field(description="Its lease in force (0 = none).")
     steer_err: Optional[float] = Field(None, description="rad: the worst wheel's steering error while a steer-only "
                                                          "(alignment) command is in force; null otherwise.")
+    steer_twist: Optional[tuple[float, float, float]] = Field(None, description="Steer-only velocity reference (vx, vy, omega), if active.")
 
 
 _TICK_DOC = {
@@ -346,7 +349,7 @@ def create_app(node: PoseServoNode, start: bool = True) -> FastAPI:
         from .page import PAGE
         return PAGE
 
-    @app.get("/state", response_model=ServoState, tags=["state"], summary="Status, goal and how it ended, config, inputs, latest tick")
+    @app.get("/state", response_model=ServoState, response_model_exclude_unset=True, tags=["state"], summary="Status, goal and how it ended, config, inputs, latest tick")
     async def get_state():
         return node.state()
 

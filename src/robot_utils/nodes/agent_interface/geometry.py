@@ -460,8 +460,8 @@ def _seen_mask(cloud: Cloud, S: np.ndarray) -> np.ndarray:
 
 @_quiet
 def path_check(cloud: Cloud, start: tuple, goal: tuple, margin: float = FOOT_MARGIN,
-               others: Sequence[Cloud] = ()) -> dict:
-    """Loud, advisory check of a straight move start -> goal (world poses). Never refuses anything.
+               others: Sequence[Cloud] = (), curve=None) -> dict:
+    """Check a translation or sampled reference between world poses. Report obstacles and coverage.
 
     Obstacle points (0.04-1.6 m above the floor) come from ``cloud`` and the ``others`` (recent
     snapshots in the same world frame); the swept area counts as seen where ANY of them saw the
@@ -483,6 +483,12 @@ def path_check(cloud: Cloud, start: tuple, goal: tuple, margin: float = FOOT_MAR
             Ws.append(c.to_world(P[m])[:, :2])
     W = np.concatenate(Ws) if Ws else np.zeros((0, 2))
     poses = _footprints(start, goal)
+    if curve is not None:
+        # Independent heading may be anywhere during traversal. Sweep the enclosing disk's
+        # bounding square, padded for both spatial sampling and the servo tracking tube.
+        ss = np.linspace(0, curve.lengths[-1], math.ceil(curve.lengths[-1] / .05) + 1)
+        poses = np.array([(*curve.at(s), 0.) for s in ss])
+        margin += (math.sqrt(2)-1)*HALF + .075
     h = HALF + margin
     inside = np.zeros(len(W), bool)
     clear = np.full(len(W), np.inf)
@@ -494,6 +500,8 @@ def path_check(cloud: Cloud, start: tuple, goal: tuple, margin: float = FOOT_MAR
         clear = np.minimum(clear, np.hypot(ox, oy))                    # distance to the bare footprint
         inside |= (np.abs(lx) <= h) & (np.abs(ly) <= h)
     length = float(math.hypot(goal[0] - start[0], goal[1] - start[1]))
+    if curve is not None:
+        length = curve.lengths[-1]
     turn = float(goal[2] - start[2])
     st = np.array(start[:2])
     samples = []
