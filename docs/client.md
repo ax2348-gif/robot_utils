@@ -162,3 +162,48 @@ Weak geometry, long frame gaps and insufficient motion can leave this check
 inconclusive. Such readings are displayed and provide no protection against drift.
 These thresholds are provisional. Pure translation cannot expose a constant
 horizontal lever-arm error. Never treat an overlay as independent proof of clearance.
+
+### Preview troubleshooting
+
+**No map fix** blocks both kinds of destination click. The marker on the map
+can be an odometry prediction. A seed is a hint for registration, never an
+override. Use Survey only to collect different views of fixed surfaces under
+manual control, then turn it off while stationary. Check for a current match.
+A narrow match means the inliers have too little spread along one horizontal
+axis. Floor tilt and short-baseline movement agreement are separate checks.
+Column flex can change the camera transform with arm posture. A stationary
+ground fit is a baseline for that configuration.
+
+**Stop route** requests braking for the planner's current route. The shared
+header **E-STOP** sends the same latching request to Agent MoMa as its own
+button and also asks the local controller to discard any preview and stop.
+Verify the latch and that the robot has stopped. Both requests use the network.
+
+### Experimental online mapping
+
+The separate workstation process below reads time-aligned depth and odometry
+through the proxy. Run it from the client checkout in an appropriate area.
+It fetches the fused camera frame, including colour, but writes only derived
+geometry and poses to a new file. It neither acquires controls nor modifies
+navigation. It creates additional observation traffic while running.
+
+```sh
+PYTHONPATH=src .client/python -m robot_utils.frontend.slam.online \
+    .client/atlas/full-atlas.npy .client/trial.npz --seconds 120
+```
+
+Supply `--seed X Y YAW` in metres and radians for an approximate starting pose
+when the estimator and atlas use different origins. Search is local to that
+prediction. The process optimizes a planar pose graph with odometry, point-to-plane
+ICP, nearby revisits and matches to the saved atlas. It requires two consistent
+atlas matches at least 30 cm apart before proposing changes. New surface cells
+need three observations separated by at least 10 cm. The NPZ contains keyframe
+`stamps`, `poses`, `odometry`, zero-based `anchors`, `added_xyz_normals` and JSON
+`status`. Check `aligned` before interpreting poses in the atlas frame.
+
+This prototype stops at 400 keyframes. A reset, large jump, lost tracking,
+calibration change or contradictory fix quarantines the result. It can still
+mistake similar locations or stationary clutter for permanent structure. It
+does not automatically merge maps, infer new traversable floor, handle arbitrary
+pickups or feed corrections back to the robot. The navigation page continues
+to use its fixed atlas and temporary obstacle grid.
