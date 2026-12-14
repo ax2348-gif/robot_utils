@@ -1,73 +1,118 @@
 <!doctype html>
-<html lang="en">
-<meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Map navigation</title>
+<link rel="stylesheet" href="common/ui.css">
 <style>
-*{box-sizing:border-box}body{margin:0 auto;max-width:1480px;padding:24px;background:#101923;color:#e9f1f3;font:15px/1.45 system-ui}
-header,nav,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-h1{font-size:25px;margin:0;letter-spacing:-.6px}a,small{color:#9fdacb}small{font:13px ui-monospace,monospace}
-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:16px;margin:18px 0}
-article,footer{border:1px solid #364954;border-radius:12px;padding:14px;background:#192630}
-h2{font-size:16px;margin:0}p{margin:10px 0;color:#b3c6d0}img{display:block;width:100%;cursor:crosshair}
-.panel{display:grid;place-content:center;aspect-ratio:16/9;background:#161e25;color:#a2b6bd;margin:12px 0;position:relative}
-.map{aspect-ratio:1}.panel:has(img[src]){display:block}.panel img:not([src]),.panel:has(img[src]) span{display:none}
-button,input,select{font:inherit;color:inherit;border:1px solid #536675;border-radius:7px;background:#223540;padding:9px 14px}
-button{cursor:pointer;font-weight:550}button:hover:not(:disabled){border-color:#e0eee6}button:disabled{opacity:.42;cursor:default}
-#run{background:#ffce71;color:#252625}#stop{background:#a82f3b;color:#fff}#observe{background:#91dfce;color:#102331}
-#msg{font-size:16px;overflow-wrap:anywhere}#msg.bad{color:#ff9d92}input{width:96px}label{display:inline-flex;gap:8px;align-items:center}
-input[type=checkbox]{width:auto;accent-color:#91dfce}details{margin:12px 0}summary{cursor:pointer;color:#9fdacb}
-footer{position:sticky;bottom:8px;box-shadow:0 6px 30px #0004}#stats{font-size:19px;color:#ffce71}#info{color:#adbfca}
-@media(max-width:800px){body{padding:12px}main{grid-template-columns:1fr}footer{position:sticky;bottom:0}}
-
-body{padding:14px 22px}main{margin:12px 0;grid-template-columns:minmax(0,1fr) minmax(0,1.42fr)}
-#setup, #report{margin:14px 0 0;border-radius:10px;background:#192630;padding:10px 14px;border:1px solid #364954}
-#setup strong{color:#91dfce}#diagnosis,.bad,#setup strong.bad{color:#ffba84}
-#stats{font-size:16px}#info,p{font-size:14px}#checks{font:13px/1.5 ui-monospace,monospace;color:#9fdacb}
-footer{z-index:5;background:#17232e}#msg{flex:1;min-width:14em}
-#runs{overflow:auto;max-height:180px}table{border-collapse:collapse;width:100%;text-align:left;font:14px ui-monospace,monospace}td,th{padding:6px;border-bottom:1px solid #364954}
-@media(max-width:800px){main{grid-template-columns:1fr}body{padding:10px}}
-</style>
-<header><div><small>WORKSTATION &nbsp;/&nbsp; SUPERVISED TESTS</small><h1>Map navigation</h1></div>
-<nav><a href="../agent_interface/">Agent MoMa</a><label><input type="checkbox" id="survey">Survey views</label><button id="observe">Get fresh view</button><button id="check">Check status</button></nav></header>
-<div id="setup" class="bar"><strong id="ready">Reading robot state…</strong>
-<nav><label>Test limit <select id="profile"><option value="cautious">2 m</option><option value="normal">3 m</option></select></label>
-<button id="session" disabled>Open test session</button><button id="enable" disabled>Enable base only</button></nav></div>
-<main>
-<article><div class="bar"><h2>Bird’s-eye view</h2><small id="scale"></small></div>
-<div class="panel map"><img id="bev" alt="Navigation map"><span>Waiting for observation</span></div>
-<div id="checks">Waiting for depth and odometry</div><div id="diagnosis"></div>
-<p>Teal is mapped floor. Pale cells, new obstacles in red and unknown areas in dark gray block the path.</p>
-<details id="reseed"><summary>Reset position on saved map</summary><p>Set the heading measured counterclockwise from map right. Then pick the robot’s position. The depth match must verify it. Use after a pickup or a wrong fix.</p>
-<label>Heading ° <input type="number" id="yaw" value="0" step="5"></label> <button id="seed">Pick position</button></details>
+*{box-sizing:border-box}
+.ru-wrap{max-width:1500px;padding-top:0}
+#top{position:sticky;top:0;z-index:25;background:var(--ground)}
+.ru-head{min-height:62px;padding:6px 0;gap:6px}
+.ru-head h2{margin:0}
+#estop{display:flex;align-items:center;gap:6px;flex-direction:row-reverse}
+#estop [data-k=s]{max-width:18em;overflow-wrap:anywhere}
+a,summary{color:var(--signal);cursor:pointer}
+label{display:inline-flex;align-items:center;gap:6px}
+input,select{color:var(--ink);background:var(--ground);border:1px solid var(--rule);padding:5px 8px;font:inherit;border-radius:var(--radius);min-height:32px}
+input[type=number]{width:76px}input[type=checkbox]{min-height:auto;accent-color:var(--signal)}
+.ru-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.43fr);gap:12px}
+h3,p{margin:0}p,details[open] summary{margin-top:6px}
+.panel{display:grid;place-items:center;aspect-ratio:16/9;background:var(--ground);color:var(--muted);margin:10px 0;border:1px solid var(--rule)}
+.map{aspect-ratio:1}
+.panel:has(img[src]){display:block;aspect-ratio:auto}
+.panel img{display:block;width:100%;cursor:crosshair;touch-action:manipulation}
+.panel img:not([src]),.panel:has(img[src]) span{display:none}
+.panel img[aria-disabled=true]{cursor:not-allowed}
+#reseed{margin-top:8px}#reseed .ru-row{margin-top:8px}
+#checks,#stats{font-variant-numeric:tabular-nums}
+#stats{font-weight:bold;margin-top:8px}
+#diagnosis:not(:empty){padding:9px 12px;margin-bottom:12px;background:var(--caution-bg);border-left:3px solid var(--caution)}
+footer.ru-card{position:sticky;bottom:0;z-index:10}
+#msg{flex:1;min-width:10em;overflow-wrap:anywhere}
+.bad{color:var(--stop)}
+#runs{overflow:auto;max-height:180px}
+@media(max-width:850px){.ru-body{grid-template-columns:1fr;gap:0}.ru-wrap{padding:0 8px}.ru-head h2{font-size:17px}.ru-head .links,#estop [data-k=s]{display:none}#track{max-width:46vw}footer.ru-card{padding:8px}#msg{flex-basis:100%}}
+</style><script src="../../themes/theme.js"></script>
+</head><body data-page="slam">
+<div id="top"><div id="band"></div>
+<div class="ru-wrap"><header class="ru-row ru-head">
+<h2>Map navigation</h2>
+<div class="ru-row"><nav class="links ru-row"><a href="../../">Dashboard</a><a href="../agent_interface/">Agent MoMa</a><a href="docs">API docs</a></nav><span id="estop"></span></div>
+</header></div></div>
+<div class="ru-wrap">
+<section class="ru-card ru-row ru-spread" data-panel="session" data-role="control">
+<div class="ru-row"><strong id="ready">Reading robot state…</strong><button class="ru" id="check">Check status</button></div>
+<div class="ru-row"><label>Test limit <select id="profile"><option value="cautious">2 m</option><option value="normal">3 m</option></select></label>
+<button class="ru" id="session" disabled>Open test session</button><button class="ru live" id="enable" disabled>Enable base only</button></div></section>
+<section class="ru-card ru-row ru-spread" data-panel="observation" data-role="control">
+<div class="ru-row"><button class="ru primary" id="observe">Get fresh view</button><label title="Updates views while moving. Turn off to plan."><input type="checkbox" id="survey">Survey only</label></div>
+<div class="ru-row"><span id="track" class="ru-pill">Awaiting view</span><span id="checks" class="ru-muted">Waiting for depth and odometry</span></div>
+</section>
+<div id="diagnosis" role="alert"></div>
+<main class="ru-body">
+<article class="ru-card" data-panel="map" data-role="view">
+<div class="ru-row ru-spread"><h3>Bird’s-eye view</h3><span id="scale" class="ru-muted"></span></div>
+<p id="mapHint">Click a map cell to preview a route.</p>
+<div class="panel map"><img id="bev" alt="Navigation map" aria-describedby="mapHint"><span>Choose Get fresh view</span></div>
+<details id="reseed" hidden><summary>Reset position on saved map</summary>
+<p>Enter the robot heading in degrees counterclockwise from map right. Pick its current position on the map. Depth must confirm the match.</p>
+<div class="ru-row"><label>Heading ° <input type="number" id="yaw" value="0" step="5"></label><button class="ru" id="seed">Pick position</button></div></details>
+<p class="ru-muted">Teal shows clear floor. Pale cells, red obstacles and dark unknown areas block routes.</p>
 </article>
-<article><div class="bar"><h2>Head camera</h2><small id="track">Awaiting view</small></div>
-<div class="panel"><img id="rgb" alt="Registered colour frame"><span>No camera acquisition until requested</span></div>
-<div class="bar">
+<article class="ru-card" data-panel="camera" data-role="view">
+<div class="ru-row ru-spread"><h3>Head camera · RGB</h3><span id="clickState" class="ru-pill">Waiting for view</span></div>
+<p id="rgbHint">Click visible floor in this image to preview a route in both views.</p>
+<div class="panel"><img id="rgb" alt="Registered colour frame" aria-describedby="rgbHint"><span>Choose Get fresh view</span></div>
+<div class="ru-row ru-spread">
 <label>Final yaw ° <input type="number" step="any" id="heading" placeholder="Hold"></label>
 <label>Rotation <select id="timing"><option value="synchronized">Finish at arrival</option><option value="independent">As fast as allowed</option></select></label>
 </div>
-<p>Click visible floor or the map. Yaw is counterclockwise from map right. Leave blank to hold heading.</p>
-<p>Gold shows the route and swept radius. Blue adds estimated drift. White points along the final heading. The map shows the full route.</p>
+<p class="ru-muted">Yaw is counterclockwise from map right. Leave blank to hold heading.</p>
 <div id="stats"></div><p id="info"></p>
-<p>Keep arms parked and empty. Check blind spots and people before confirming. A correct-looking preview cannot verify camera alignment. Use <a href="../agent_interface/" target="_blank">Agent MoMa</a> to disable after testing.</p>
-</article>
-</main>
-<footer><div class="bar"><div id="msg" role="status">Get a fresh view to begin.</div><button id="stop">Stop route</button><button id="run" disabled>Confirm and run</button></div></footer>
-<section id="report"><div class="bar"><h2>Trials in this tab</h2><button id="export" disabled>Save CSV</button></div>
-<div id="runs"><table><thead><tr><th>Run</th><th>Result</th><th>Distance</th><th>Time</th><th>Odom error</th><th>Map error</th><th>Yaw error</th></tr></thead><tbody id="results"></tbody></table></div>
-<p>Map error compares the clicked target with a fresh scan match after stopping. Both measurements can share camera bias. No images saved here.</p></section>
+<p>Gold shows the route and swept radius. Blue adds estimated drift. White shows final heading.</p>
+<p class="ru-muted">Check the full map, blind spots and people before confirming. Keep arms parked and empty. The overlay cannot verify camera alignment.</p>
+</article></main>
+<footer class="ru-card ru-row ru-spread" data-panel="route" data-role="control"><div id="msg" role="status">Get a fresh view to begin.</div><button class="ru hazard" id="stop">Stop route</button><button class="ru live" id="run" disabled>Confirm and run</button></footer>
+<section class="ru-card" id="report" data-panel="trials" data-role="log"><div class="ru-row ru-spread"><h3>Trials in this tab</h3><button class="ru" id="export" disabled>Save CSV</button></div>
+<div id="runs"><table class="ru-table"><thead><tr><th>Run</th><th>Result</th><th>Distance</th><th>Time</th><th>Odom error</th><th>Map error</th><th>Yaw error</th></tr></thead><tbody id="results"></tbody></table></div>
+<p>Map error compares the clicked target with a fresh scan match after stopping. Both measurements can share camera bias. No images saved here.</p></section></div><script src="common/ui.js"></script>
 <script>
 const $=id=>document.getElementById(id);
-let readiness=null,plan=null;
+const estop=RU.estopButton($("estop"),{path:"../agent_interface/estop",headers:{"X-Operator":"human"},body:{reason:"Map navigation page"}});
+const band=RU.stateBand($("band"));
+let readiness=null,plan=null,checking=0,emergency=false;
 let frame=null, etag=null, deadline=0, picking=false, busy=false, serial=0, running=false;
 function message(text,bad=false){$("msg").textContent=text;$("msg").classList.toggle("bad",bad)}
 function clear(){plan=null;etag=null;$("run").disabled=true;$("stats").textContent="";$("info").textContent=""}
 for(const key of ["heading","timing"]) $(key).oninput=()=>{
   clear();if(frame){$("bev").src=frame.bev;$("rgb").src=frame.rgb;message("Select a destination to preview the new settings.")}
 };
+function blockReason(d){
+  if(!d)return "Get a fresh view.";
+  if(d.health?.blocked)return d.health.blocked;
+  if(d.health?.floor.status==="mismatch")return "Camera tilt or height disagrees with the floor. Check the mount and calibration.";
+  if(!d.localized){
+    const q=d.quality||{};
+    const why=d.tracking.includes("jump")?"Position changed abruptly.":
+      q.peak>.44&&q.margin>.085&&q.inliers>.57&&q.strength>4&&q.spread_m<=.15?
+      "Matching geometry is too narrow ("+Math.round(q.spread_m*100)+" cm spread, need over 15 cm).":
+      q.peak>.44&&q.margin<=.085?"Several locations look alike.":"Current view does not confirm the robot position.";
+    return "No map fix. "+why+" Reset position on the map or survey a wider view of fixed objects.";
+  }
+  if($("survey").checked)return "Survey only. Turn off survey to choose a destination.";
+  return "";
+}
+function hints(){
+  const why=blockReason(frame);
+  $("clickState").textContent=running?"Driving":busy?"Updating…":!frame?"Waiting for view":picking?"Picking map position":why?"Preview blocked":"Click floor to preview";
+  $("clickState").className="ru-pill "+(!frame?"":why?"ru-warn":"ru-ok");
+  $("mapHint").textContent=picking?"Click the current robot position, not the destination.":"Click a map cell to preview a route.";
+  $("seed").textContent=picking?"Cancel pick":"Pick position";
+  $("rgb").setAttribute("aria-disabled",!!why||picking||busy||running);
+  $("bev").setAttribute("aria-disabled",(!picking&&!!why)||busy||running);
+}
 function setupButtons(){
-  const s=readiness, free=!busy&&!running&&s&&s.pose_servo?.enabled===false&&!s.chocked&&!s.covered&&!s.estop.latched&&!s.latch;
+  const s=readiness, free=!emergency&&!busy&&!running&&s&&s.pose_servo?.enabled===false&&!s.chocked&&!s.covered&&!s.estop.latched&&!s.latch;
   $("session").disabled=!free||!!s.session;
   $("enable").disabled=!free||!s.session;
   $("profile").disabled=!free;
@@ -78,19 +123,22 @@ function health(h){
   const f=h.floor,m=h.motion;
   $("checks").textContent=(f.tilt_deg==null?"Floor unverified":"Floor "+f.tilt_deg.toFixed(2)+"° · "+Math.round(f.median_z_m*1000)+" mm")+
     "  /  Depth vs odom "+m.status+(m.delta_m==null?"":" · "+Math.round(m.delta_m*1000)+" mm · "+m.delta_deg.toFixed(1)+"°");
-  $("diagnosis").textContent=h.blocked||(f.status==="mismatch"?"Floor mismatch. Check mount and ground calibration.":"")
+  if(h.blocked||f.status==="mismatch")$("diagnosis").textContent=h.blocked||"Floor mismatch. Check mount and ground calibration."
 }
 async function readinessCheck(){
-  readiness=null;setupButtons();
+  const check=++checking;
   try{
-    const [s]=await api("../agent_interface/state");readiness=s;
+    const [s]=await api("../agent_interface/state");if(check!==checking)return;readiness=s;
+    if(s.estop.latched){emergency=false;clear()}
+    if(!emergency)estop.update(s);
+    band.update(s,{live:!!s.pose_servo?.enabled,liveText:"Base "+(s.pose_servo?.status||"enabled")});
     const b=s.pose_servo||{},cap=s.caps?.max_distance;
-    const status=s.estop.latched?"E-stop latched":s.chocked||s.covered||s.latch?"Locked · check Agent MoMa":
+    const status=emergency?"E-stop unconfirmed · check robot":s.estop.latched?"E-stop latched":s.chocked||s.covered||s.latch?"Locked · check Agent MoMa":
       !s.session?"Open a test session":b.enabled?("Base "+b.status+" · "+cap+" m cap · ≤8 cm/s"):"Session open · base disabled";
     $("ready").textContent=status;
     $("ready").classList.toggle("bad",!b.enabled||!!s.latch);
-    if(!serial&&!b.enabled&&["normal","cautious"].includes(s.profile))$("profile").value=s.profile;
-  }catch(e){$("ready").textContent="Robot unavailable";throw e}
+    if(check===1&&!serial&&!b.enabled&&["normal","cautious"].includes(s.profile))$("profile").value=s.profile;
+  }catch(e){if(check!==checking)return;readiness=null;$("ready").textContent="Robot unavailable";throw e}
   finally{setupButtons()}
 }
 $("check").onclick=()=>act(readinessCheck);
@@ -132,7 +180,7 @@ $("export").onclick=()=>{
   const csv=["run,result,distance_m,time_s,odom_cm,map_cm,yaw_deg,rotation,target_rad,drift_m",...trials.map(row=>row.join(","))].join("\n");
   const a=document.createElement("a");a.download="navigation-trials.csv";a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 };
-function enabled(){ setupButtons(); $("heading").disabled=$("timing").disabled=busy||running; $("survey").disabled=running||busy&&!$("survey").checked;$("observe").disabled=busy||running;$("seed").disabled=busy||running||!frame }
+function enabled(){ hints();setupButtons(); $("heading").disabled=$("timing").disabled=busy||running; $("survey").disabled=running||busy&&!$("survey").checked;$("observe").disabled=busy||running;$("seed").disabled=busy||running||!frame||$("survey").checked }
 async function api(path,body,headers={}){
   const r=await fetch(path,{method:body?"POST":"GET",cache:"no-store",headers:{"Content-Type":"application/json",...headers},body:body?JSON.stringify(body):undefined});
   const d=await r.json();
@@ -156,25 +204,30 @@ async function display(d,id){
   return true
 }
 async function fresh(id,seed,survey=false){
-  frame=null;picking=false;message("Reading depth, color and pose…");
+  frame=null;picking=false;$("diagnosis").textContent="";message("Reading depth, color and pose…");
   const [d]=await api("observe",{seed,survey});
   if(!await display(d,id))return null;
   frame=d;
-  const bad=d.health?.blocked||d.health?.floor.status==="mismatch"||!d.localized;
+  const why=blockReason(d);
+  $("diagnosis").textContent=why?"Preview blocked · "+why:"";
   if(!d.localized&&d.mode==="atlas")$("reseed").open=true;
   if(d.localized)$("reseed").open=false;
-  message(bad?"Review localization and camera checks before planning.":survey?"Surveying · uncheck to plan":"Select a destination in either view.",!!bad);
+  message(why||"Click the camera floor or map to preview a route.",!!why&&!survey);
   return d
 }
 function observe(seed,survey=false){act(id=>fresh(id,seed,survey))}
 $("observe").onclick=()=>{$("survey").checked=false;observe()};
 $("survey").onchange=()=>observe(undefined,$("survey").checked);
 setInterval(()=>{if($("survey").checked&&!busy&&!running&&!document.hidden)observe(undefined,true)},1200);
-$("seed").onclick=()=>{clear();picking=true;message("Pick the robot position on the map.")};
+$("seed").onclick=()=>{clear();picking=!picking;hints();message(picking?"Pick the robot position on the map.":blockReason(frame)||"Select a destination.")};
 for(const k of ["bev","rgb"])$(k).onclick=e=>{
-  if(!frame||busy||running||$("survey").checked)return;
+  if(busy||running)return;
+  if(!frame||$("survey").checked){message(blockReason(frame),true);return}
+  if(picking&&k!=="bev"){message("Pick the robot position on the map or cancel the pick.",true);return}
+  if(!picking&&blockReason(frame)){message("Preview blocked · "+blockReason(frame),true);return}
   const r=e.target.getBoundingClientRect(), u=Math.floor((e.clientX-r.left)*e.target.naturalWidth/r.width),v=Math.floor((e.clientY-r.top)*e.target.naturalHeight/r.height);
   if(picking){
+    if($("yaw").value===""||!$("yaw").validity.valid){message("Enter the current heading first.",true);return}
     if(k==="bev"&&$("yaw").value!==""&&Number.isFinite(Number($("yaw").value)))observe([frame.origin[0]+(u+.5)*frame.resolution_m,frame.origin[1]+($("bev").naturalHeight-v-.5)*frame.resolution_m,Number($("yaw").value)*Math.PI/180]);
     return
   }
@@ -190,6 +243,7 @@ for(const k of ["bev","rgb"])$(k).onclick=e=>{
     $("info").textContent=Math.round(d.radius_m*100)+" cm radius + "+Math.ceil(d.spread_m.at(-1)*100)+" cm estimated drift at arrival (uncalibrated). "+
         (d.noise.extrapolated?"Drift beyond 3 m is extrapolated. ":"")+
         (d.visible_fraction<1?"Camera coverage is partial. Review the whole map.":"Entire centreline projected.");
+    if(emergency||readiness?.estop.latched){message("E-stop active or unconfirmed. Check Agent MoMa.",true);return}
     if(!tag||!d.runnable){message("Preview only · "+d.reason,true);return}
     plan=d;etag=tag;deadline=performance.now()+1000*d.expires_in_s;$("run").disabled=!tag;countdown()
   })
@@ -231,7 +285,15 @@ $("stop").onclick=async()=>{
   catch(e){message("Stop unconfirmed. Use the robot stop. "+e.message,true)}
   finally{if(id===serial){busy=false;enabled()}}
 };
+$("estop").querySelector("button").addEventListener("click",()=>{
+  // The common button sends the latching request directly, independent of planner state.
+  ++serial;++checking;emergency=true;frame=null;picking=false;busy=false;clear();$("survey").checked=false;
+  enabled();message("E-stop requested. Verify the latch and physical stop.",true);
+  api("stop",{}).catch(()=>{}).finally(()=>api("state").then(([s])=>{running=s.busy;enabled()}).catch(()=>{}));
+  readinessCheck().catch(()=>{});
+});
+setInterval(()=>{if(!document.hidden&&!busy)readinessCheck().catch(()=>{})},1500);
 enabled();
 readinessCheck().catch(e=>message(e.message,true));
 api("state").then(([s])=>{if(!serial&&s.busy){running=true;enabled();monitor(serial).then(enabled).catch(e=>message(e.message,true))}}).catch(e=>message(e.message,true));
-</script></html>
+</script></body></html>

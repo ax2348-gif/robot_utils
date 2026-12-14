@@ -210,7 +210,7 @@ def create_app(upstream: str, *, fits=None, overlays: dict[str, Overlay] | None 
         return annotate(h, p, fits or {}, overlays or {})
 
     def page_html(marker=None, source_name=None):
-        html = PAGE.replace('<script src="../../themes/theme.js"></script>', '')
+        html = PAGE
         if marker:
             source = f"/nodes/{source_name}/"
             html = html.replace("<head>", f'<head><base href="/nodes/{marker}/">', 1)

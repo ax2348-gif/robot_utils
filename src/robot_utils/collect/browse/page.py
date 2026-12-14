@@ -67,7 +67,7 @@ main{flex:1;min-width:0;display:flex;flex-direction:column;overflow:auto}
 #views label{display:block;margin:3px 0}
 #tip{position:fixed;pointer-events:none;background:var(--panel);border:1px solid var(--rule);border-radius:4px;padding:2px 6px;font-size:12px;display:none;z-index:9}
 @media (max-width:900px){.stage{grid-template-columns:1fr;height:auto}.stage>.col,#cams{height:auto}#robot,.cam,#operator{aspect-ratio:4/3}}
-</style></head>
+</style><script src="../../../themes/theme.js"></script></head>
 <body data-page="browse">
 <header class="ru-head">
   <button id="sidebtn" title="library">&#9776;</button>

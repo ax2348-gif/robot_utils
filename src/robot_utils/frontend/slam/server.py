@@ -16,6 +16,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ...nodes.common.server import add_page_routes, node_meta
 from .consistency import MotionCheck, floor_check
 from .mapping import Mapper, Refused, require
 from .registration import rel, rot, wrap
@@ -364,14 +365,9 @@ def create_app(url, directory, transport=None):
             Path(__file__).with_name("page.html").read_text(), headers={"Cache-Control": "no-store"}
         )
 
-    @app.get("/meta")
-    async def meta():
-        return dict(
-            kind="slam",
-            title="Map navigation",
-            actuated=False,
-            endpoints={"state": "state", "stop": "stop", "estop": None},
-        )
+    meta = node_meta("slam", "Map navigation", "1", "slam", actuated=False)
+    meta["endpoints"]["stop"] = "stop"
+    add_page_routes(app, meta)
 
     @app.get("/state")
     async def state():

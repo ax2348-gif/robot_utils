@@ -64,14 +64,15 @@ def test_routes(tmp_path):
 
 PAGE_FILES = ["nodes/swerve/page.py", "nodes/pose_servo/page.py", "nodes/agent_interface/page.py", "nodes/description/page.py",
               "nodes/estimator/page.py", "nodes/perception3d/page.py", "nodes/orbbec/page.py", "nodes/power/page.py",
-              "frontend/page.html", "frontend/tools/swerve_teleop.html", "frontend/tools/remote_teleop.html"]
+              "frontend/page.html", "frontend/recorder.html", "frontend/slam/page.html", "collect/browse/page.py",
+              "frontend/tools/swerve_teleop.html", "frontend/tools/remote_teleop.html"]
 
 
 @pytest.mark.parametrize("f", PAGE_FILES)
 def test_every_page_loads_the_theme_loader_in_its_head(f):
     s = (ROOT / f).read_text()
     head = s[: s.index("</head>")]
-    want = {"frontend/page.html": "themes/theme.js"}.get(f, "../themes/theme.js" if "tools/" in f else "../../themes/theme.js")
+    want = {"frontend/page.html": "themes/theme.js", "collect/browse/page.py": "../../../themes/theme.js"}.get(f, "../themes/theme.js" if "tools/" in f else "../../themes/theme.js")
     assert f'<script src="{want}"></script>' in head      # relative: works behind any prefix
 
 

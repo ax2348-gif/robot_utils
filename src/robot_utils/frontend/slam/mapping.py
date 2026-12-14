@@ -246,10 +246,17 @@ class Mapper:
             pose = plus(self.pose, rel(self.last.odom, frame.odom))
         # Only separated views contribute to the registration window.
         if self.reference:
-            window = [tf(s, rel(o, frame.odom)) for t, o, _, s in list(self.scans)[-6:] if frame.stamp - t < 45]
+            # Bring previous scans into the current robot frame, using T_current^-1 T_previous.
+            window = [tf(s, rel(frame.odom, o)) for t, o, _, s in list(self.scans)[-6:] if frame.stamp - t < 45]
             result = localize(self.reference, voxel(np.vstack([*window, surfaces])), pose)
             ok, peak, margin, fraction, spread, strength, *candidate = result
-            self.quality = dict(peak=float(peak), margin=float(margin), inliers=float(fraction))
+            self.quality = dict(
+                peak=float(peak),
+                margin=float(margin),
+                inliers=float(fraction),
+                spread_m=float(spread),
+                strength=float(strength),
+            )
             # History can still fit after a pickup. Require support from this frame alone.
             new = np.asarray(candidate)
             if ok and window:

@@ -436,3 +436,36 @@ def test_jump_requires_reseed_and_no_fallback_on_failed_match(monkeypatch):
     assert not observe(3, 0.24) and m.reseed_required
     assert not observe(4, 0)
     assert observe(5, 0.24, seed=[0.24, 0, 0])
+
+
+def test_history_projects_into_current_frame(monkeypatch):
+    from robot_utils.frontend.slam import mapping
+    from robot_utils.frontend.slam.registration import tf, rel, voxel
+
+    s = Sim()
+    m = mapping.Mapper(None)
+    m.reference = object()
+    world = np.array([[2.0, 1.0, 0.5, 1.0, 0.0, 0.0]])
+    scans = []
+
+    def capture(ref, window, pose):
+        scans.append(window)
+        return [0, 0.0, 0.0, 0.0, 0.0, 0.0, *pose]
+
+    monkeypatch.setattr(mapping, "localize", capture)
+    for t, pose in enumerate([np.zeros(3), np.array([0.25, 0.12, 0.53])]):
+        expected = tf(world, rel(pose, np.zeros(3)))
+        monkeypatch.setattr(mapping, "scan", lambda *a: (expected, None))
+        m.add(mapping.Frame(t, pose, 1, None, s.depth * 0.001, s.cam, time.monotonic()))
+    np.testing.assert_allclose(scans[-1], voxel(expected))
+
+
+def test_slam_common_assets(rig):
+    c, _ = rig
+    html = c.get(URL).text
+    assert 'data-page="slam"' in html and 'id="band"' in html
+    assert "RU.estopButton" in html and "../agent_interface/estop" in html
+    assert "RU.stateBand" in html and 'id="rgbHint"' in html
+    assert "RU.estopButton" in c.get(URL + "common/ui.js").text
+    assert ".ru-estop" in c.get(URL + "common/ui.css").text
+    assert c.get(URL + "meta").json()["endpoints"]["state"] == "state"

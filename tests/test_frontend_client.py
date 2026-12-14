@@ -57,6 +57,7 @@ def test_extension_and_page_do_not_take_over_node_api():
         html = {"accept": "text/html,application/xhtml+xml"}
         r = c.get(path+"?grid=1", headers=html)
         assert r.status_code == 200 and "Local markers" in r.text
+        assert '<script src="../../themes/theme.js"></script>' in r.text
         assert '<base href="/nodes/hand_view/">' in r.text
         assert 'RU.stream("../3d_perception/overlays/hand_view/stream?' in r.text
         assert c.get(path+"?view=robot", headers=html).json()["path"] == path
