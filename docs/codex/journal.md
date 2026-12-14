@@ -143,3 +143,20 @@ and pose. Colour stills from the session were useful for the film. If colour
 replay is intended, select it explicitly, budget bandwidth on the shared
 upstream, and restrict the view to the work surface. Keep raw lab material
 out of version control.
+
+## 13 December · Capture and replay
+
+The mapping stream requested color=false throughout. All 20,766 records
+carried t_color and none carried a JPEG. Session stills salvaged a film,
+but continuous colour is irrecoverable. Use tools/agent_mm/map_capture.py
+on privacy-cleared routes. Verify decoded frames, pose and fresh status
+before starting and during motion. Keep an explicit reason for any exception.
+The client tool has passed synthetic proxy tests only. Check bandwidth and
+reflex timing before the next run. The robot and proxy are unchanged.
+
+Offline replay of the return through the couch aisle against the first
+five runs gave 7 accepted fixes from 91 single views and 34 using up to
+7 trailing keyframes. A flat patch could score a perfect raster overlap
+with several different translations. Check competing peaks, spread and
+conditioning before using a pose. The full pose graph uses the same data,
+so agreement with that graph cannot establish absolute accuracy.

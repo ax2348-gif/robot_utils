@@ -67,3 +67,11 @@ change. I got darker strokes with a steeper wrist and short passes. I wrote
 about 90 cm across by moving the base a letter at a time, pulling clear first,
 then measuring the board and lining up on the previous ink. A completed arm
 motion can leave half a letter missing. Look before retracing.
+
+## Mapping · Verify the recording
+
+I came back with depth and pose but no continuous colour. The colour
+timestamps were present even when the JPEGs were absent. Before moving,
+check several saved RGB and depth pairs and advancing pose. Watch for
+gaps throughout. Keep people out of recordings and explicitly flag any
+depth-only stretch.

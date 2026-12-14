@@ -36,3 +36,20 @@ for h, rows in iter_rows(iter_records(open(f"{run}/streams/arm.bin", "rb"))):
 3. Move to the base frame with `base_to_color` from `GET /agent_interface/robot`.
 4. Move to the world frame with the estimator pose at `frames.jsonl[n].depth.t_capture` (camera monotonic clock; the
    estimator `t` is on the same Pi monotonic clock, so interpolate `estimator.bin` directly).
+
+### Mapping through the workstation proxy
+
+On a privacy-cleared route, run from the repository root with the local proxy up.
+
+    PYTHONPATH=src .client/python tools/agent_mm/map_capture.py .client/maps/new-run --hz 4
+
+Wait for READY with RGB-D and pose before setting off. Check status.json during the run.
+Require state ready and an updated timestamp within the last two seconds. Failure, stale
+status or an interrupted process calls for pausing the mission and checking capture.
+This tool issues no motion commands. Stop via Ctrl-C or by creating STOP in the run folder.
+
+The paired stream stores JPEG and registered depth together in depth.bin with their
+header offsets, plus pose.bin and calibration.json. Each frame is checked before saving.
+Use a fresh run directory per start. If privacy rules out RGB, stop before people enter
+view and use an explicit --depth-only-reason for a separate segment when appropriate.
+Changing the requested rate can reduce load. Check actual rates and controller headroom.
