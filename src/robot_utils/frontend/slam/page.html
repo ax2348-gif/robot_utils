@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SLAM · Laptop</title>
+<title>Map navigation</title>
 <style>
 *{box-sizing:border-box}body{margin:0 auto;max-width:1480px;padding:24px;background:#101923;color:#e9f1f3;font:15px/1.45 system-ui}
 header,nav,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -18,15 +18,27 @@ button{cursor:pointer;font-weight:550}button:hover:not(:disabled){border-color:#
 #msg{font-size:16px;overflow-wrap:anywhere}#msg.bad{color:#ff9d92}input{width:96px}label{display:inline-flex;gap:8px;align-items:center}
 input[type=checkbox]{width:auto;accent-color:#91dfce}details{margin:12px 0}summary{cursor:pointer;color:#9fdacb}
 footer{position:sticky;bottom:8px;box-shadow:0 6px 30px #0004}#stats{font-size:19px;color:#ffce71}#info{color:#adbfca}
-@media(max-width:800px){body{padding:12px}main{grid-template-columns:1fr}footer{position:static}}
+@media(max-width:800px){body{padding:12px}main{grid-template-columns:1fr}footer{position:sticky;bottom:0}}
+
+body{padding:14px 22px}main{margin:12px 0;grid-template-columns:minmax(0,1fr) minmax(0,1.42fr)}
+#setup, #report{margin:14px 0 0;border-radius:10px;background:#192630;padding:10px 14px;border:1px solid #364954}
+#setup strong{color:#91dfce}#diagnosis,.bad,#setup strong.bad{color:#ffba84}
+#stats{font-size:16px}#info,p{font-size:14px}#checks{font:13px/1.5 ui-monospace,monospace;color:#9fdacb}
+footer{z-index:5;background:#17232e}#msg{flex:1;min-width:14em}
+#runs{overflow:auto;max-height:180px}table{border-collapse:collapse;width:100%;text-align:left;font:14px ui-monospace,monospace}td,th{padding:6px;border-bottom:1px solid #364954}
+@media(max-width:800px){main{grid-template-columns:1fr}body{padding:10px}}
 </style>
-<header><div><small>WORKSTATION &nbsp;/&nbsp; NAVIGATION</small><h1>SLAM · Point and click</h1></div>
-<nav><a href="../agent_interface/">Agent MoMa</a><label><input type="checkbox" id="survey">Survey</label><button id="observe">Get fresh view</button><button id="stop">Stop route</button></nav></header>
+<header><div><small>WORKSTATION &nbsp;/&nbsp; SUPERVISED TESTS</small><h1>Map navigation</h1></div>
+<nav><a href="../agent_interface/">Agent MoMa</a><label><input type="checkbox" id="survey">Survey views</label><button id="observe">Get fresh view</button><button id="check">Check status</button></nav></header>
+<div id="setup" class="bar"><strong id="ready">Reading robot state…</strong>
+<nav><label>Test limit <select id="profile"><option value="cautious">2 m</option><option value="normal">3 m</option></select></label>
+<button id="session" disabled>Open test session</button><button id="enable" disabled>Enable base only</button></nav></div>
 <main>
 <article><div class="bar"><h2>Bird’s-eye view</h2><small id="scale"></small></div>
 <div class="panel map"><img id="bev" alt="Navigation map"><span>Waiting for observation</span></div>
-<p>Click a map cell to preview. Teal marks supported floor with clearance. Pale cells are blocked, red marks new obstacles and dark areas are unknown.</p>
-<details id="reseed"><summary>Set approximate atlas pose</summary><p>Set the heading measured counterclockwise from map right. Then pick the robot’s position. The depth match must verify the seed.</p>
+<div id="checks">Waiting for depth and odometry</div><div id="diagnosis"></div>
+<p>Teal is mapped floor. Pale cells, new obstacles in red and unknown areas in dark gray block the path.</p>
+<details id="reseed"><summary>Reset position on saved map</summary><p>Set the heading measured counterclockwise from map right. Then pick the robot’s position. The depth match must verify it. Use after a pickup or a wrong fix.</p>
 <label>Heading ° <input type="number" id="yaw" value="0" step="5"></label> <button id="seed">Pick position</button></details>
 </article>
 <article><div class="bar"><h2>Head camera</h2><small id="track">Awaiting view</small></div>
@@ -38,19 +50,89 @@ footer{position:sticky;bottom:8px;box-shadow:0 6px 30px #0004}#stats{font-size:1
 <p>Click visible floor or the map. Yaw is counterclockwise from map right. Leave blank to hold heading.</p>
 <p>Gold shows the route and swept radius. Blue adds estimated drift. White points along the final heading. The map shows the full route.</p>
 <div id="stats"></div><p id="info"></p>
-<p>Start a session and enable the base in Agent MoMa. Keep arms parked and empty. Check blind spots, people, cables, low steps and restricted areas before confirming.</p>
+<p>Keep arms parked and empty. Check blind spots and people before confirming. A correct-looking preview cannot verify camera alignment. Use <a href="../agent_interface/" target="_blank">Agent MoMa</a> to disable after testing.</p>
 </article>
 </main>
-<footer><div class="bar"><div id="msg" role="status">Get a fresh view to begin.</div><button id="run" disabled>Confirm and run</button></div></footer>
+<footer><div class="bar"><div id="msg" role="status">Get a fresh view to begin.</div><button id="stop">Stop route</button><button id="run" disabled>Confirm and run</button></div></footer>
+<section id="report"><div class="bar"><h2>Trials in this tab</h2><button id="export" disabled>Save CSV</button></div>
+<div id="runs"><table><thead><tr><th>Run</th><th>Result</th><th>Distance</th><th>Time</th><th>Odom error</th><th>Map error</th><th>Yaw error</th></tr></thead><tbody id="results"></tbody></table></div>
+<p>Map error compares the clicked target with a fresh scan match after stopping. Both measurements can share camera bias. No images saved here.</p></section>
 <script>
 const $=id=>document.getElementById(id);
+let readiness=null,plan=null;
 let frame=null, etag=null, deadline=0, picking=false, busy=false, serial=0, running=false;
 function message(text,bad=false){$("msg").textContent=text;$("msg").classList.toggle("bad",bad)}
-function clear(){etag=null;$("run").disabled=true;$("stats").textContent="";$("info").textContent=""}
+function clear(){plan=null;etag=null;$("run").disabled=true;$("stats").textContent="";$("info").textContent=""}
 for(const key of ["heading","timing"]) $(key).oninput=()=>{
   clear();if(frame){$("bev").src=frame.bev;$("rgb").src=frame.rgb;message("Select a destination to preview the new settings.")}
 };
-function enabled(){ $("heading").disabled=$("timing").disabled=busy||running; $("survey").disabled=running||busy&&!$("survey").checked;$("observe").disabled=busy||running;$("seed").disabled=busy||running||!frame }
+function setupButtons(){
+  const s=readiness, free=!busy&&!running&&s&&s.pose_servo?.enabled===false&&!s.chocked&&!s.covered&&!s.estop.latched&&!s.latch;
+  $("session").disabled=!free||!!s.session;
+  $("enable").disabled=!free||!s.session;
+  $("profile").disabled=!free;
+  $("check").disabled=busy||running
+}
+function health(h){
+  if(!h)return;
+  const f=h.floor,m=h.motion;
+  $("checks").textContent=(f.tilt_deg==null?"Floor unverified":"Floor "+f.tilt_deg.toFixed(2)+"° · "+Math.round(f.median_z_m*1000)+" mm")+
+    "  /  Depth vs odom "+m.status+(m.delta_m==null?"":" · "+Math.round(m.delta_m*1000)+" mm · "+m.delta_deg.toFixed(1)+"°");
+  $("diagnosis").textContent=h.blocked||(f.status==="mismatch"?"Floor mismatch. Check mount and ground calibration.":"")
+}
+async function readinessCheck(){
+  readiness=null;setupButtons();
+  try{
+    const [s]=await api("../agent_interface/state");readiness=s;
+    const b=s.pose_servo||{},cap=s.caps?.max_distance;
+    const status=s.estop.latched?"E-stop latched":s.chocked||s.covered||s.latch?"Locked · check Agent MoMa":
+      !s.session?"Open a test session":b.enabled?("Base "+b.status+" · "+cap+" m cap · ≤8 cm/s"):"Session open · base disabled";
+    $("ready").textContent=status;
+    $("ready").classList.toggle("bad",!b.enabled||!!s.latch);
+    if(!serial&&!b.enabled&&["normal","cautious"].includes(s.profile))$("profile").value=s.profile;
+  }catch(e){$("ready").textContent="Robot unavailable";throw e}
+  finally{setupButtons()}
+}
+$("check").onclick=()=>act(readinessCheck);
+function human(route,body){return api("../agent_interface/"+route,body,{"X-Operator":"human"})}
+$("session").onclick=()=>act(async()=>{
+  const [s]=await api("../agent_interface/state");
+  if(s.session)throw Error("A session is already open. Check status.");
+  await human("session",{agent:"Navigation tests",comment:"Supervised map navigation"});
+  await readinessCheck();message("Choose the limit and enable the base when clear.")
+});
+$("enable").onclick=()=>act(async id=>{
+  const limit=$("profile").value, prior=readiness?.session?.id;
+  const [s]=await api("../agent_interface/state");
+  if(!prior||s.session?.id!==prior||s.pose_servo?.enabled!==false||s.latch||s.chocked||s.covered||s.estop.latched)throw Error("Robot state changed. Check status.");
+  if(id!==serial)return;
+  if(s.profile!==limit)await human("profile/"+limit,{});
+  if(id!==serial)return;
+  await human("enable",{base:true,arm:false,caps:{max_distance:limit==="normal"?3:2,max_speed:.08},comment:"Supervised trials · base only"});
+  await readinessCheck();
+  if(id===serial)await fresh(id)
+});
+const trials=[];
+function logTrial(t,status,obs){
+  const n=(x,k=1)=>Number.isFinite(x)?x.toFixed(k):"—";
+  const pos=t.path_m.at(-1), fix=obs?.localized&&obs.mode==="atlas";
+  let gap,angle;
+  if(fix){
+    gap=Math.hypot(obs.map_pose[0]-pos[0],obs.map_pose[1]-pos[1]);
+    const a=obs.map_pose[2]-t.heading_rad;
+    angle=Math.atan2(Math.sin(a),Math.cos(a))*180/Math.PI
+  }
+  const row=[trials.length+1,status.status,n(t.distance_m,2),n(status.duration_s),n(status.odom_error_m*100),n(gap*100),n(angle)];
+  trials.push([...row,t.rotation_mode,t.heading_rad,t.spread_m.at(-1)]);
+  const tr=document.createElement("tr");
+  row.forEach((v,i)=>{const td=document.createElement("td");td.textContent=v+(v==="—"?"":["",""," m"," s"," cm"," cm","°"][i]);tr.append(td)});
+  $("results").prepend(tr);$("export").disabled=false
+}
+$("export").onclick=()=>{
+  const csv=["run,result,distance_m,time_s,odom_cm,map_cm,yaw_deg,rotation,target_rad,drift_m",...trials.map(row=>row.join(","))].join("\n");
+  const a=document.createElement("a");a.download="navigation-trials.csv";a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+};
+function enabled(){ setupButtons(); $("heading").disabled=$("timing").disabled=busy||running; $("survey").disabled=running||busy&&!$("survey").checked;$("observe").disabled=busy||running;$("seed").disabled=busy||running||!frame }
 async function api(path,body,headers={}){
   const r=await fetch(path,{method:body?"POST":"GET",cache:"no-store",headers:{"Content-Type":"application/json",...headers},body:body?JSON.stringify(body):undefined});
   const d=await r.json();
@@ -70,14 +152,21 @@ async function display(d,id){
   await Promise.all([$("bev").decode(),$("rgb").decode()]);
   if(id!==serial)return false;
   $("scale").textContent=d.mode+" · "+Math.round(d.resolution_m*100)+" cm/px";
-  $("track").textContent=d.tracking;$("reseed").hidden=d.mode!=="atlas";
+  health(d.health);$("track").textContent=d.tracking;$("reseed").hidden=d.mode!=="atlas";
   return true
 }
-function observe(seed,survey=false){act(async id=>{
-  frame=null;picking=false;message("Reading RGB-D and pose…");
+async function fresh(id,seed,survey=false){
+  frame=null;picking=false;message("Reading depth, color and pose…");
   const [d]=await api("observe",{seed,survey});
-  if(await display(d,id)){frame=d;message(survey?"Surveying · turn off for a stationary view":d.localized?"Select a destination in either view.":"Set an approximate pose or observe from a different angle.",!d.localized)}
-})}
+  if(!await display(d,id))return null;
+  frame=d;
+  const bad=d.health?.blocked||d.health?.floor.status==="mismatch"||!d.localized;
+  if(!d.localized&&d.mode==="atlas")$("reseed").open=true;
+  if(d.localized)$("reseed").open=false;
+  message(bad?"Review localization and camera checks before planning.":survey?"Surveying · uncheck to plan":"Select a destination in either view.",!!bad);
+  return d
+}
+function observe(seed,survey=false){act(id=>fresh(id,seed,survey))}
 $("observe").onclick=()=>{$("survey").checked=false;observe()};
 $("survey").onchange=()=>observe(undefined,$("survey").checked);
 setInterval(()=>{if($("survey").checked&&!busy&&!running&&!document.hidden)observe(undefined,true)},1200);
@@ -86,7 +175,7 @@ for(const k of ["bev","rgb"])$(k).onclick=e=>{
   if(!frame||busy||running||$("survey").checked)return;
   const r=e.target.getBoundingClientRect(), u=Math.floor((e.clientX-r.left)*e.target.naturalWidth/r.width),v=Math.floor((e.clientY-r.top)*e.target.naturalHeight/r.height);
   if(picking){
-    if(k==="bev")observe([frame.origin[0]+(u+.5)*frame.resolution_m,frame.origin[1]+($("bev").naturalHeight-v-.5)*frame.resolution_m,Number($("yaw").value)*Math.PI/180]);
+    if(k==="bev"&&$("yaw").value!==""&&Number.isFinite(Number($("yaw").value)))observe([frame.origin[0]+(u+.5)*frame.resolution_m,frame.origin[1]+($("bev").naturalHeight-v-.5)*frame.resolution_m,Number($("yaw").value)*Math.PI/180]);
     return
   }
   act(async id=>{
@@ -102,29 +191,38 @@ for(const k of ["bev","rgb"])$(k).onclick=e=>{
         (d.noise.extrapolated?"Drift beyond 3 m is extrapolated. ":"")+
         (d.visible_fraction<1?"Camera coverage is partial. Review the whole map.":"Entire centreline projected.");
     if(!tag||!d.runnable){message("Preview only · "+d.reason,true);return}
-    etag=tag;deadline=performance.now()+1000*d.expires_in_s;$("run").disabled=!tag;countdown()
+    plan=d;etag=tag;deadline=performance.now()+1000*d.expires_in_s;$("run").disabled=!tag;countdown()
   })
 };
 function countdown(){if(!etag)return;const seconds=Math.ceil((deadline-performance.now())/1000);
  if(seconds<=0){clear();message("Expired. Get a fresh view.")}else message("Review both views · "+seconds+" s left")}
 setInterval(countdown,250);
-async function monitor(id){
+async function monitor(id,trial){
   while(id===serial&&running){
     const [s]=await api("state");
     if(id!==serial)return;
-    running=s.busy;message(s.status+(s.detail?" · "+s.detail:""),s.status!=="running"&&s.status!=="reached");
+    health(s.health);running=s.busy;message(s.status+(s.detail?" · "+s.detail:""),s.status!=="running"&&s.status!=="reached");
     if(running)await new Promise(resolve=>setTimeout(resolve,400));
+    else if(trial){
+      let obs=null;
+      try{
+        if(s.status==="reached"){
+          await new Promise(resolve=>setTimeout(resolve,450));
+          if(id===serial){obs=await fresh(id);if(obs?.localized)message("Target reached · select another destination.")}
+        }
+      }finally{logTrial(trial,s,obs)}
+    }
   }
 }
 $("run").onclick=()=>{
   if(!etag||performance.now()>=deadline)return;
-  const match=etag;
+  const match=etag,trial=plan;
   act(async id=>{
     frame=null;message("Rechecking before motion…");
     try{await api("run",{confirm:true},{"If-Match":match})}
     catch(e){message("Run not confirmed. Check robot state. "+e.message,true);return}
     if(id!==serial)return;
-    running=true;await monitor(id)
+    running=true;await monitor(id,trial)
   })
 };
 $("stop").onclick=async()=>{
@@ -134,5 +232,6 @@ $("stop").onclick=async()=>{
   finally{if(id===serial){busy=false;enabled()}}
 };
 enabled();
+readinessCheck().catch(e=>message(e.message,true));
 api("state").then(([s])=>{if(!serial&&s.busy){running=true;enabled();monitor(serial).then(enabled).catch(e=>message(e.message,true))}}).catch(e=>message(e.message,true));
 </script></html>

@@ -121,14 +121,19 @@ class Robot:
         )
         return reply["goal_id"]
 
-    async def wait(self, gid):
+    async def wait(self, gid, check_motion):
+        next_check = time.monotonic() + 0.8
         while True:
             r = await self.get(AGENT + f"goals/{gid}/wait?timeout=0.5")
             require(r["goal_id"] == gid, "Unexpected goal")
             if r["done"]:
-                if (r.get("result") or {}).get("result") != "reached":
-                    raise Refused(f"Interrupted goal {gid}")
-                return
+                result = r.get("result") or {}
+                if result.get("result") != "reached":
+                    raise Refused(result.get("reason") or result.get("result") or f"Interrupted goal {gid}")
+                return result
+            if time.monotonic() >= next_check:
+                await check_motion()
+                next_check = time.monotonic() + 0.8
 
     async def stop(self):
         reply = await self.post("stop")

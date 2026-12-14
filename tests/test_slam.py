@@ -365,3 +365,74 @@ def test_drift_budget_blocks_nominally_clear_passage():
     assert NOISE.spread(3.0, 1.0) > NOISE.spread(3.0, 0) > NOISE.spread(1.0, 0)
     with pytest.raises(Refused, match="drift"):
         grid.plan(a, b, 0.37)
+
+
+def test_mount_check_and_unobservable_yaw():
+    from types import SimpleNamespace
+
+    from scipy.spatial.transform import Rotation
+
+    from robot_utils.frontend.slam.consistency import compare, floor_check
+    from robot_utils.frontend.slam.registration import tf
+
+    s = Sim()
+    f = SimpleNamespace(z=s.depth * 0.001, camera=s.cam)
+    assert floor_check(f)["status"] == "consistent"
+    old = s.cam.rays.copy()
+    s.cam.rays = old @ Rotation.from_euler("x", 3, degrees=True).as_matrix().T
+    assert floor_check(f)["status"] == "mismatch"
+    s.cam.rays = old @ Rotation.from_euler("z", 20, degrees=True).as_matrix().T
+    assert floor_check(f)["status"] == "consistent"  # yaw is invisible to the plane
+    rng = np.random.default_rng(1)
+    xy = rng.uniform([0.8, -1.25], [2.8, 1.25], (700, 2))
+    normals = rng.uniform(-np.pi, np.pi, 700)
+    a = np.c_[xy, rng.uniform(0.2, 1.5, 700), np.cos(normals), np.sin(normals), np.zeros(700)]
+    delta = np.array([0.28, 0.0, 0.0])
+    b = tf(a, -delta)
+    assert compare(a, b, delta)["status"] == "consistent"
+    yaw = [0.0, 0.0, np.deg2rad(20)]
+    assert compare(tf(a, yaw), tf(b, yaw), delta)["status"] == "mismatch"
+    assert compare(a[:5], b[:5], delta)["status"] == "inconclusive"
+
+
+def test_mismatch_aborts_and_prevents_next_run(rig, monkeypatch):
+    from robot_utils.frontend.slam.consistency import MotionCheck
+
+    c, s = rig
+    s.paused = True
+    preview(c)
+
+    def fail_on_move(self, frame):
+        if frame.odom[0] > 0.2:
+            self.failure = "simulated discrepancy"
+            self.last = {"status": "mismatch"}
+
+    monkeypatch.setattr(MotionCheck, "add", fail_on_move)
+    assert c.post(URL + "run", json={"confirm": True}).status_code == 202
+    status = wait(c)
+    assert status["status"] == "interrupted" and s.stops == 1 and s.gid == 1
+    assert status["health"]["blocked"] == "simulated discrepancy"
+    view = c.post(URL + "observe", json={}).json()
+    r = c.post(URL + "preview", json=dict(view="rgb", pixel=s.pixel, stamp=view["stamp"]))
+    assert r.status_code == 409 and "discrepancy" in r.text
+    assert c.post(URL + "run", json={"confirm": True}).status_code == 409
+
+
+def test_jump_requires_reseed_and_no_fallback_on_failed_match(monkeypatch):
+    from robot_utils.frontend.slam import mapping
+
+    s = Sim()
+    m = mapping.Mapper(None)
+    m.reference = object()
+
+    def observe(t, d, ok=True, seed=None):
+        m.scans.clear()
+        monkeypatch.setattr(mapping, "localize", lambda *_: [ok, 0.9, 0.3, 0.8, 0.5, 5, d, 0.0, 0.0])
+        m.add(mapping.Frame(t, np.zeros(3), 1, None, s.depth * 0.001, s.cam, time.monotonic()), seed)
+        return m.trusted
+
+    assert observe(1, 0)
+    assert not observe(2, 0, False)
+    assert not observe(3, 0.24) and m.reseed_required
+    assert not observe(4, 0)
+    assert observe(5, 0.24, seed=[0.24, 0, 0])

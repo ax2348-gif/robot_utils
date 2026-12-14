@@ -66,7 +66,7 @@ POST start returns 202 while the recorder loads the description. A second start 
 
 ## Point and click navigation
 
-Start the workstation with `./client` and open [SLAM](http://127.0.0.1:8189/nodes/slam/).
+Start the workstation with `./client` and open [Map navigation](http://127.0.0.1:8189/nodes/slam/).
 The laptop runs registration, planning, rendering and preview confirmation. It talks to
 the configured upstream for 3D perception, estimator history and Agent MoMa. It does
 not enable the robot, acquire an arm lease or start a recording. The low-level
@@ -119,7 +119,7 @@ the sampled chords. Curves and straight runs over 2 m require both updated robot
 services. Unsupported requests fail without retrying as a straight drive.
 Cautious and normal retain their original limits. For supervised testing the human
 can select the survey motion profile in Agent MoMa before enabling. It allows up to
-8 m of checked arc length at up to 0.08 m/s. Selecting survey in the SLAM viewer only
+8 m of checked arc length at up to 0.08 m/s. Selecting Survey views on the navigation page only
 changes observation cadence.
 
 ### Interpreting drift
@@ -135,3 +135,30 @@ windows examined in the first lab recording. The servo tracks in the estimator f
 No live atlas correction is applied during a goal. Reobserve after arrival to check
 the map-relative result. A network interruption may leave an accepted robot goal
 running. The robot's own reflex and estimator checks remain active.
+
+
+### Supervised trials
+
+Use Get fresh view to verify the location first. Open a test session if needed,
+choose 2 m or 3 m and click Enable base only. This selects the corresponding
+operator profile and limits speed to 0.08 m/s. This does not enable the arms.
+Each move requires a separate confirmation. The page requests a new observation
+after success. Trial summaries are kept in the tab until reload and can be exported
+as CSV. A lost or interrupted run requires checking the robot before continuing.
+
+A current map match is required with the saved atlas. No recent pose is accepted
+as a substitute. A jump beyond the registration gate requires a manual seed.
+A plausible wrong match remains possible. This is a fixed reference with temporary
+floor and obstacle evidence. It never writes observations back to the atlas.
+
+The projected line can look correct under incorrect camera extrinsics. A floor fit
+checks observed tilt and height using a broad patch when available. A discrepancy
+above 1.5 degrees or 35 mm median floor offset blocks planning. The floor cannot
+verify yaw. While moving, the proxy compares successive depth views by independent
+short-range scan matching against relative wheel and IMU pose. A confident disagreement
+above 45 mm plus 3.5% of travel or 3.5 degrees requests braking and latches the
+planner until restart. Inspect the mount and calibration before restarting.
+Weak geometry, long frame gaps and insufficient motion can leave this check
+inconclusive. Such readings are displayed and provide no protection against drift.
+These thresholds are provisional. Pure translation cannot expose a constant
+horizontal lever-arm error. Never treat an overlay as independent proof of clearance.

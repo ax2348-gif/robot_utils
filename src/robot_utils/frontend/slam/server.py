@@ -16,6 +16,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from .consistency import MotionCheck, floor_check
 from .mapping import Mapper, Refused, require
 from .registration import rel, rot, wrap
 from .render import render
@@ -104,6 +105,24 @@ class Controller:
         self.progress = {"status": "idle"}
         self.expiry = None
         self.survey = False
+        self.motion_check = MotionCheck()
+        self.floor = {"status": "unknown"}
+
+    def health(self):
+        return dict(floor=self.floor, motion=self.motion_check.last, blocked=self.motion_check.failure)
+
+    async def monitor_motion(self, frame):
+        sample = await self.robot.observe(survey=True)
+        require(
+            sample.epoch == frame.epoch and sample.camera.cal == frame.camera.cal,
+            "Estimator or camera changed during execution",
+        )
+        await asyncio.to_thread(self.motion_check.add, sample)
+        require(not self.motion_check.failure, self.motion_check.failure)
+
+    def checked(self):
+        require(not self.motion_check.failure, self.motion_check.failure)
+        require(self.floor["status"] != "mismatch", "Measured floor disagrees with camera calibration")
 
     def discard(self):
         self.pending = None
@@ -120,8 +139,13 @@ class Controller:
 
     async def refresh(self, seed=None, survey=False):
         self.survey = survey
+        self.mapper.trusted = False
         frame = await self.robot.observe(survey)
+        self.floor = await asyncio.to_thread(floor_check, frame)
+        await asyncio.to_thread(self.motion_check.add, frame)
         await asyncio.to_thread(self.mapper.add, frame, seed)
+        if self.floor["status"] == "mismatch":
+            self.mapper.trusted = False
         return frame
 
     async def observe(self, body):
@@ -130,7 +154,8 @@ class Controller:
             self.discard()
             require(body.seed is None or self.mapper.reference is not None, "No atlas configured")
             await self.refresh(body.seed, body.survey)
-            return await asyncio.to_thread(render, self.mapper)
+            image = await asyncio.to_thread(render, self.mapper)
+            return dict(image, health=self.health())
 
     async def preview(self, click):
         async with self.lock:
@@ -141,6 +166,7 @@ class Controller:
             f = m.last
             require(f and f.stamp == click.stamp and time.monotonic() - f.received < 25, "Refresh the view")
             require(not self.survey, "End survey and get a stationary view")
+            self.checked()
             require(m.trusted, "No reliable pose yet")
             if click.view == "rgb":
                 xy = f.camera.floor_click(click.pixel, f.z)
@@ -227,6 +253,7 @@ class Controller:
             async with asyncio.timeout(40 + 1.3 * float(arc(p.points)[-1]) / speed):
                 self.current(generation)
                 frame = await self.refresh()
+                self.checked()
                 m = self.mapper
                 require(
                     frame.epoch == expected[1]
@@ -278,8 +305,9 @@ class Controller:
                 active = True
                 gid = await self.robot.drive(goal, snapshot, speed, p.mode)
                 self.current(generation)
-                await self.robot.wait(gid)
+                result = await self.robot.wait(gid, lambda: self.monitor_motion(frame))
                 active = False
+                self.progress.update(duration_s=result.get("duration_s"), odom_error_m=result.get("err_pos"))
                 self.current(generation)
             self.progress["status"] = "reached"
         except (Exception, asyncio.CancelledError) as exc:
@@ -320,7 +348,7 @@ def create_app(url, directory, transport=None):
                     await ctrl.stop()
                     await ctrl.task
 
-    app = FastAPI(title="Laptop SLAM", lifespan=lifespan)
+    app = FastAPI(title="Map navigation", lifespan=lifespan)
 
     @app.exception_handler(Refused)
     async def refused(request, exc):
@@ -340,7 +368,7 @@ def create_app(url, directory, transport=None):
     async def meta():
         return dict(
             kind="slam",
-            title="SLAM · point and click",
+            title="Map navigation",
             actuated=False,
             endpoints={"state": "state", "stop": "stop", "estop": None},
         )
@@ -350,6 +378,7 @@ def create_app(url, directory, transport=None):
         c = app.state.controller
         return dict(
             **c.progress,
+            health=c.health(),
             busy=c.busy,
             preview=c.pending is not None,
             atlas=c.mapper.reference is not None,

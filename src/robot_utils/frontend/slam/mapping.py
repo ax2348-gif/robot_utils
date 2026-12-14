@@ -219,12 +219,14 @@ class Mapper:
             self.grid = Grid(np.full((420, 420), -1, np.int8), np.array([-8.4, -8.4]), 0.04)
         self.history = deque(maxlen=36)
         self.scans = deque(maxlen=16)
+        self.reseed_required = False
         self.pose = self.last = self.fix = None
         self.status = "Awaiting view"
         self.quality = {}
         self.trusted = False
 
     def add(self, frame, seed=None):
+        self.trusted = False
         if self.last is not None:
             if self.last.epoch != frame.epoch or self.last.camera.cal != frame.camera.cal or seed is not None:
                 self.__reset()
@@ -248,24 +250,36 @@ class Mapper:
             result = localize(self.reference, voxel(np.vstack([*window, surfaces])), pose)
             ok, peak, margin, fraction, spread, strength, *candidate = result
             self.quality = dict(peak=float(peak), margin=float(margin), inliers=float(fraction))
-            if ok:
-                new = np.asarray(candidate)
+            # History can still fit after a pickup. Require support from this frame alone.
+            new = np.asarray(candidate)
+            if ok and window:
+                check = self.reference.refine(surfaces, new)
+                ok = False
+                if check is not None:
+                    fit, support, width = check
+                    residual = rel(new, fit[0])
+                    self.quality["current_inliers"] = float(support)
+                    ok = (
+                        support > 0.50
+                        and width > 0.12
+                        and fit[4] > 2
+                        and np.linalg.norm(residual[:2]) < 0.06
+                        and abs(residual[2]) < 0.05
+                    )
+            if ok and self.fix is not None:
                 diff = rel(pose, new)
-                require(
-                    self.fix is None or (np.linalg.norm(diff[:2]) < 0.18 and abs(diff[2]) < 0.12),
-                    "Localization jump. Reseed on the map",
-                )
+                if np.linalg.norm(diff[:2]) >= 0.18 or abs(diff[2]) >= 0.12:
+                    self.reseed_required = True
+            self.trusted = bool(ok and not self.reseed_required)
+            if self.trusted:
                 if self.fix is None:
                     self.history.clear()
                 pose, self.fix = new, frame
                 self.status = "Atlas fix"
+            elif self.reseed_required:
+                self.status = "Pose jump · reseed required"
             else:
-                self.status = "Odometry since fix" if self.fix else "No fix · seed pose or change view"
-            self.trusted = bool(
-                self.fix
-                and frame.stamp - self.fix.stamp < 20
-                and np.linalg.norm(rel(self.fix.odom, frame.odom)) < 0.65
-            )
+                self.status = "No fresh fix · verify map position"
         else:
             self.status = "Local odometry"
             if self.scans:
@@ -287,6 +301,7 @@ class Mapper:
     def __reset(self):
         self.history.clear()
         self.scans.clear()
+        self.reseed_required = False
         self.pose = self.last = self.fix = None
         self.trusted = False
         self.grid.update([])
