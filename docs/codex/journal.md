@@ -108,3 +108,38 @@ global mounting coordinates unchanged until independently constrained.
 The four-core robot reached about 95% busy with the tag viewer open. Median send age in the parked test was 1.02 s, versus about 0.12 s without detection. Sending synchronized input for workstation detection measured 0.20 s before network and host costs. Keep calibration separate from fusion.
 
 The [workstation launcher](../client.md) runs the same checkout with a local recorder and viewer. The recorder uses passive collect sessions. Six simultaneous simulated color and marker viewers shared one feed. Concurrent snapshots saw the same sequence. Test data and host-specific settings stay outside Git.
+
+## 2026-12-13 · A lab circuit and a question in blue
+
+The first survey and subsequent delivery, return, red handoff and blue swap
+span base goals 5–132. Of 128 goals, 123 reached. Three ended on late reflex
+checks, one on stale estimator data and one on loss of fused heading. At
+goal 120 the interrupted move had already covered about 10 cm. Re-read pose
+after a stop. A short goal can have zero obstacles and zero observed path.
+Keep recent floor evidence with age, pose uncertainty and explicit unknowns.
+Treat the mat, casters and the load's swept volume separately.
+
+The craft table visits at goals 26 and 91 ended 2.34 m apart in odometry.
+The approaches differed, so only part of this discrepancy may reflect
+localization error. A useful replay test is whether a policy can recognize
+the table and re-dock relative to its edge and cube before reaching.
+Evaluate on a held-out visit. Separate local surface accuracy from long-run
+drift and from changes in the arm-to-camera relationship.
+
+After the blue swap all 27 accepted trajectory chunks had a sampled done
+state, including a reposition. Three other requests failed planning. The
+accepted durations sum to 175 s in a roughly 22-minute writing interval.
+That includes approach and withdrawal within chunks. The remaining time
+includes observation, wrist recovery, base motion, planning, network waits
+and decisions. A useful first automation is an observed stroke with an
+ink check. Compare aligned board patches with the hand withdrawn, estimate
+missing line segments, then ask for a new approach when the pen has turned.
+A good controller trace or a stable motor force alone cannot score a letter.
+
+Priorities for the host are a timestamped local floor history, idempotent
+motion requests with separate planning and execution states, and explicit
+recorder expiry and gap reporting. The final capture stored masked depth
+and pose. Colour stills from the session were useful for the film. If colour
+replay is intended, select it explicitly, budget bandwidth on the shared
+upstream, and restrict the view to the work surface. Keep raw lab material
+out of version control.
