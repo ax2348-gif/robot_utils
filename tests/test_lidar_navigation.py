@@ -110,7 +110,7 @@ def test_interrupt(failure):
             return 0.37
 
         async def raster(_):
-            return SimpleNamespace(clear_path=lambda *a: True)
+            return SimpleNamespace(safe=lambda *a: True)
 
         n.ready, n.scene, n.stream, n.raster, n.robot.radius = ready, sense, stream, raster, radius
         p = SimpleNamespace(
@@ -193,7 +193,12 @@ def test_near_cable_only_blocks_swept_moves():
     def preview(goal):
         g = WindowGrid(np.zeros((100,100), int), np.array([-3., -3.]), .06)
         return plan_route(g, s, np.array(goal))
-    assert preview([.6, 0])[1].startswith("Low obstacle")
+    # A detour is now possible even when a cable lies close to the start.
+    with pytest.raises(Refused):
+        s.check(np.linspace([0.,0.],[.6,0.],31))
+    detour, reason = preview([.6, 0])
+    assert reason is None and np.min(detour[:,1]) < -.1
+    s.check(detour)
     assert preview([-.6, 0])[1] is None
     assert preview([0, -.6])[1] is None
     s.check(np.zeros((1,2)), True)

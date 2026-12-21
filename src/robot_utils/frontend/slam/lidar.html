@@ -21,7 +21,14 @@ strong{font-variant-numeric:tabular-nums}a{color:var(--signal)}button{margin:4px
 <div class="ru-row"><button class="ru" id="refresh">Refresh map</button><button class="ru" id="stop">Cancel & brake</button></div>
 <button class="ru live" id="go" disabled>Confirm route</button>
 <hr>
-<label for="detection">Live obstacle braking</label>
+<div class="ru-row ru-spread"><label for="gap">Preferred gap (cm)</label>
+<input id="gap" type="number" required min="0" step="any" value="10" style="width:75px;padding:5px"></div>
+<div class="ru-row ru-spread"><label for="weight">Proximity cost weight</label>
+<input id="weight" type="number" required min="0" step="any" value="0" style="width:75px;padding:5px"></div>
+<details><summary>Route cost</summary>
+<p>The planner aims for the requested gap on both sides. If space is tighter, it seeks the widest passage it can find. Zero weight favours the shortest route. A positive weight favours more open space.</p>
+<p>Each metre costs 1 + weight × half-width / (half-width + estimated gap). Turns allow for the base corners. A white ring marks the narrowest point.</p></details>
+<hr><label for="detection">Live obstacle braking</label>
 <select id="detection" style="width:100%;padding:6px;margin:6px 0">
 <option value="full">Full · includes low steps</option>
 <option value="reduced">Reduced · 20 mm mean height</option>
@@ -33,7 +40,7 @@ strong{font-variant-numeric:tabular-nums}a{color:var(--signal)}button{margin:4px
 <hr><p>Click mapped floor to preview. Check the turning clearance and the entire corridor before confirming. The robot faces along the route.</p>
 <p><b style="color:#16bfa4">●</b> Robot and forward direction<br><b style="color:#faab35">━</b> Reviewed route and clearance<br><b style="color:#ef6852">●</b> Low obstacles · 10 s near-field memory<br>White walls · blue floor · dark unknown</p>
 <p>Supervised test · Pose servo speed when aligned · 5 cm/s while aligning or with partial coverage. Keep the stop control in reach. Blind spots and low objects can be missed.</p>
-<p>Assumes a 40 cm map radius with arms tucked. The live grid covers the lowest 20 cm only. Watch for overhangs and people.</p>
+<p>43.18 cm square base only. Arms are excluded. The live grid covers the lowest 20 cm only. Watch for overhangs and people.</p>
 </aside></main></div><script src="common/ui.js"></script><script>
 const $=id=>document.getElementById(id),c=$("map"),ctx=c.getContext("2d");
 const estop=RU.estopButton($("estop"),{path:"../pose_servo/estop",headers:{"X-Operator":"human"},body:{reason:"SLAM navigation page"}});
@@ -50,15 +57,17 @@ function settings(){
  $("notice").textContent=mode==="off"?"Live obstacle braking OFF · 5 cm/s. New objects will not stop the base.":mode==="reduced"?"Reduced · mats and cables may be missed.":"";
 }
 let targetPixel;
-$("detection").onchange=()=>{settings();if(targetPixel&&view&&!busy)preview(targetPixel)};
+for(const id of ["detection","gap","weight"])$(id).onchange=()=>{settings();if(targetPixel&&view&&!busy)preview(targetPixel)};
 function draw(){
  if(!img||!live||view.run!==live.run)return;
  const k=4/view.res,P=([x,y])=>[(x-view.origin[0])*k,c.height-(y-view.origin[1])*k];
  ctx.imageSmoothingEnabled=false;ctx.drawImage(img,0,0,c.width,c.height);
  if(plan){
   ctx.beginPath();for(let p of plan.path_m)ctx.lineTo(...P(p));ctx.lineCap=ctx.lineJoin="round";
-  ctx.strokeStyle="#ffb63345";ctx.lineWidth=2*plan.radius_m*k;ctx.stroke();
+  ctx.strokeStyle="#ffb63322";ctx.lineWidth=(plan.footprint_m+2*Math.max(0,Math.min(plan.requested_clearance_m,plan.achieved_clearance_m)))*k;ctx.stroke();
+  ctx.strokeStyle="#ffb63345";ctx.lineWidth=plan.footprint_m*k;ctx.stroke();
   ctx.lineWidth=4;ctx.strokeStyle="#ffb633";ctx.stroke();
+  ctx.beginPath();ctx.arc(...P(plan.bottleneck_m),8,0,Math.PI*2);ctx.strokeStyle="white";ctx.lineWidth=2;ctx.stroke();
   for(let i=0;i<plan.path_m.length;i++){
    if(i%24 && !plan.turn_indices.includes(i))continue;
    ctx.save();ctx.translate(...P(plan.path_m[i]));ctx.rotate(-plan.heading_rad[i]);
@@ -84,12 +93,14 @@ c.onclick=e=>{
  clear();draw();preview([e.offsetX/s,e.offsetY/s])
 };
 async function preview(pixel){
+ if(!$("gap").reportValidity()||!$("weight").reportValidity()){clear();draw();return}
  targetPixel=pixel;const id=++serial;tag=null;$("go").disabled=true;
  $("info").textContent="Checking route…";
- try{let [p,t]=await api("preview",{view:"bev",pixel,stamp:view.stamp,detection:$("detection").value});
+ try{let [p,t]=await api("preview",{view:"bev",pixel,stamp:view.stamp,clearance_m:$("gap").valueAsNumber/100,proximity_weight:$("weight").valueAsNumber,detection:$("detection").value});
  if(serial!==id)return;plan=p;tag=t;expires=performance.now()+p.expires_in_s*1000;
- $("info").textContent=p.distance_m.toFixed(2)+" m · "+Math.round(p.radius_m*100)+" cm map radius · "+p.turn_indices.length+" heading changes · "+(p.reason||"Review and confirm within 20 s");
- $("go").disabled=!tag;draw()}catch(e){if(serial===id)$("info").textContent=e.message}
+ const gap=p.achieved_clearance_m<0?"Blocked":(100*p.achieved_clearance_m).toFixed(1)+" cm minimum gap";
+ $("info").textContent=p.distance_m.toFixed(2)+" m · "+gap+" · "+(100*p.requested_clearance_m).toFixed(1)+" cm requested · cost "+p.cost_m.toFixed(2)+" · "+(p.reason||"Review and confirm within 20 s");
+ $("go").disabled=!tag;draw()}catch(e){if(serial===id){plan=null;draw();$("info").textContent=e.message}}
 };
 $("refresh").onclick=refresh;
 $("go").onclick=async()=>{if(!tag||busy||!$("budget").reportValidity())return;let t=tag;tag=null;$("go").disabled=true;
@@ -97,7 +108,7 @@ $("go").onclick=async()=>{if(!tag||busy||!$("budget").reportValidity())return;le
 $("stop").onclick=async()=>{clear();try{await api("stop",{});$("info").textContent="Cancellation requested"}catch(e){$("info").textContent="Check robot · "+e.message}};
 async function poll(){
  try{let [r]=await api("state");busy=r.busy;$("refresh").disabled=busy;
- $("detection").disabled=$("budget").disabled=busy;
+ $("weight").disabled=$("gap").disabled=$("detection").disabled=$("budget").disabled=busy;
  if(busy&&r.detection){$("detection").value=r.detection;$("budget").value=r.odom_limit_m;settings()}
  if(!busy&&active){$("detection").value="full";settings()}
  if(busy||active){$("info").textContent=[r.status,r.detail,busy&&r.speed_m_s?r.speed_m_s+" m/s · "+r.speed_reason:""].filter(Boolean).join(" · ");active=busy}

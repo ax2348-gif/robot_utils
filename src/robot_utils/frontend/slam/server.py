@@ -41,6 +41,8 @@ Detection = Literal["full", "reduced", "off"]
 
 
 class Click(Input):
+    clearance_m: float = Field(.10, ge=0, description="Preferred extra gap beyond the base, relaxed if necessary")
+    proximity_weight: float = Field(0., ge=0, description="Additional path cost near obstacles")
     detection: Detection = "full"
     odom_limit_m: float = Field(3.0, ge=0)
     view: Literal["bev", "rgb"]
