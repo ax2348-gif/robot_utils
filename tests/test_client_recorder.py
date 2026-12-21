@@ -310,3 +310,70 @@ def test_raw_lidar_recording(tmp_path):
     for i, (h, payload) in enumerate(data):
         assert h["packet_t"] == [100+i] and h["t_capture"] == 100+i and payload == packet
         assert time_field_name(h) == "t_recording"
+
+
+def test_lidar_imu_clock_and_description(tmp_path):
+    import numpy as np
+
+    from robot_utils.collect.records import rows_times
+
+    fields = ["t_sensor", "t_capture", "ax"]
+    samples = np.asarray([[np.nan, 32., 1.5], [33., 34., 1.6]], dtype="<f8")
+    device = dict(mode="hardware", root="sensor", frames={"sensor": dict(parent=None)},
+                  mount=dict(parent="base", translation=[0., 0., 1.3], rotation=np.eye(3).tolist(), nominal=True),
+                  imu=dict(available=True, calibrated=False, frame="imu"))
+    robot = dict(frames={"base": dict(parent=None)}, frames_in_base={"base": np.eye(4).tolist()})
+    offline = False
+
+    class Samples(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield pack_record(dict(type="imu", fields=fields, n=2, units={"ax": "m/s^2"}, dropped=1,
+                                   dtype="<f8"), samples.tobytes())
+            await asyncio.sleep(10)
+
+    def serve(req):
+        if req.url.host == "127.0.0.1":
+            assert "authorization" not in req.headers
+            if req.url.path == "/description":
+                return httpx.Response(503 if offline else 200, json=device)
+            assert str(req.url) == "http://127.0.0.1:8192/imu/stream?raw=true"
+            return httpx.Response(200, stream=Samples())
+        if req.url.path == "/api/nodes":
+            return httpx.Response(200, json={"nodes": [{"name": "description"}]})
+        if req.url.path == "/nodes/description/description":
+            return httpx.Response(200, json=robot)
+        if req.url.path == "/nodes/estimator/time":
+            return httpx.Response(200, json={"mono": time.monotonic()+100})
+        if req.url.path.endswith("/stream"):
+            return httpx.Response(200, stream=Frames())
+        return httpx.Response(200, json={})
+
+    config = Registry(recording=Settings(directory=tmp_path, telemetry=("arm_left/stream",)),
+                      client_nodes=[dict(name="lidar", kind="loopback", port=8192)])
+    with TestClient(create_client(ORIGIN, config, transport=httpx.MockTransport(serve)), base_url=LOCAL) as c:
+        path = "/nodes/description/"
+        doc = c.get(path+"description", headers={"Authorization": "Bearer example"}).json()
+        assert "lidarInfo" in c.get(path, headers={"accept": "text/html"}).text
+        assert "lidar/imu" not in doc["frames"]
+        assert doc["frames_in_base"]["lidar/sensor"][2][3] == 1.3
+        assert not doc["lidars"]["lidar"]["imu"]["calibrated"]
+        assert c.get(path+"transform?to=lidar/sensor").json()["xyz"] == [0., 0., 1.3]
+        assert c.get(path+"transform?to=lidar/imu").status_code == 400
+        device["imu"]["calibrated"] = True
+        device["frames"]["imu"] = dict(parent="sensor", rotation=np.eye(3).tolist(), translation=[.01, 0., 0.])
+        doc = c.get(path+"description").json()
+        assert doc["frames"]["lidar/imu"]["parent"] == "lidar/sensor"
+        assert c.get(path+"transform?to=lidar/imu").json()["xyz"] == [.01, 0., 1.3]
+        offline = True
+        assert c.get(path+"description").json() == robot
+        offline = False
+        key = c.post("/local/start", json={"task": "raw imu", "lidar_imu": True}).json()["id"]
+        wait(c, "recording")
+        done = c.post("/local/stop", json={"id": key}).json()
+        assert done["streams"]["lidar.imu"]["dropped"] == 1
+    session = tmp_path / "recordings" / key
+    assert json.loads((session / "description.json").read_text()) == doc
+    h, data = RecordReader().feed(next(session.glob("lidar.imu.*.bin")).read_bytes())[0]
+    assert h["fields"] == [*fields, "t_recording"]
+    assert np.array_equal(np.frombuffer(data, "<f8").reshape(2, 4)[:, :3], samples, equal_nan=True)
+    assert rows_times(data, h["fields"]) == pytest.approx([132, 133], abs=.05)

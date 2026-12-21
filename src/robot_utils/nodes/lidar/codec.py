@@ -1,4 +1,4 @@
-"""ME450 spherical packets and nominal Scout R9 alignment.
+"""ME450 spherical packets and nominal fixed-mast R9 alignment.
 Lookup tables and reflectivity logic adapted from OrbbecSDK_v2 LiDARStreamer.cpp,
 Copyright (c) 2024-2026 Orbbec Inc. See ORBBEC-LICENSE.txt.
 """
@@ -54,7 +54,7 @@ POSE = dict(
     nominal=True,
     translation_m=ORIGIN.tolist(),
     rotation=R.tolist(),
-    revision="scout-r9-floor-1",
+    revision="mast-r9-floor-1",
 )
 
 

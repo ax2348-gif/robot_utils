@@ -15,9 +15,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ..nodes.description.frames import FrameTree, describe_T
 from .app import list_tools, load_page
 from .config import ConfigError, NodeEntry, load_config, validate_topology
 from .feeds import Streams
+from .lidar_description import with_lidar
 from .node_overlays import check_api, create_agent_tools, extend_document, marker_schema
 from .recording import Recorder, Settings, create_recorder
 
@@ -369,6 +371,8 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
                 if source in enabled and target not in conflicts:
                     views.append(dict(target=source, provider=target, needs=[target],
                                       label="Local markers" if source in markers else target))
+            if lidar_port and "description" in enabled and "lidar" not in conflicts:
+                views.append(dict(target="description", needs=["lidar"], label="LiDAR geometry"))
             if agent and "agent_interface" in enabled and not conflicts.intersection({"recorder", config.agent_overlay}):
                 views.append(dict(target="agent_interface", needs=["recorder", config.agent_overlay],
                                   label="Recording & observations"))
@@ -436,6 +440,11 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
         subpath = parts[2] if len(parts) == 3 else None
         html = request.method == "GET" and subpath == "" and "text/html" in request.headers.get("accept", "")
         target = config.pages.get(name) if html else None
+        transform = subpath == "transform" and any(
+            request.query_params.get(k, "").startswith("lidar/") for k in ("from", "to"))
+        description_page = html and not target and request.query_params.get("view") != "robot"
+        geometry = lidar_port and name == "description" and request.method == "GET" and (
+            subpath == "description" or transform or description_page)
         is_agent = agent is not None and name == "agent_interface"
         marker = markers.get(name)
         document = request.method == "GET" and (
@@ -445,6 +454,8 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
             request.method in r.methods and r.path_regex.fullmatch("/" + subpath) for r in agent_routes)
         marker_tool = (marker and request.method == "GET" and subpath
                        and "/" + subpath in marker_docs[name]["paths"])
+        if geometry and remote_names is None:
+            await discover(request)
         if (name in local_names or target or agent_tool or marker_tool or document) and remote_names is None:
             failed = await discover(request)
             if failed.status_code != 200:
@@ -453,6 +464,26 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
         query = request.scope["query_string"]
         suffix = "?" + query.decode("ascii") if query else ""
         if name in active_views and remote_names is not None:
+            if geometry and "lidar" not in remote_names:
+                if description_page:
+                    from ..nodes.description.page import PAGE
+                    return HTMLResponse(PAGE, headers={"Cache-Control": "no-store"})
+                url = robot.copy_with(path="/nodes/description/description") if transform else _url(robot, raw, query)
+                r = await _send(app.state.http, request, url)
+                if r.status_code != 200:
+                    return _response(r)
+                try:
+                    await r.aread()
+                    doc = await with_lidar(app.state.http, lidar_port, r.json())
+                    if transform:
+                        frm = request.query_params.get("from", "base")
+                        to = request.query_params.get("to", "camera/depth_optical")
+                        doc = describe_T(FrameTree(doc["frames"]).T(frm, to))
+                    return JSONResponse(doc, headers={"Cache-Control": "no-store"})
+                except (KeyError, ValueError) as exc:
+                    return JSONResponse({"detail": str(exc)}, 400 if transform else 502)
+                finally:
+                    await r.aclose()
             if agent_tool:
                 return MountedResponse(agent, "/nodes/agent_interface")
             if marker_tool:

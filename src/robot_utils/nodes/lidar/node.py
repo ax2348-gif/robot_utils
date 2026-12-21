@@ -14,7 +14,7 @@ import numpy as np
 from ..common.protocol import iter_records
 from ..common.server import EventLog
 from ..orbbec.hub import Frame, Hub
-from . import codec, properties
+from . import codec, imu, properties
 from .me450_udp import HOST, direct
 from .timing import DeviceClock
 
@@ -91,7 +91,7 @@ def playback(stop, path):
 
 
 class Lidar:
-    def __init__(self, *, fake=False, path=None):
+    def __init__(self, *, fake=False, path=None, imu_hz=100):
         self.mode = "replay" if path else "fake" if fake else "hardware"
         self.path = path
         self.stop = threading.Event()
@@ -108,7 +108,151 @@ class Lidar:
         self.seq = self.complete = self.invalid = self.gaps = self.retries = self.packets = 0
         self.error = None
         self.last_packet = None
+        self.imu_hz = imu_hz if self.mode != "replay" else 0
+        self.imu_setup_failure = None
+        self.imu_samples = 0
+        self.imu_arrivals = deque(maxlen=200)
+        self.imu_error = None
+        self.imu_transform = None
+        self.imu_latest = None
         self.thread = threading.Thread(target=self.run, name="me450", daemon=True)
+
+    def imu_state(self):
+        with self.lock:
+            times = self.imu_arrivals
+            age = time.monotonic() - times[-1] if times else None
+            hz = (len(times) - 1) / (times[-1] - times[0]) if len(times) > 1 and times[-1] > times[0] else 0
+            status = (
+                "unavailable"
+                if self.imu_error or not self.imu_hz
+                else "waiting"
+                if age is None
+                else "stale"
+                if age > 0.5
+                else "streaming"
+            )
+            return dict(
+                state=status,
+                samples=self.imu_samples,
+                rate_hz=self.imu_hz,
+                age_s=age,
+                hz=hz if status == "streaming" else 0,
+                error=self.imu_error,
+                latest=self.imu_latest,
+                calibrated=self.imu_transform is not None,
+            )
+
+    def description(self):
+        with self.lock:
+            frames = {"sensor": {"parent": None}}
+            if self.imu_transform:
+                frames["imu"] = dict(
+                    parent="sensor",
+                    rotation=self.imu_transform["rotation"],
+                    translation=self.imu_transform["translation_m"],
+                )
+            return dict(
+                root="sensor",
+                frames=frames,
+                mode=self.mode,
+                mount=dict(
+                    parent="base",
+                    translation=codec.POSE["translation_m"],
+                    rotation=codec.POSE["rotation"],
+                    nominal=True,
+                    revision=codec.POSE["revision"],
+                ),
+                imu=dict(
+                    available=self.imu_state()["state"] == "streaming",
+                    frame="imu",
+                    calibrated=self.imu_transform is not None,
+                ),
+            )
+
+    def _calibrate(self, transform):
+        with self.lock:
+            self.imu_transform = transform
+
+    def _imu_error(self, error):
+        with self.lock:
+            self.imu_error = error
+            self.events.add(f"IMU · {error}", "error")
+
+    def _sample(self, sample):
+        t = sample["host_monotonic_ns"] * 1e-9
+        accel, gyro = sample["accel_m_s2"], sample["gyro_rad_s"]
+        temp = sample["temperature_c"]
+        tick = sample["device_time_ns_raw"]
+        with self.lock:
+            self.imu_samples += 1
+            self.imu_error = None
+            self.imu_arrivals.append(t)
+            self.imu_latest = dict(accel=accel, gyro=gyro, temperature=temp)
+            # Same leading columns as the camera. Device time semantics remain unverified.
+            row = [
+                self.imu_samples,
+                t,
+                np.nan,
+                np.nan,
+                *accel,
+                *gyro,
+                temp,
+                sample["frame_index"],
+                sample["sync_mode"],
+                tick >> 32,
+                tick & 0xFFFFFFFF,
+            ]
+        self.hub.publish_imu(np.asarray([row], dtype=np.float64), "raw")
+
+    @contextmanager
+    def _inertial(self, tcp):
+        with self.lock:
+            self.imu_arrivals.clear()
+            self.imu_latest = self.imu_transform = self.imu_error = None
+        if self.imu_setup_failure:
+            self._imu_error(self.imu_setup_failure)
+            yield
+        elif not self.imu_hz:
+            yield
+        elif self.mode == "hardware":
+            started = False
+            try:
+                with imu.receiver(
+                    tcp, self.stop, self._sample, self._imu_error, rate_hz=self.imu_hz, calibration=self._calibrate
+                ):
+                    started = True
+                    yield
+            except (ValueError, EOFError, OSError) as exc:
+                if not started:
+                    # A damaged TCP session must be replaced. Avoid repeatedly
+                    # interrupting the cloud if this firmware cannot start IMU.
+                    tcp.close()
+                    self.imu_setup_failure = f"IMU setup failed, restart to retry: {exc}"
+                raise
+        else:
+            done = threading.Event()
+
+            def synthetic():
+                while not done.wait(1 / self.imu_hz):
+                    self._sample(
+                        dict(
+                            host_monotonic_ns=time.monotonic_ns(),
+                            accel_m_s2=[0, 0, 9.80665],
+                            gyro_rad_s=[0, 0, 0],
+                            temperature_c=25,
+                            device_time_ns_raw=0,
+                            frame_index=self.imu_samples % 65536,
+                            sync_mode=0,
+                        )
+                    )
+
+            thread = threading.Thread(target=synthetic, daemon=True)
+            thread.start()
+            try:
+                yield
+            finally:
+                done.set()
+                thread.join()
 
     def state(self):
         with self.lock:
@@ -132,6 +276,7 @@ class Lidar:
                 mode=self.mode,
                 t=now,
                 address=HOST if self.mode == "hardware" else None,
+                imu=self.imu_state(),
                 timing=self.timing,
                 settings=self.settings,
                 device_settings=self.device_settings,
@@ -179,6 +324,8 @@ class Lidar:
                 ):
                     # A framing error or timeout leaves TCP replies ambiguous.
                     self.executor = None
+                    if tcp is not None:
+                        tcp.close()
             raise
         with self.lock:
             self.device_settings = dict(self.device_settings if change else {})
@@ -201,8 +348,16 @@ class Lidar:
     def run(self):
         while not self.stop.is_set():
             try:
-                source = direct(self.stop) if self.mode == "hardware" else playback(self.stop, self.path)
-                with source as session, ThreadPoolExecutor(1, thread_name_prefix="me450-control") as executor:
+                source = (
+                    direct(self.stop, imu_enabled=bool(self.imu_hz))
+                    if self.mode == "hardware"
+                    else playback(self.stop, self.path)
+                )
+                with (
+                    source as session,
+                    self._inertial(session[1] if self.mode == "hardware" else None),
+                    ThreadPoolExecutor(1, thread_name_prefix="me450-control") as executor,
+                ):
                     stream, tcp = session if self.mode == "hardware" else (session, None)
                     with self.lock:
                         self.tcp = tcp

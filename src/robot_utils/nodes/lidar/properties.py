@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from .me450_udp import DeviceRejected, command
 
-SUPPORTED_FW = {"1.0.0.6"}
+SUPPORTED_FW = {"1.0.0.6", "1.0.0.7"}
 
 
 class InvalidSetting(ValueError):
@@ -38,7 +38,7 @@ FIELDS = {
     ),
     "tail_filter_level": Property(0x0218, setter=0x0111, choices=("Off", "1", "2", "3", "4", "5")),
     "scan_speed": Property(0x0205, "rpm"),
-    "motor_spin_speed": Property(0x0210, "rpm"),
+    "motor_spin_speed": Property(0x0210, "raw"),
     "warning_info": Property(0x020E, "bitmask"),
     "mems_fov": Property(0x0270, "°", "<f"),
     "mems_frequency": Property(0x0271, "Hz", "<f"),
@@ -66,7 +66,7 @@ def _row(name, value, firmware, error=None):
     spec = FIELDS[name]
     reason = None
     if spec.setter is not None:
-        if firmware not in SUPPORTED_FW:
+        if not firmware or firmware.removeprefix("V") not in SUPPORTED_FW:
             reason = "Firmware outside verified SDK profile"
         elif value not in range(len(spec.choices)):
             reason = "Current register outside documented range"

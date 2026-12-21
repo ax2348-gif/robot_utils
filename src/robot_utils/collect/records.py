@@ -40,7 +40,7 @@ from robot_utils.scene3d.format import _HEADER, FRAME_MAGIC, frame_bytes
 
 _LEN = struct.Struct(">I")
 
-ROW_TIME_FIELDS = ("t_tick", "t", "t_sensor", "t_end", "t_capture")
+ROW_TIME_FIELDS = ("t_recording", "t_tick", "t", "t_sensor", "t_end", "t_capture")
 HEADER_TIME_FIELDS = {"headset": ("t_rx",), "sent": ("t_send",), "event": ("t",), "ping": ("t_recording", "t_send"),
                       "frame": ("t_recording", "t_sensor", "t_capture"), "scene3d": ("t_rx",),
                       "hint": ("t_rx",)}

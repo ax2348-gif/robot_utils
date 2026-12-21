@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -32,8 +33,12 @@ COLOR = "camera/color"
 class LidarSpec(StreamSpec):
     """Subscribe only to the configured workstation node. Keep native times for offline work."""
 
-    def __init__(self, port):
-        super().__init__("lidar/packets", "lidar.packets", "stream", {"streams": "packets", "every": "true"})
+    def __init__(self, port, *, imu=False, sync_from=None):
+        self.sync_from = sync_from
+        if imu:
+            super().__init__("lidar/imu/stream", "lidar.imu", "imu/stream", {"raw": "true"})
+        else:
+            super().__init__("lidar/packets", "lidar.packets", "stream", {"streams": "packets", "every": "true"})
         self.port = port
         self.clock = None
         self.last = -math.inf
@@ -41,13 +46,14 @@ class LidarSpec(StreamSpec):
         self.frames = self.clamped = 0
 
     def state(self, now):
+        clock = self.sync_from.clock if self.sync_from else self.clock
         return dict(frames=self.frames, clamped=self.clamped,
                     age_s=None if self.latest is None else round(now-self.latest, 2),
-                    sync_age_s=round(now-self.clock.t_client, 2),
-                    sync_uncertainty_ms=round(1000*self.clock.uncertainty, 2))
+                    sync_age_s=round(now-clock.t_client, 2),
+                    sync_uncertainty_ms=round(1000*clock.uncertainty, 2))
 
     def url(self, robot):
-        return f"http://127.0.0.1:{self.port}/stream"
+        return f"http://127.0.0.1:{self.port}/{self.path}"
 
     async def sync(self, streams):
         samples = []
@@ -73,6 +79,26 @@ class LidarSpec(StreamSpec):
             await self.sync(streams)
 
     def prepare(self, raw, header):
+        if self.sync_from is not None:
+            self.clock = self.sync_from.clock
+        if header.get("type") == "imu":
+            fields = header["fields"]
+            rows = np.frombuffer(raw, dtype="<f8", offset=len(raw)-header["len"]).reshape(-1, len(fields))
+            sensor, capture = (rows[:, fields.index(k)] for k in ("t_sensor", "t_capture"))
+            stamp = np.where(np.isfinite(sensor), sensor, capture) + self.clock.offset
+            aligned = np.maximum.accumulate(np.maximum(stamp, self.last))
+            self.last = float(aligned[-1])
+            clipped = int(np.sum(aligned != stamp))
+            self.clamped += clipped
+            self.frames += 1
+            self.latest = time.monotonic()
+            units = header.get("units") or {}
+            if isinstance(units, dict):
+                units = [units.get(k, "") for k in fields]
+            data = np.column_stack((rows, aligned)).astype("<f8", copy=False).tobytes()
+            header.update(fields=[*fields, "t_recording"], units=[*units, "s"], len=len(data),
+                          recording_sync=self.clock.as_dict(), recording_clamped=clipped)
+            return pack_record(header, data)
         if header.get("type") == "ping":
             source = "t_send"
         elif header.get("type") == "frame":
@@ -117,6 +143,7 @@ class Settings(BaseModel):
 class RecordingStart(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     task: str = Field(min_length=1, max_length=140, pattern=r"^[^<>\x00-\x1f]+$")
+    lidar_imu: bool = Field(False, strict=True, description="Save raw workstation LiDAR IMU rows.")
     lidar: bool = Field(False, strict=True, description="Save raw sweeps from the local LiDAR node.")
     color: bool = Field(False, strict=True, description="Explicitly save the head camera MJPEG stream.")
     duration_s: float | None = Field(None, gt=0, le=86400, allow_inf_nan=False)
@@ -163,7 +190,7 @@ class Recorder:
     def specs(self):
         specs = self.settings.specs()
         if self.lidar_port is not None:
-            specs.append(LidarSpec(self.lidar_port))
+            specs.extend([LidarSpec(self.lidar_port), LidarSpec(self.lidar_port, imu=True)])
         return specs
 
     def space(self):
@@ -192,7 +219,9 @@ class Recorder:
         elapsed = 0
         if s and "started_mono" in s.meta:
             elapsed = (s.meta.get("stopped_mono") or self.finished or time.monotonic()) - s.meta["started_mono"]
-        return dict(lidar_available=self.lidar_port is not None,
+        lidar_streams = {sp.name: sp.state(self.finished or time.monotonic())
+                         for sp in s.specs if isinstance(sp, LidarSpec)} if s else {}
+        return dict(lidar_streams=lidar_streams, lidar_available=self.lidar_port is not None,
                     lidar=self.lidar.state(self.finished or time.monotonic()) if self.lidar else None,
                     upstream=self.origin, state=phase, active=running, error=self.failure, id=s.dir.name if s else None,
                     elapsed_s=round(elapsed, 1), options=self.options, reason=s.meta.get("stop_reason") if s else None,
@@ -203,10 +232,10 @@ class Recorder:
         if self.active:
             raise HTTPException(409, "A recording is already active on this proxy.")
         lidar = None
-        if body.lidar:
+        if body.lidar or body.lidar_imu:
             if self.lidar_port is None:
                 raise HTTPException(409, "Configure a local LiDAR node before recording packets.")
-            lidar = LidarSpec(self.lidar_port)
+            lidar = LidarSpec(self.lidar_port, imu=not body.lidar)
             await lidar.sync(self.streams)
             if lidar.clock is None:
                 raise HTTPException(503, "Could not align LiDAR with the robot clock at /nodes/estimator/time.")
@@ -227,6 +256,9 @@ class Recorder:
         self.lidar = lidar
         if lidar:
             self.session.specs.append(lidar)
+            if body.lidar and body.lidar_imu:
+                self.session.specs.append(LidarSpec(self.lidar_port, imu=True, sync_from=lidar))
+        self.streams.description_port = self.lidar_port if lidar else None
         self.options = body
         self.reason = "interrupted"
         self.failure = self.finished = None

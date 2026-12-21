@@ -85,7 +85,7 @@ def packets(udp, closed):
 
 
 @contextmanager
-def direct(closed):
+def direct(closed, *, imu_enabled=False):
     with (
         socket.create_connection((HOST, PORT), timeout=2) as tcp,
         socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp,
@@ -118,3 +118,5 @@ def direct(closed):
                 with socket.create_connection((HOST, PORT), timeout=2) as retry:
                     if command(retry, 0x203) == MAC:
                         command(retry, 0x10F, bytes(4))
+                        if imu_enabled:
+                            command(retry, 0x113, bytes(4))

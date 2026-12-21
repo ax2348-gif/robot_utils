@@ -151,3 +151,12 @@ def test_corrupt_rejection_stops_refresh():
 def test_fake_isolated():
     p.fake_properties()[2]["value"] = 3
     assert p.fake_properties()[2]["value"] == 0
+
+
+def test_observed_firmware_prefix():
+    tcp = Control(firmware=b"V1.0.0.7")
+    assert {row["name"] for row in p.read_properties(tcp) if row["writable"]} == {
+        "tail_filter_level",
+        "repetitive_scan_mode",
+    }
+    assert p.write_property(tcp, "repetitive_scan_mode", 1)["value"] == 1

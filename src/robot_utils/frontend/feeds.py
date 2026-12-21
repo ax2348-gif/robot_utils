@@ -8,6 +8,7 @@ from collections import deque
 import httpx
 
 from ..collect.records import RawSplitter
+from .lidar_description import with_lidar
 
 
 class Subscription(httpx.AsyncByteStream):
@@ -133,6 +134,7 @@ class Streams(httpx.AsyncBaseTransport):
     def __init__(self, client, specs, via):
         self.client, self.via = client, via
         self.sources = {}
+        self.description_port = None
         self.allowed = {self.key(httpx.URL(s.url(str(client.base_url)), params=s.params)): s.name for s in specs}
 
     @staticmethod
@@ -176,4 +178,6 @@ class Streams(httpx.AsyncBaseTransport):
         if self.key(request.url) in self.allowed:
             return await self.open(request.url)
         r = await self.client.get(request.url, headers={"via": self.via}, timeout=10.)
+        if self.description_port and request.url.path == "/nodes/description/description" and r.status_code == 200:
+            return httpx.Response(200, json=await with_lidar(self.client, self.description_port, r.json()))
         return httpx.Response(r.status_code, content=r.content)

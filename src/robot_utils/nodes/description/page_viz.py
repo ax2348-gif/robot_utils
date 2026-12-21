@@ -98,6 +98,17 @@ function buildScene(){
   axes(I4, 0.2, 2.5, ["x", "y", "z"]); lab([0, 0, -0.03], "base");
   // floor grid: 0.1 m inside ±1 m, 0.5 m beyond; grows with the camera view
   const cams = Object.entries(DESC.cameras || {}), FB = DESC.frames_in_base || {};
+  for (const name of Object.keys(DESC.lidars || {})){
+    const T = FB[name + "/sensor"], Ti = FB[name + "/imu"];
+    if (!T) continue;
+    fitR(tf(T, [0, 0, 0]));
+    axes(T, 0.08, 2);
+    lab(tf(T, [0, 0.09, 0]), name, fg);
+    if (Ti && opt("o_sub").checked){
+      axes(Ti, 0.04, 1.5);
+      lab(tf(Ti, [0, -0.08, 0]), name + " IMU");
+    }
+  }
   let ext = 1;
   const camPts = [];
   for (const [name, c] of cams){

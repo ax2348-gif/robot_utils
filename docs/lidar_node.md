@@ -110,3 +110,22 @@ streaming with the existing profile. It expects the 20 Hz spherical mode.
 After silence the owner reconnects. The source references are OrbbecSDK_v2
 LiDARDataStreamPort.cpp, LiDARProtocol.cpp and LiDARStreamer.cpp.
 See the adjacent ORBBEC-LICENSE.txt for lookup table attribution.
+
+## Inertial data and scan pattern
+
+The [IMU receiver](lidar_imu.md) defaults to 100 Hz. Choose 25, 50, 100 or 200
+with `--imu-hz`, or 0 to leave it off. The node exposes /imu/state, /imu/fields,
+/imu/latest and /imu/stream?raw=true. The latter uses the camera raw format with
+extra device fields. The stream carries paired raw samples only. Pose estimation
+and deskew are downstream work. The [proxy recorder](lidar_recording.md) can save
+them independently of the point cloud. Packet replay does not synthesize IMU data.
+
+GET /description publishes the nominal mount and verified IMU geometry when
+available. The client overlays the upstream description and renders both frame
+axes under the description node. Use ?view=robot on its page for upstream HTML.
+The server on the robot is unchanged.
+
+The observed non-repetitive 20 Hz pattern suits accumulating different rays
+over successive scans. For motion, deskew the scans or use a short window.
+Repetitive sampling is useful when comparing matching ray patterns over time.
+See [ME450 scanning modes, section 4.2](https://www.orbbec.com/wp-content/uploads/2025/08/Orbbec-Pulsar-Series-ME450-Datasheet-V1.0.pdf#page=12).

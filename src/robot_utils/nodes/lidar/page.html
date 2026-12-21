@@ -44,12 +44,23 @@ strong{display:block;font:23px var(--mono)}canvas{display:block;width:100%;heigh
 <dl><dt>Mapping</dt><dd id="mapping">—</dd><dt>Last block</dt><dd id="tick">—</dd>
 <dt>Block span</dt><dd id="span">—</dd><dt>Excess delay</dt><dd id="excess">—</dd>
 <dt>Resets</dt><dd id="resets">—</dd></dl><p class="ru-muted">Delay above the best recent path. Absolute latency is unknown.</p></section>
+<section class="ru-card wide" data-panel="imu" data-role="telemetry">
+<div class="ru-row ru-spread"><h3>Inertial measurements</h3><span class="ru-pill" id="imuState">Waiting</span></div>
+<div class="values"><div><small>Sample rate</small><strong id="imuRate">—</strong></div>
+<div><small>Last sample</small><strong id="imuAge">—</strong></div>
+<div><small>Samples</small><strong id="imuCount">—</strong></div></div>
+<dl><dt>Acceleration · m/s²</dt><dd id="accel">—</dd>
+<dt>Gyroscope · rad/s</dt><dd id="gyro">—</dd>
+<dt>IMU to LiDAR</dt><dd id="imuPose">—</dd></dl>
+<p class="ru-muted">Raw XYZ in IMU axes · workstation receipt time</p>
+<p class="ru-err" id="imuError"></p>
+<p class="ru-row"><a href="imu/latest">Recent samples</a><a href="imu/fields">Fields</a><a href="description">Frame tree</a></p></section>
 <section class="ru-card wide" data-panel="properties" data-role="control">
 <div class="ru-row ru-spread"><h3>Sensor properties</h3><button id="read">Read sensor</button></div>
 <p id="controlNote" class="ru-muted"></p><div id="props"></div><p class="ru-err" id="controlError" role="alert"></p></section>
 <section class="ru-card" data-panel="mount" data-role="config"><div class="ru-row ru-spread">
 <h3>Base frame</h3><span class="ru-pill">Nominal</span></div>
-<p id="pose"></p><p class="ru-muted">Scout R9 · fixed mast and first-light floor fit. Distances in metres, with X forward, Y left and Z up from the floor.</p>
+<p id="pose"></p><p class="ru-muted">R9 mount · fixed mast and first-light floor fit. Distances in metres, with X forward, Y left and Z up from the floor.</p>
 <p><a href="extrinsics">Sensor transform</a></p></section>
 <section class="ru-card" data-panel="record" data-role="control"><h3>Raw data</h3>
 <p>Original UDP payloads, sensor ticks and workstation receive times. Includes partial groups.</p>
@@ -106,6 +117,14 @@ async function control(body){
 }
 $('read').onclick=()=>control();
 function display(s){
+  const imu=s.imu;
+  $('imuState').textContent=imu.state;
+  $('imuRate').textContent=imu.hz.toFixed(1)+' Hz';
+  $('imuAge').textContent=imu.age_s==null?'—':Math.round(imu.age_s*1000)+' ms';
+  $('imuCount').textContent=imu.samples.toLocaleString();
+  $('imuPose').textContent=imu.calibrated?'Factory transform':'Unknown';
+  $('imuError').textContent=imu.error||'';
+  for(const k of ['accel','gyro'])$(k).textContent=imu.state==='streaming'?imu.latest[k].map(v=>v.toFixed(3)).join('  '):'—';
   if(!initialized)showFilters(s.settings);
   const f=s.settings,t=s.timing,ms=v=>v==null?'—':v.toFixed(2)+' ms';
   $('current').textContent='Active · '+f.min_range_m+' to '+(f.max_range_m??'∞')+' m · strength ≥ '+f.min_strength;

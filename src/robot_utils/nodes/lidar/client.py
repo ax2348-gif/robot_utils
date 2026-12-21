@@ -3,6 +3,7 @@
 import numpy as np
 
 from ..common.client import NodeClient
+from ..orbbec.protocol import decode_payload
 
 
 class LidarClient(NodeClient):
@@ -30,3 +31,21 @@ class LidarClient(NodeClient):
 
     def set_property(self, name, value):
         return self.post("/properties", json=dict(id=name, value=value), request_timeout=15)
+
+    def imu(self, raw=True, batch_ms=0.0, max_backlog=20000, *, duration_s=None):
+        """Yield header, named raw IMU samples and local receipt time. No attitude filter."""
+        params = dict(raw=raw, batch_ms=batch_ms, max_backlog=max_backlog)
+        if duration_s is not None:
+            params["duration_s"] = duration_s
+        for h, payload, received in self.records("/imu/stream", **params):
+            if h["type"] == "imu":
+                yield h, decode_payload(h, payload), received
+
+    def imu_fields(self):
+        return self.get("/imu/fields", raw=True)
+
+    def imu_latest(self, n=100):
+        return self.get("/imu/latest", raw=True, n=n)
+
+    def imu_state(self):
+        return self.get("/imu/state")

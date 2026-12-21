@@ -33,6 +33,7 @@ table.ru-table td,table.ru-table th{font-size:12px}
 <div class="ru-card" data-panel="cameras" data-role="view">
   <div class="camhead">
     <div><b>Robot and cameras</b> <select id="cam"></select> <span id="reach" class="ru-pill"></span>
+    <span id="lidarInfo" class="ru-muted"></span>
       <div class="kv" id="pose" style="margin-top:4px"></div></div>
     <details><summary>Measured / nominal pose (x, y are never calibrated)</summary>
       <div class="ru-row">xyz m <input type="number" step="0.001" id="nx"><input type="number" step="0.001" id="ny"><input type="number" step="0.001" id="nz"></div>
@@ -86,6 +87,9 @@ async function call(path, body, method){ try { err(""); return await RU.api(path
 // ---------- description + drawing ----------
 async function loadDesc(){
   try { DESC = await RU.api("description"); } catch(e){ err(e.message); return; }
+  const imu = DESC.lidars?.lidar?.imu;
+  $("#lidarInfo").textContent = imu ? "LiDAR · IMU " + (imu.available ? "streaming" : "unavailable") +
+    (imu.calibrated ? " · factory pose" : " · pose unknown") : "";
   const sel = $("#cam"), names = Object.keys(DESC.cameras);
   if (sel.options.length !== names.length){ sel.innerHTML = names.map(n => `<option>${n}</option>`).join(""); }
   const c = DESC.cameras[cam()]; if (!c) return;

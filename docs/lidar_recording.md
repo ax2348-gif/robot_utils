@@ -35,3 +35,22 @@ PYTHONPATH=src .client/python -m robot_utils.nodes.lidar --name lidar_replay --p
 Replay feeds packet data at nominal cadence. For exact offline timing iterate the sorted segments
 with `robot_utils.nodes.common.protocol.iter_records`, skipping ping records. The recorder's
 timeline indexes raw batches. Use the separate LiDAR viewer for point clouds.
+
+## Optional IMU and geometry
+
+Select **LiDAR IMU** independently, or POST `{"task":"Desk scan","lidar":true,"lidar_imu":true}`.
+The recorder gets `/imu/stream?raw=true` from the same loopback node. Check the batch age for
+**each** stream. A spinning scanner can have no IMU samples. Live `window/lidar.imu` records
+are unchanged. In `lidar.imu.NNN.bin`, every original float64 column is preserved, followed by
+`t_recording` in robot monotonic seconds. It uses the shared sync estimate and each sample's
+finite `t_sensor`, falling back to `t_capture`. The header counts clamped samples.
+
+When the robot has a description node and this proxy supplies LiDAR, the proxy augments
+`GET /nodes/description/description` with `lidars.lidar`, the nominal `lidar/sensor` frame and
+its matrix in `frames_in_base`. The `lidar/imu` frame appears only with a calibrated transform.
+Use `/nodes/description/transform?from=base&to=lidar/sensor` for a pose. Existing frame names
+take precedence. A missing local node leaves the upstream description unchanged.
+
+A recording with either LiDAR input takes the same geometry snapshot in `description.json`
+at startup. Check the recorded mode and IMU calibration before using that snapshot. Geometry
+received later is absent from that file. The robot model and URDF remain the upstream versions.

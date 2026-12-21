@@ -1,4 +1,4 @@
-# ME450 timing on Scout R9
+# ME450 timing on the fixed mast
 
 The driver keeps the workstation monotonic receive clock even when the sensor clock
 is unusable. For movement, use the block stamps and distinguish device timing from

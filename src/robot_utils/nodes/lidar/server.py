@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from ..common.protocol import pack_record
 from ..common.server import Event, add_base_routes, add_page_routes, node_meta, setup_app, sse
 from . import __version__, codec
+from .imu_server import add_imu_routes
 from .me450_udp import DeviceRejected
 from .node import Lidar
 from .properties import InvalidSetting, ReadbackMismatch
@@ -33,6 +34,7 @@ class PropertySet(BaseModel, extra="forbid", strict=True):
 
 
 class State(BaseModel):
+    imu: dict
     timing: dict
     settings: Filters
     device_settings: dict
@@ -110,6 +112,7 @@ def create_app(node: Lidar):
             scan_hz=20,
             blocks=codec.BLOCKS,
             streams=["packets", "cloud"],
+            imu=node.imu_state(),
             filters=Filters.model_json_schema(),
             hardware=node.mode == "hardware",
         )
@@ -145,6 +148,13 @@ def create_app(node: Lidar):
     async def write(body: PropertySet):
         """Change one property and return its confirmed readback."""
         return await command((body.id, body.value))
+
+    add_imu_routes(app, node)
+
+    @app.get("/description", tags=["state"])
+    async def description():
+        """Sensor frame tree and nominal mount. IMU pose requires verified factory data."""
+        return node.description()
 
     @app.get("/extrinsics", tags=["state"])
     async def extrinsics():
