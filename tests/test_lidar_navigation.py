@@ -24,7 +24,7 @@ def test_front_and_obstacle():
     p = np.linspace([0, 0], [0.25, 0], 14)
     s.check(p)
     assert s.check(-p) == 0.05
-    s.hazards = np.array([[0.55, 0.13]])
+    s.hazards = np.array([[0.46, 0.13]])
     with pytest.raises(Refused):
         s.check(p)
     assert scene().check(p[:, ::-1]) == 0.05
@@ -116,6 +116,7 @@ def test_interrupt(failure):
             session=(),
             caps={},
             start=s,
+            headings=np.zeros(51),
             deadline=s.stamp + 10,
             radius=0.37,
             points=np.linspace([0.0, 0.0], [1.0, 0.0], 51),
@@ -183,3 +184,19 @@ def test_direct_enable_needs_no_attestation():
         assert c.post("/enable", json={}).json() == {"enabled": True}
         assert calls == ["enable"]
         assert c.post("/run", json={}).status_code == 422
+
+def test_near_cable_only_blocks_swept_moves():
+    from robot_utils.frontend.slam.lidar import plan_route
+    s = scene()
+    s.hazards = np.array([[.298, .173], [.286, .188], [.281, .168]])
+    def preview(goal):
+        g = WindowGrid(np.zeros((100,100), int), np.array([-3., -3.]), .06)
+        return plan_route(g, s, np.array(goal))
+    assert preview([.6, 0])[1].startswith("Low obstacle")
+    assert preview([-.6, 0])[1] is None
+    assert preview([0, -.6])[1] is None
+    s.check(np.zeros((1,2)), True)
+    s.hazards = np.array([[0., .29]])
+    assert preview([.6, 0])[1] is None
+    with pytest.raises(Refused):
+        s.check(np.zeros((1,2)), True)

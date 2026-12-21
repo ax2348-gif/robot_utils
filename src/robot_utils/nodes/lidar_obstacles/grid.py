@@ -6,6 +6,7 @@ from collections import deque
 import numpy as np
 
 from ..lidar_slam.tilt import slip_risk
+from ..swerve.constants import FRAME
 
 RADIUS = 4.0
 CEILING = 0.20
@@ -119,12 +120,19 @@ class Grid:
         front = (out["hazard"] > 0) & (abs(out["y_cm"]) <= 27) & (out["x_cm"] > 0)
         # A thin cable may return only intermittently. Keep near-field
         # positives in odometry separately from the 600 ms observation grid.
-        self.recent = {k: t for k, t in self.recent.items() if s.t - t < 10}
+        self.recent = {k: t for k, t in self.recent.items() if s.t - t[0] < 10}
         near = (out["hazard"] != 0) & (np.hypot(out["x_cm"], out["y_cm"]) < 85)
         local = np.column_stack((out["x_cm"][near], out["y_cm"][near])) / 100
-        for key in np.rint((local @ r.T + tr) * 50).astype(int):
-            self.recent[tuple(key)] = s.t
-        remembered = (np.array(list(self.recent)).reshape(-1, 2) / 50 - tr) @ r
+        # Bin only for deduplication. Retain the measured position rather
+        # than snapping a cable up to 14 mm closer to the turning corners.
+        world = local @ r.T + tr
+        for key, point in zip(np.rint(world * 50).astype(int), world):
+            self.recent[tuple(key)] = (s.t, point)
+        held = np.array([point for _, point in self.recent.values()]).reshape(-1, 2)
+        remembered = (held - tr) @ r
+        # Occluded under the current frame. History cannot observe what
+        # supports the robot. Keep the record in odometry until it expires.
+        remembered = remembered[np.abs(remembered).max(axis=1) > FRAME / 2]
         return dict(
             remembered_xy_m=np.round(remembered, 3).tolist(),
             slip_risk=bool(slip_risk(s.tilt_rad)),

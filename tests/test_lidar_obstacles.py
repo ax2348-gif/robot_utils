@@ -64,3 +64,12 @@ def test_binary_and_stale():
         assert c.get("/cell?x=0&y=0").json()["cell"] is None
         runner.frame = (m, p, time.monotonic() - 1)
         assert c.get("/grid").status_code == 503
+
+
+def test_remembered_points_under_frame_are_unobservable():
+    g = Grid()
+    g.update(scan(0))
+    g.recent[(15, 8)] = (0., np.array([.29, .17]))
+    assert g.update(scan(1))[0]["remembered_xy_m"] == [[.29, .17]]
+    assert g.update(scan(2, .09))[0]["remembered_xy_m"] == []
+    assert g.update(scan(3))[0]["remembered_xy_m"] == [[.29, .17]]

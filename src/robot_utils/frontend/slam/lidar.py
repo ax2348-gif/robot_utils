@@ -15,6 +15,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from ...nodes.lidar_obstacles.grid import DTYPE
+from ...nodes.swerve.constants import FRAME
 from .mapping import Grid, Refused, require
 from .registration import rot, wrap
 from .server import TTL, Controller, near
@@ -25,7 +26,44 @@ ALIGN = math.radians(25)
 
 
 HOLDER = "slam_navigation"
-RADIUS = 0.40
+RADIUS = 0.40  # static map, including the upper body
+CORNER = FRAME / math.sqrt(2)
+MARGIN = 0.02
+STRAIGHT = math.radians(5)
+
+
+def check_sweep(hazards, local, pivot=False):
+    """Low obstacles only. Cover the chords between samples and independent yaw."""
+    if not len(hazards):
+        return
+    q = np.vstack(([0.0, 0.0], local))
+    delta = np.diff(q, axis=0)
+    # The connector from the observed centre to the first waypoint is a
+    # tracking offset. Only the planned chords determine commanded heading.
+    headings = np.arctan2(delta[1:, 1], delta[1:, 0])
+    straight = not pivot and len(headings) and np.all(abs(headings) <= STRAIGHT)
+    mid = (q[:-1] + q[1:]) / 2
+    half = FRAME / 2 * (math.cos(STRAIGHT) + math.sin(STRAIGHT))
+    reach = (half + MARGIN) * math.sqrt(2) if straight else CORNER + MARGIN
+    radius = reach + np.linalg.norm(delta, axis=1) / 2
+    candidates = cKDTree(hazards).query_ball_point(mid, radius)
+    for i, ids in enumerate(candidates):
+        if not ids:
+            continue
+        points = hazards[ids]
+        if straight:
+            # A square enclosing the frame over +/-5 degrees, swept along this chord.
+            hit = (abs(points - mid[i]) <= half + MARGIN + abs(delta[i]) / 2).all(axis=1)
+        else:
+            # Independent yaw can sweep every corner. Use point-to-segment
+            # distance so sampling density never changes the clearance.
+            v = delta[i]
+            t = np.clip((points - q[i]) @ v / max(v @ v, 1e-12), 0, 1)
+            hit = np.linalg.norm(points - q[i] - t[:, None] * v, axis=1) <= CORNER + MARGIN
+        if not hit.any():
+            continue
+        x, y = points[hit][0]
+        raise Refused(f"Low obstacle in swept footprint (base x {x:+.2f} m, y {y:+.2f} m)")
 
 
 class DirectServo:
@@ -115,8 +153,7 @@ class Scene:
 
     def check(self, path, turn=False):
         q = self.local(path)
-        if len(self.hazards):
-            require(cKDTree(self.hazards).query(q)[0].min() > RADIUS + 0.02, "Obstacle in swept footprint")
+        check_sweep(self.hazards, q, turn)
         if turn:
             return
         tangent = np.diff(q, axis=0)
@@ -128,6 +165,29 @@ class Scene:
         strip[:, 1] += np.interp(strip[:, 0] - 0.29, q[:, 0], q[:, 1])
         supported = cKDTree(self.floor).query(strip)[0].reshape(x.shape) < 0.055
         return 0.08 if supported.mean() >= 0.90 and supported.mean(axis=0).min() >= 0.7 else 0.05
+
+
+def plan_route(grid, scene, target):
+    start = scene.pose[:2]
+    path = grid.plan(start, target, RADIUS)
+    try:
+        check_sweep(scene.hazards, scene.local(path))
+        return path, None
+    except Refused as conflict:
+        # Try a detour. Close points cannot be inflated into the start cell.
+        # All points still participate in the final continuous sweep check.
+        far = scene.hazards[np.linalg.norm(scene.hazards, axis=1) > RADIUS + 3 * grid.res + grid.spread(0)]
+        if len(far):
+            idx = grid.index(far @ rot(scene.pose[2]) + start)
+            idx = idx[((idx >= 0) & (idx < [grid.w, grid.h])).all(axis=1)]
+            grid.update([(np.array([], int), idx[:, 1] * grid.w + idx[:, 0])])
+            try:
+                other = grid.plan(start, target, RADIUS)
+                check_sweep(scene.hazards, scene.local(other))
+                return other, None
+            except Refused:
+                pass
+        return path, str(conflict)
 
 
 def headings(path, initial):
@@ -227,7 +287,7 @@ class Navigator(Controller):
         s = await self.scene()
         h = s.hazards @ rot(s.pose[2]) + s.pose[:2]
         return dict(
-            pose=s.pose.tolist(), stamp=s.stamp, run=s.key[0], hazards=np.unique(np.round(h, 2), axis=0).tolist()
+            frame_m=FRAME, pose=s.pose.tolist(), stamp=s.stamp, run=s.key[0], hazards=np.unique(np.round(h, 2), axis=0).tolist()
         )
 
     async def observe(self, body):
@@ -285,11 +345,9 @@ class Navigator(Controller):
                 reason = "Preview only · Check pose servo availability"
             except Refused as e:
                 reason = "Preview only · " + str(e)
-            idx = g.index(s.hazards @ rot(s.pose[2]) + s.pose[:2])
-            idx = idx[((idx >= 0) & (idx < [g.w, g.h])).all(axis=1)]
-            g.update([(np.array([], int), idx[:, 1] * g.w + idx[:, 0])])
             target = self.view[1].target(click.pixel)
-            path = await asyncio.to_thread(g.plan, s.pose[:2], target, radius)
+            path, blocked = await asyncio.to_thread(plan_route, g, s, target)
+            reason = blocked or reason
             yaw, turns = headings(path, s.pose[2])
             self.current(generation)
             receipt = None
@@ -337,6 +395,8 @@ class Navigator(Controller):
             self.last = await self.scene()
             require(self.last.key == s.key and near(self.last.pose, s.pose, 0.015, 0.02), "Moved before dispatch")
             self.current(generation)
+            check_sweep(self.last.hazards, self.last.local(p.points))
+            self.turning = abs(wrap(p.headings[0] - self.last.pose[2])) > math.radians(95)
             jobs = [asyncio.create_task(fn(p, generation)) for fn in (self.monitor, self.stream)]
             done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
             for job in done:
@@ -367,10 +427,8 @@ class Navigator(Controller):
                 # Check the actual outstanding reference, even between replans.
                 odom_path = self.sent
                 local = (odom_path - s.odom[:2]) @ rot(-s.odom[2])
-                if len(s.hazards):
-                    require(
-                        cKDTree(s.hazards).query(local)[0].min() > RADIUS + 0.02, "Collision predicted on active window"
-                    )
+                nearest = int(np.argmin(np.linalg.norm(local, axis=1)))
+                check_sweep(s.hazards, local[nearest:], abs(wrap(self.sent_yaw - s.odom[2])) > STRAIGHT)
             if self.turning:
                 s.check(s.pose[None, :2], True)
             else:
@@ -449,6 +507,7 @@ class Navigator(Controller):
             else:
                 limit = min(speed, s.check(path))
                 goal = reference(s, path, yaw, gid)
+                self.sent_yaw = goal["theta"]
                 self.sent = np.asarray(goal["curve"]["xy"])
             self.current(generation)
             self.issued = True
