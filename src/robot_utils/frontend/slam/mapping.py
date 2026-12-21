@@ -89,6 +89,9 @@ class Frame:
 
 
 class Grid:
+    max_length = 8.0
+    noise = NOISE
+
     def __init__(self, base, origin, resolution):
         self.base, self.origin, self.res = base, origin, resolution
         self.h, self.w = base.shape
@@ -141,15 +144,15 @@ class Grid:
         if (ix < 0).any() or (ix >= [self.w, self.h]).any():
             return False
         delta = np.linalg.norm(self.world(ix) - path, axis=1)
-        needed = radius + NOISE.spread(d + step / 2, turn) + delta + step / 2
+        needed = radius + self.noise.spread(d + step / 2, turn) + delta + step / 2
         return bool(np.all(self.clearance[ix[:, 1], ix[:, 0]] >= needed))
 
     def plan(self, start, target, radius, turn=0.0):
         length = np.linalg.norm(target - start)
-        require(0.06 <= length <= 8.0, "Choose a target 6 cm to 8 m away")
-        require(self.check(start, start, radius + NOISE.spread(0)), "Start lacks clearance or mapped floor")
+        require(0.06 <= length <= self.max_length, "Choose a target within the planning range (minimum 6 cm)")
+        require(self.check(start, start, radius + self.noise.spread(0)), "Start lacks clearance or mapped floor")
         require(
-            self.check(target, target, radius + NOISE.spread(length, turn)),
+            self.check(target, target, radius + self.noise.spread(length, turn)),
             "Target lacks clearance for expected drift",
         )
         direct = spline([start, target], 1 / 3)
@@ -160,7 +163,7 @@ class Grid:
         # The final check below uses the full spline arc, including detours.
         yy, xx = np.ogrid[: self.h, : self.w]
         dist = np.hypot(xx - a[0], yy - a[1]) * self.res
-        spare = self.clearance - radius - NOISE.spread(dist, turn)
+        spare = self.clearance - radius - self.noise.spread(dist, turn)
         allowed = spare >= 0.008
         frontier, cost, back = [(0.0, a)], {a: 0.0}, {}
         while frontier:
@@ -187,7 +190,7 @@ class Grid:
             i = 0
             while i < len(path) - 1:
                 for j in range(len(path) - 1, i, -1):
-                    budget = radius + NOISE.spread(np.linalg.norm(path[j] - start), turn)
+                    budget = radius + self.noise.spread(np.linalg.norm(path[j] - start), turn)
                     if self.check(path[i], path[j], budget + extra):
                         controls.append(path[j])
                         i = j
@@ -199,7 +202,7 @@ class Grid:
             for shoulder in (0.42, 0.32, 0.20, 0.10):
                 route = spline(controls, shoulder)
                 if (
-                    arc(route)[-1] <= 8.0
+                    arc(route)[-1] <= self.max_length
                     and self.clear_path(route, radius, turn)
                     and np.linalg.norm(np.diff(route, axis=0), axis=1).min() > 0.0001
                 ):
@@ -235,13 +238,7 @@ class Mapper:
         rays = frame.camera.rays[::4, ::4].reshape(-1, 3)
         surfaces, _ = scan(frame.z[::4, ::4], (rays, frame.camera.t))
         if self.last is None:
-            pose = (
-                np.asarray(seed, float)
-                if seed is not None
-                else frame.odom.copy()
-                if self.reference
-                else np.zeros(3)
-            )
+            pose = np.asarray(seed, float) if seed is not None else frame.odom.copy() if self.reference else np.zeros(3)
         else:
             pose = plus(self.pose, rel(self.last.odom, frame.odom))
         # Only separated views contribute to the registration window.

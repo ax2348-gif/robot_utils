@@ -316,3 +316,24 @@ def test_same_direction_is_scale_free_and_needs_both():
     assert _same_direction((1, 0, 0), (0.3, 0, 0)) and _same_direction((0.6, -0.8, 0), (1.2, -1.6, 0))
     assert not _same_direction((1, 0, 0), (0, 1, 0)) and not _same_direction((1, 0, 0), (-1, 0, 0))
     assert not _same_direction(None, (1, 0, 0)) and not _same_direction((0, 0, 0), (1, 0, 0))
+
+def test_navigation_stream(stack):
+    url=stack["url"]
+    post(url,"/enable",{"client":"slam_navigation","config":NO_IMU}).raise_for_status()
+    def goal(previous=None,wrong=False):
+        s=state(stack)
+        x,y,th=[s["latest"][k] for k in ("x","y","theta")]
+        pts=[[x+.02*i,y] for i in range(14)]
+        return post(url,"/goal",dict(frame="global",x=x+.26,y=y,theta=th,
+             curve=dict(reset_id=s["estimator"]["reset_id"],xy=pts,stream_t=time.monotonic(),
+             previous_goal=previous,lease_id=s["swerve_lease_id"]+int(wrong)),speed=.08))
+    wait_for(lambda: state(stack)["latest"]["x"] is not None,3)
+    assert not goal(wrong=True).is_success
+    g=goal()
+    assert g.is_success,g.text
+    gid=g.json()["goal_id"]
+    time.sleep(.6)
+    r=goal(gid)
+    assert r.is_success and r.json()["goal_id"]==gid,r.text
+    assert "expired" in wait_result(stack,6)["reason"]
+    assert not goal(gid).is_success

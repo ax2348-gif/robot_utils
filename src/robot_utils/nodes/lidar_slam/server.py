@@ -4,8 +4,10 @@ import asyncio
 import json
 import threading
 import time
+import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
+from io import BytesIO
 from pathlib import Path
 from typing import Literal
 
@@ -54,6 +56,8 @@ class Runner:
         self.points = b""
         self.track = []
         self.revision = 0
+        self.nav_source = None
+        self.run_id = None
 
     def catalog(self):
         sessions = []
@@ -127,6 +131,8 @@ class Runner:
                 raise HTTPException(422, "Select a completed recording")
             if r.mode != "new" and r.atlas not in self.catalog()["maps"]:
                 raise HTTPException(422, "Select a saved map")
+            self.run_id = uuid.uuid4().hex
+            self.nav_source = None
             self.stop.clear()
             self.motion = Motion()
             self.anchor = None
@@ -143,6 +149,7 @@ class Runner:
         chunks = [warp(t, p[::stride]) for t, p in zip(m.poses, m.scans)]
         self.core_count = sum(map(len, chunks[: m.loaded])) if m.auto else 0
         self.points = np.vstack(chunks).astype("<f4").tobytes()
+        self.nav_source = (self.run_id, self.revision + 1, tuple(m.poses), tuple(m.scans))
         self.revision += 1
 
     def process(self, r):
@@ -221,6 +228,7 @@ class Runner:
                     tilt_rad=s.tilt_rad,
                     tilt_error_rad=m.tilt_error,
                     slip_risk=m.slip_risk,
+                    innovation_m=m.innovation_m,
                     map_from_odom=None if m.auto and m.confirmations < 3 else (m.pose @ np.linalg.inv(s.odom)).tolist(),
                     keyframes=len(m.poses),
                     loops=m.loops,
@@ -293,6 +301,7 @@ def create_app(root=Path(".client"), proxy="http://127.0.0.1:8189", autostart=Fa
         return dict(
             node.status,
             revision=node.revision,
+            run_id=node.run_id,
             draft=bool(node.draft),
             core_points=node.core_count,
             selected=node.selected,
@@ -358,6 +367,20 @@ def create_app(root=Path(".client"), proxy="http://127.0.0.1:8189", autostart=Fa
         return StreamingResponse(
             updates(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         )
+
+    @app.get("/navigation")
+    def nav():
+        """NPZ floor grid, XY origin, resolution, run and revision from unsampled keyframes."""
+        from .navigation import navigation
+
+        source = node.nav_source
+        if source is None:
+            raise HTTPException(409, "No map")
+        run, revision, poses, scans = source
+        grid, origin, res = navigation(poses, scans)
+        buf = BytesIO()
+        np.savez(buf, grid=grid, origin=origin, res=res, run=run, revision=revision)
+        return Response(buf.getvalue(), media_type="application/octet-stream")
 
     @app.get("/points")
     def points():

@@ -9,7 +9,7 @@ client_nodes:
   - {name: lidar, kind: loopback, managed: true, port: 8192}
   - {name: lidar_obstacles, kind: loopback, managed: true, port: 8197, needs: [lidar, estimator]}
   - {name: lidar_slam, kind: loopback, managed: true, port: 8196, needs: [lidar, estimator]}
-  - {name: slam, kind: slam, atlas: ../.client/atlas}
+  - {name: slam, kind: slam, lidar: true}
   - name: hand_view
     kind: marker_overlay
     source: 3d_perception

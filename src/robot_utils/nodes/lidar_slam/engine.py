@@ -108,6 +108,10 @@ class Mapper:
         self.loops = 0
         self.last_loop = -10
         self.slip_until = -np.inf
+        self.innovation_m = 0.0
+        self.disagreement = 0
+        self.check_slip = True
+        self.direction = np.zeros(2)
         self.slip_risk = False
         self.tilt_error = None
         self.misses = 0
@@ -298,6 +302,8 @@ class Mapper:
         if s.tilt_rad is not None and slip_risk(s.tilt_rad):
             self.slip_until = s.t + 0.30
         self.slip_risk = s.t <= self.slip_until
+        confirmed = False
+        self.innovation_m = 0.0
         if self.auto and s.t < self.retry_at:
             return False
         if len(s.points) < 300:
@@ -319,9 +325,44 @@ class Mapper:
                 # The previous estimate and odometry already account for travel.
                 # Limit sudden ICP corrections in repetitive or moving scenes.
                 change = delta(guess, t)
+                self.innovation_m = float(np.linalg.norm(change[:2, 3]))
+                # Persistent innovation accumulates when a level chassis pushes
+                # against an obstruction. Check with a tighter correspondence
+                # radius, disjoint spatial sectors and an odom-free seed.
+                strong = (
+                    self.check_slip
+                    and self.innovation_m > 0.019
+                    and self.overlap >= 0.78
+                    and abs(change[2, 3]) < 0.025
+                    and angle(change) < 0.025
+                )
+                direction = change[:2, 3] / max(self.innovation_m, 1e-9)
+                if direction @ self.direction < 0.8:
+                    self.disagreement = 0
+                self.direction = direction
+                self.disagreement = self.disagreement + 1 if strong else 0
+                if strong and (self.innovation_m > 0.045 or self.disagreement >= 3):
+                    split = s.points[:, 1] > 0
+
+                    def agrees(points):
+                        if len(points) < 150:
+                            return False
+                        other, ratio = match(self.target, cloud(points)[0], self.pose, 0.13)
+                        return (
+                            other is not None
+                            and ratio >= 0.68
+                            and np.linalg.norm(other[:3, 3] - t[:3, 3]) < 0.016
+                            and angle(delta(t, other)) < 0.01
+                        )
+
+                    if agrees(s.points[split]) and agrees(s.points[~split]):
+                        confirmed = True
+                        self.slip_until = s.t + 0.30
+                        self.slip_risk = True
                 if np.linalg.norm(change[:3, 3]) > 0.095 or angle(change) > 0.04:
                     t = None
             if t is None:
+                self.disagreement = 0
                 self.misses += 1
                 self.confirmations = 0
                 if self.misses >= 10:
@@ -337,7 +378,7 @@ class Mapper:
                 # Extra displacement uncertainty, largest on translation.
                 # Leave scan acceptance and the estimator itself unchanged.
                 scale = min(0.2, s.t - self.last_t) / 0.05
-                variance[3:5] += 0.015**2 * scale
+                variance[3:5] += max(0.015**2 * scale, min(0.09, self.innovation_m) ** 2 if confirmed else 0)
                 variance[2] += 0.002**2 * scale
             self.key_variance += variance
             self.key_elapsed += s.t - self.last_t

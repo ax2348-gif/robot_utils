@@ -1,0 +1,85 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>SLAM navigation</title><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="common/ui.css"><script src="../../themes/theme.js"></script>
+<style>
+.ru-wrap{max-width:1400px}main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px}
+canvas{width:100%;cursor:crosshair;display:block;max-height:78vh;object-fit:contain;object-position:top left}
+aside{align-self:start}#info,#health{overflow-wrap:anywhere}#info{min-height:4em}
+strong{font-variant-numeric:tabular-nums}a{color:var(--signal)}button{margin:4px 0}
+#stop{background:#ac332b;color:white}#health{font-size:14px}
+@media(max-width:800px){main{grid-template-columns:1fr}}
+</style></head><body data-page="slam"><div id="band"></div><div class="ru-wrap">
+<header class="ru-row ru-head"><h2>SLAM navigation</h2><nav class="ru-row"><a href="../../">Dashboard</a><a href="../lidar_slam/">SLAM</a><a href="../lidar_obstacles/">Obstacles</a><a href="../pose_servo/">Pose servo</a><a href="docs">API</a></nav><span id="estop"></span></header>
+<main><div><canvas id="map"></canvas></div><aside class="ru-card">
+<strong id="health">Checking live localization…</strong>
+<p id="owner"></p>
+<div class="ru-row"><button class="ru" id="enable" disabled>Enable base</button><button class="ru" id="disable" disabled>Disable</button></div><p id="info" role="status">Loading map…</p>
+<div class="ru-row"><button class="ru" id="refresh">Refresh map</button><button class="ru" id="stop">Cancel & brake</button></div>
+<button class="ru live" id="go" disabled>Confirm route</button>
+<hr><p>Click mapped floor to preview. Check the turning clearance and the entire corridor before confirming. The robot faces along the route.</p>
+<p><b style="color:#16bfa4">●</b> Robot and forward direction<br><b style="color:#faab35">━</b> Reviewed route and clearance<br><b style="color:#ef6852">●</b> Low obstacles · 10 s near-field memory<br>White walls · blue floor · dark unknown</p>
+<p>Supervised test · 8 cm/s aligned · 5 cm/s while aligning or with partial coverage. Keep the stop control in reach. Blind spots and low objects can be missed.</p>
+<p>Assumes a 40 cm radius with arms tucked. The live grid covers the lowest 20 cm only. Watch for overhangs and people.</p>
+</aside></main></div><script src="common/ui.js"></script><script>
+const $=id=>document.getElementById(id),c=$("map"),ctx=c.getContext("2d");
+const estop=RU.estopButton($("estop"),{path:"../pose_servo/estop",headers:{"X-Operator":"human"},body:{reason:"SLAM navigation page"}});
+const band=RU.stateBand($("band"));
+let view,img,live,plan,tag,serial=0,expires=0,busy=false,active=false;
+async function api(url,data,headers={}){
+ const r=await fetch(url,{cache:"no-store",...(data?{method:"POST",headers:{"Content-Type":"application/json",...headers},body:JSON.stringify(data)}:{})});
+ const b=await r.json();if(!r.ok)throw Error(typeof b.detail==="string"?b.detail:JSON.stringify(b.detail));
+ return [b,r.headers.get("etag")];
+}
+function clear(){serial++;tag=null;plan=null;$("go").disabled=true}
+function draw(){
+ if(!img||!live||view.run!==live.run)return;
+ const k=4/view.res,P=([x,y])=>[(x-view.origin[0])*k,c.height-(y-view.origin[1])*k];
+ ctx.imageSmoothingEnabled=false;ctx.drawImage(img,0,0,c.width,c.height);
+ if(plan){
+  ctx.beginPath();for(let p of plan.path_m)ctx.lineTo(...P(p));ctx.lineCap=ctx.lineJoin="round";
+  ctx.strokeStyle="#ffb63345";ctx.lineWidth=2*plan.radius_m*k;ctx.stroke();
+  ctx.lineWidth=4;ctx.strokeStyle="#ffb633";ctx.stroke();
+  for(let i=0;i<plan.path_m.length;i++){
+   if(i%24 && !plan.turn_indices.includes(i))continue;
+   ctx.save();ctx.translate(...P(plan.path_m[i]));ctx.rotate(-plan.heading_rad[i]);
+   ctx.strokeStyle=plan.turn_indices.includes(i)?"#ffffff":"#ffb633";ctx.beginPath();ctx.moveTo(5,-8);ctx.lineTo(16,0);ctx.lineTo(5,8);ctx.stroke();ctx.restore()
+  }
+ }
+ ctx.fillStyle="#ff674f";for(let p of live.hazards){let [x,y]=P(p);ctx.fillRect(x-1,y-1,3,3)}
+ const [x,y]=P(live.pose);ctx.save();ctx.translate(x,y);ctx.rotate(-live.pose[2]);ctx.fillStyle="#48efd2";
+ ctx.beginPath();ctx.arc(0,0,.22*k,0,7);ctx.fill();ctx.beginPath();ctx.moveTo(.42*k,0);ctx.lineTo(.13*k,-9);ctx.lineTo(.13*k,9);ctx.fill();ctx.restore();
+ if(plan)for(let i of plan.turn_indices){ctx.save();ctx.translate(...P(plan.path_m[i]));ctx.rotate(-plan.heading_rad[i]);ctx.strokeStyle="white";ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(17,-7);ctx.lineTo(26,0);ctx.lineTo(17,7);ctx.stroke();ctx.restore()}
+ ctx.fillStyle="white";ctx.fillRect(25,c.height-30,k,3);ctx.font="18px sans-serif";ctx.fillText("1 m",25,c.height-38)
+}
+async function refresh(){
+ clear();let id=serial;
+ try{let [v]=await api("observe",{}),im=new Image();im.src="data:image/png;base64,"+v.image;await im.decode();
+ if(serial!==id)return;view=v;img=im;c.width=4*img.width;c.height=4*img.height;
+ $("info").textContent="Select a destination.";draw()}catch(e){$("info").textContent=e.message}
+}
+c.onclick=async e=>{
+ if(!view||busy||!live)return;clear();draw();let id=serial;
+ let b=c.getBoundingClientRect(),s=Math.min(b.width/img.width,b.height/img.height);
+ $("info").textContent="Checking route…";
+ try{let [p,t]=await api("preview",{view:"bev",pixel:[e.offsetX/s,e.offsetY/s],stamp:view.stamp});
+ if(serial!==id)return;plan=p;tag=t;expires=performance.now()+p.expires_in_s*1000;
+ $("info").textContent=p.distance_m.toFixed(2)+" m · "+Math.round(p.radius_m*100)+" cm radius · "+p.turn_indices.length+" heading changes · "+(p.reason||"Review and confirm within 20 s");
+ $("go").disabled=!tag;draw()}catch(e){if(serial===id)$("info").textContent=e.message}
+};
+$("refresh").onclick=refresh;
+$("go").onclick=async()=>{if(!tag||busy)return;let t=tag;tag=null;$("go").disabled=true;
+ try{await api("run",{confirm:true},{"If-Match":t});active=true}catch(e){$("info").textContent=e.message}};
+$("stop").onclick=async()=>{clear();try{await api("stop",{});$("info").textContent="Cancellation requested"}catch(e){$("info").textContent="Check robot · "+e.message}};
+async function poll(){
+ try{let [r]=await api("state");busy=r.busy;$("refresh").disabled=busy;
+ if(busy||active){$("info").textContent=[r.status,r.detail].filter(Boolean).join(" · ");active=busy}
+ if(tag&&performance.now()>expires){clear();$("info").textContent="Preview expired. Select a destination."}
+ let [s]=await api("live");live=s;if(view&&view.run!==s.run){clear();view=null;ctx.clearRect(0,0,c.width,c.height);throw Error("Map changed · refresh")}
+ $("health").textContent="Live · "+s.pose.slice(0,2).map(x=>x.toFixed(2)).join(", ")+" m";draw()
+ }catch(e){live=null;clear();$("health").textContent=e.message}
+ setTimeout(poll,220)
+}
+for(let btn of ["enable","disable"])$(btn).onclick=async()=>{clear();try{await api(btn,{});$("info").textContent=btn==="enable"?"Base enabled. Select a destination.":"Base disabled."}catch(e){$("info").textContent=e.message}};
+async function robot(){try{let [s]=await api("../pose_servo/state");s.estop={latched:!!s.swerve?.estop};estop.update(s);band.update(s,{live:s.enabled});$("owner").textContent=s.holder||"Base disabled";$("enable").disabled=!!s.enabled||!live;$("disable").disabled=s.holder!=="slam_navigation"||s.status!=="idle"||busy}catch{$("owner").textContent="Pose servo unavailable";$("enable").disabled=true}setTimeout(robot,1200)}
+poll();robot();refresh()
+</script></body></html>

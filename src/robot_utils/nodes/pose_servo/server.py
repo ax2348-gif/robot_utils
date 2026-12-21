@@ -392,6 +392,10 @@ def create_app(node: PoseServoNode, start: bool = True) -> FastAPI:
     async def set_config(body: ConfigIn):
         return await asyncio.to_thread(node.set_config, body.changes())
 
+    @app.get("/curve_stream")
+    async def curve_stream():
+        return {"version": 1, "expires_s": 1.6}
+
     @app.post("/goal", response_model=GoalOut, tags=["control"], summary="Go to a pose (local by default); replaces any motion in progress")
     async def goal(body: GoalIn):
         """422 if the goal is beyond `max_distance` / `max_rotation` or an option exceeds its cap;

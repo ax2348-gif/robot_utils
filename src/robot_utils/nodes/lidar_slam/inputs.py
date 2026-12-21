@@ -323,7 +323,7 @@ def paired(url, stop, stats, motion=None, require_tilt=True, **kw):
             ends.set()
 
 
-def latest(source, stop, stats):
+def latest(source, stop, stats, cancel=None):
     """Single-slot handoff. Keep pairing in sensor time during slow registration."""
     cv = threading.Condition()
     slot = deque(maxlen=1)
@@ -362,9 +362,12 @@ def latest(source, stop, stats):
                 item = slot.pop()
             yield item
     finally:
-        stop.set()
+        if cancel is not None:
+            cancel.set()
         thread.join(timeout=1)
 
 
 def live(url, stop, stats, motion=None, **kw):
-    yield from latest(paired(url, stop, stats, motion, **kw), stop, stats)
+    # Ending one connection must not terminate a reconnecting subscriber.
+    cancel = threading.Event()
+    yield from latest(paired(url, cancel, stats, motion, **kw), stop, stats, cancel)

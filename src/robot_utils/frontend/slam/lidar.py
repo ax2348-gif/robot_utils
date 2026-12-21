@@ -1,0 +1,467 @@
+"""Human-reviewed map navigation. One fixed map route, short overlapping servo windows."""
+
+import asyncio
+import base64
+import json
+import math
+import secrets
+import time
+from dataclasses import dataclass
+from io import BytesIO
+
+import cv2
+import httpx
+import numpy as np
+from scipy.spatial import cKDTree
+
+from ...nodes.lidar_obstacles.grid import DTYPE
+from .mapping import Grid, Refused, require
+from .registration import rot, wrap
+from .server import TTL, Controller, near
+from .trajectory import NOISE, arc
+
+HORIZON = 0.26
+ALIGN = math.radians(25)
+
+
+HOLDER = "slam_navigation"
+RADIUS = 0.40
+
+
+class DirectServo:
+    def __init__(self, client):
+        self.client = client
+
+    async def get(self, url):
+        return (await self.client.get(url)).raise_for_status().json()
+
+    async def post(self, route, **body):
+        return (await self.client.post("pose_servo/" + route, json=body)).raise_for_status().json()
+
+    async def enable(self):
+        await self.get("pose_servo/curve_stream")
+        return await self.post(
+            "enable",
+            client=HOLDER,
+            config=dict(
+                max_speed=0.08,
+                max_omega=0.45,
+                max_accel=0.2,
+                max_alpha=0.8,
+                max_jerk=0.8,
+                max_ang_jerk=3.0,
+                require_imu=True,
+            ),
+        )
+
+    async def disable(self):
+        s = await self.state()
+        require(s["holder"] == HOLDER and s["status"] == "idle", "Need idle navigation servo")
+        return await self.post("disable")
+
+    async def state(self):
+        return await self.get("pose_servo/state")
+
+    async def stop(self):
+        return await self.post("stop")
+
+    async def drive(self, goal, speed, lease):
+        goal["curve"]["lease_id"] = lease
+        return (await self.post("goal", **goal, speed=speed, mode="independent", pos_tol=0.015, on_reach="terminate"))[
+            "goal_id"
+        ]
+
+
+class WindowGrid(Grid):
+    max_length = math.inf
+
+    @property
+    def noise(self):
+        return self
+
+    def spread(self, d, turn=0):
+        return NOISE.spread(np.minimum(d, HORIZON), math.pi)
+
+
+def decode(data):
+    start = 4 + int.from_bytes(data[:4], "little")
+    m = json.loads(data[4:start])
+    cells = np.frombuffer(data, DTYPE, offset=start)
+    require(
+        len(cells) == m["cells"]
+        and m["state"] == "live"
+        and m["span_ms"] >= 300
+        and m["age_ms"] <= 220
+        and not m["slip_risk"],
+        "Unreliable obstacle grid",
+    )
+    xy = np.column_stack((cells["x_cm"], cells["y_cm"])) / 100
+    held = np.asarray(m.get("remembered_xy_m", [])).reshape(-1, 2)
+    return m, np.vstack((xy[cells["hazard"] != 0], held)), xy[(cells["age_ms"] < 300) & (abs(cells["height_mm"]) < 12)]
+
+
+@dataclass
+class Scene:
+    stamp: float
+    key: tuple
+    pose: np.ndarray
+    odom: np.ndarray
+    hazards: np.ndarray
+    floor: np.ndarray
+    revision: int
+
+    def local(self, path):
+        return (path - self.pose[:2]) @ rot(-self.pose[2])
+
+    def check(self, path, turn=False):
+        q = self.local(path)
+        if len(self.hazards):
+            require(cKDTree(self.hazards).query(q)[0].min() > RADIUS + 0.02, "Obstacle in swept footprint")
+        if turn:
+            return
+        tangent = np.diff(q, axis=0)
+        if not np.all(np.abs(np.arctan2(tangent[:, 1], tangent[:, 0])) < ALIGN):
+            return 0.05
+        # Sample the newly entered strip across both wheel tracks and centre.
+        x, y = np.meshgrid(np.arange(0.29, 0.37 + arc(q)[-1], 0.05), np.arange(-0.25, 0.26, 0.05))
+        strip = np.c_[x.ravel(), y.ravel()]
+        strip[:, 1] += np.interp(strip[:, 0] - 0.29, q[:, 0], q[:, 1])
+        supported = cKDTree(self.floor).query(strip)[0].reshape(x.shape) < 0.055
+        return 0.08 if supported.mean() >= 0.90 and supported.mean(axis=0).min() >= 0.7 else 0.05
+
+
+def headings(path, initial):
+    # Heading at each route sample is the chord over the next local window.
+    # Tight bends shorten the aiming chord, never the checked reference.
+    yaw = np.array([local_window(path, np.r_[xy, 0.0], i)[2] for i, xy in enumerate(path[:-1])])
+    yaw = np.r_[yaw, yaw[-1]]
+    turns = np.flatnonzero(abs(wrap(np.diff(np.r_[initial, yaw]))) > ALIGN)
+    return yaw, turns.tolist()
+
+
+def local_window(path, pose, index):
+    # Project locally to prevent jumps across nearby branches.
+    i = index + int(np.argmin(np.linalg.norm(path[index : index + 9] - pose[:2], axis=1)))
+    require(np.linalg.norm(path[i] - pose[:2]) < 0.045, "Left reviewed corridor")
+    i = min(i, len(path) - 2)
+    a = path[i:]
+    d = arc(a)
+    j = max(2, int(np.searchsorted(d, HORIZON, side="right")))
+    a = a[:j]
+    directions = np.unwrap(np.arctan2(*np.diff(a, axis=0).T[::-1]))
+    # End a window before a tight turn. Ordinary bends use a moving yaw target.
+    for k in range(1, len(directions)):
+        if abs(directions[k] - directions[0]) > math.radians(16):
+            return i, a, math.atan2(*(a[k] - a[0])[::-1])
+    yaw = math.atan2(*(a[-1] - a[0])[::-1])
+    return i, a, yaw
+
+
+def reference(scene, path, yaw, previous):
+    local = scene.local(path)
+    xy = local @ rot(scene.odom[2]) + scene.odom[:2]
+    if len(xy) == 2:
+        xy = np.linspace(xy[0], xy[-1], 3)
+    return dict(
+        frame="global",
+        x=float(xy[-1, 0]),
+        y=float(xy[-1, 1]),
+        theta=float(scene.odom[2] + wrap(yaw - scene.pose[2])),
+        curve=dict(reset_id=scene.key[1], xy=xy.tolist(), stream_t=scene.stamp, previous_goal=previous),
+    )
+
+
+@dataclass
+class Plan:
+    receipt: str
+    deadline: float
+    points: np.ndarray
+    start: Scene
+    radius: float
+    session: tuple
+    caps: dict
+    grid: Grid
+    headings: np.ndarray
+
+
+class Navigator(Controller):
+    def __init__(self, robot, ports):
+        super().__init__(None, robot)
+        self.slam, self.obs = [f"http://127.0.0.1:{p}/" for p in ports]
+        self.view = None
+        self.cache = None
+
+    async def scene(self):
+        async with asyncio.timeout(0.30):
+            state, raw = await asyncio.gather(
+                self.robot.get(self.slam + "state"), self.robot.client.get(self.obs + "grid")
+            )
+        m, h, f = decode(raw.raise_for_status().content)
+        require(
+            state["state"] == "running"
+            and state.get("session") == "live"
+            and state.get("localized")
+            and state.get("tilt_rad") is not None
+            and not state["slip_risk"]
+            and state["overlap"] >= 0.55
+            and state["epoch"] == m["epoch"]
+            and abs(state["t"] - m["t"]) < 0.23
+            and state["run_id"],
+            "Lost or stale SLAM tracking",
+        )
+        t = np.asarray(state["map_from_odom"])
+        o = np.asarray(m["odom"])
+        pose = np.r_[t[:2, :2] @ o[:2] + t[:2, 3], wrap(o[2] + math.atan2(t[1, 0], t[0, 0]))]
+        return Scene(m["t"], (state["run_id"], m["epoch"]), pose, o, h, f, state["revision"])
+
+    async def raster(self, s):
+        if self.cache is None or self.cache[0] != (s.key, s.revision):
+            r = await self.robot.client.get(self.slam + "navigation", timeout=10)
+            with np.load(BytesIO(r.raise_for_status().content)) as z:
+                require(str(z["run"]) == s.key[0], "Map changed")
+                self.cache = ((s.key, int(z["revision"])), z["grid"], z["origin"], float(z["res"]))
+        _, base, origin, res = self.cache
+        return WindowGrid(base, origin, res)
+
+    async def live(self):
+        s = await self.scene()
+        h = s.hazards @ rot(s.pose[2]) + s.pose[:2]
+        return dict(
+            pose=s.pose.tolist(), stamp=s.stamp, run=s.key[0], hazards=np.unique(np.round(h, 2), axis=0).tolist()
+        )
+
+    async def observe(self, body):
+        async with self.lock:
+            require(not self.busy and not body.survey and body.seed is None, "Need idle live map")
+            self.discard()
+            s = await self.scene()
+            g = await self.raster(s)
+            self.view = (s, g)
+            img = np.full((*g.base.shape, 3), (30, 24, 18), np.uint8)
+            img[g.base == 0] = (87, 69, 48)
+            img[g.base == 100] = (211, 220, 206)
+            return dict(
+                run=s.key[0],
+                stamp=s.stamp,
+                pose=s.pose.tolist(),
+                origin=g.origin.tolist(),
+                res=g.res,
+                image=base64.b64encode(cv2.imencode(".png", img[::-1])[1]).decode(),
+            )
+
+    async def ready(self, s):
+        state, cap = await asyncio.gather(self.robot.state(), self.robot.get("pose_servo/curve_stream"))
+        require(cap["version"] == 1, "Need streaming pose servo")
+        require(state["holder"] == HOLDER and state["enabled"] and state["status"] == "idle", "Enable navigation first")
+        require(
+            not state["chocked"]
+            and not state["covered"]
+            and state["estimator"]["reset_id"] == s.key[1]
+            and state["estimator"]["health"] == "ok"
+            and state["config"]["require_imu"]
+            and state["swerve_lease_id"] is not None,
+            "Base locked or estimator unhealthy",
+        )
+        return (state["swerve_lease_id"], (state["goal"] or {}).get("goal_id")), state["config"]
+
+    async def preview(self, click):
+        async with self.lock:
+            require(
+                not self.busy and self.view and click.view == "bev" and click.heading_rad is None,
+                "Use the map and automatic heading",
+            )
+            self.discard()
+            generation = self.generation
+            view, _ = self.view
+            s = await self.scene()
+            require(view.stamp == click.stamp and view.key == s.key, "Refresh the map")
+            g = await self.raster(s)
+            reason = None
+            radius = RADIUS
+            try:
+                session, caps = await self.ready(s)
+                require(caps and caps["max_distance"] >= 0.32 and caps["max_speed"] > 0, "Check motion limits")
+            except httpx.HTTPError:
+                reason = "Preview only · Check pose servo availability"
+            except Refused as e:
+                reason = "Preview only · " + str(e)
+            idx = g.index(s.hazards @ rot(s.pose[2]) + s.pose[:2])
+            idx = idx[((idx >= 0) & (idx < [g.w, g.h])).all(axis=1)]
+            g.update([(np.array([], int), idx[:, 1] * g.w + idx[:, 0])])
+            target = self.view[1].target(click.pixel)
+            path = await asyncio.to_thread(g.plan, s.pose[:2], target, radius)
+            yaw, turns = headings(path, s.pose[2])
+            self.current(generation)
+            receipt = None
+            if not reason:
+                receipt = secrets.token_urlsafe(24)
+                self.pending = Plan(receipt, time.monotonic() + TTL, path, s, radius, session, caps, g, yaw)
+                self.expiry = asyncio.get_running_loop().call_later(TTL, self.discard)
+            return dict(
+                path_m=path.tolist(),
+                heading_rad=yaw.tolist(),
+                turn_indices=turns,
+                radius_m=radius,
+                distance_m=float(arc(path)[-1]),
+                runnable=bool(receipt),
+                reason=reason,
+                expires_in_s=TTL if receipt else 0,
+            ), receipt
+
+    async def execute(self, p, generation):
+        self.index = 0
+        self.turning = True
+        self.issued = False
+        self.reduce = asyncio.Event()
+        self.last = p.start
+        self.sent = None
+        jobs = []
+        try:
+            session, caps = await self.ready(p.start)
+            require(
+                session == p.session and caps == p.caps,
+                "Robot or envelope changed",
+            )
+            s = await self.scene()
+            require(
+                s.key == p.start.key
+                and s.stamp > p.start.stamp
+                and near(s.pose, p.start.pose, 0.015, 0.025)
+                and near(s.odom, p.start.odom, 0.015, 0.025)
+                and time.monotonic() < p.deadline,
+                "Preview stale",
+            )
+            grid = await self.raster(s)
+            require(grid.clear_path(p.points, p.radius, 0), "Map changed along path")
+            self.current(generation)
+            self.last = await self.scene()
+            require(self.last.key == s.key and near(self.last.pose, s.pose, 0.015, 0.02), "Moved before dispatch")
+            self.current(generation)
+            jobs = [asyncio.create_task(fn(p, generation)) for fn in (self.monitor, self.stream)]
+            done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+            for job in done:
+                job.result()
+            self.current(generation)
+            self.progress.update(status="reached")
+        except (Exception, asyncio.CancelledError) as exc:
+            self.generation += 1
+            self.progress.update(status="interrupted", detail=str(exc) or type(exc).__name__)
+            if self.issued:
+                await self.brake()
+        finally:
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+
+    async def monitor(self, p, generation):
+        while True:
+            self.current(generation)
+            s = await self.scene()
+            last = self.last
+            dt = s.stamp - last.stamp
+            require(
+                s.key == p.start.key and 0 <= dt < 0.35 and near(s.pose, last.pose, 0.03 + 0.14 * dt, 0.06 + 0.85 * dt),
+                "Map jump or sensor gap",
+            )
+            if self.sent is not None:
+                # Check the actual outstanding reference, even between replans.
+                odom_path = self.sent
+                local = (odom_path - s.odom[:2]) @ rot(-s.odom[2])
+                if len(s.hazards):
+                    require(
+                        cKDTree(s.hazards).query(local)[0].min() > RADIUS + 0.02, "Collision predicted on active window"
+                    )
+            if self.turning:
+                s.check(s.pose[None, :2], True)
+            else:
+                i, window, _ = local_window(p.points, s.pose, self.index)
+                if s.check(window) < self.progress.get("speed_m_s", 0.05):
+                    self.reduce.set()
+                self.index = i
+            self.last = s
+            await asyncio.sleep(0.065)
+
+    async def stream(self, p, generation):
+        gid = None
+        due = 0.0
+        speed = min(0.08, p.caps["max_speed"])
+        best = 0
+        moved = time.monotonic()
+        turning = False
+        while True:
+            self.current(generation)
+            if gid is not None:
+                state = await self.robot.state()
+                require(
+                    state["holder"] == HOLDER
+                    and state["swerve_lease_id"] == p.session[0]
+                    and state["config"] == p.caps,
+                    "Servo ownership or limits changed",
+                )
+                r = state["goal"] or {}
+                require(r["goal_id"] == gid, "Goal replaced")
+                if r["result"] is not None:
+                    require(r["result"] == "reached", "Servo interrupted")
+                    self.sent = None
+                    gid = None
+                    due = 0
+                    if not turning and np.linalg.norm(self.last.pose[:2] - p.points[-1]) < 0.045:
+                        return
+                    require(turning, "Window ended before destination")
+                    turning = False
+                    moved = time.monotonic()
+            if gid is not None and not turning and np.linalg.norm(self.last.pose[:2] - p.points[-1]) < 0.035:
+                await asyncio.sleep(0.06)
+                continue
+            if time.monotonic() < due and not self.reduce.is_set():
+                await asyncio.sleep(0.09)
+                continue
+            start = time.monotonic()
+            if self.index > best:
+                moved = start
+                best = self.index
+            require(turning or start - moved < max(3.0, 0.07 / speed), "No progress on reviewed path")
+            if gid is None:
+                state = await self.robot.state()
+                require(
+                    state["holder"] == HOLDER
+                    and state["swerve_lease_id"] == p.session[0]
+                    and state["status"] == "idle",
+                    "Base no longer available",
+                )
+            s = self.last
+            i, path, yaw = local_window(p.points, s.pose, self.index)
+            yaw = p.headings[i]
+            turn = float(wrap(yaw - s.pose[2]))
+            self.reduce.clear()
+            limit = min(speed, 0.05)
+            # Only rearward departures pivot first. Begin translating
+            # towards side goals while yaw is still converging.
+            if turning and abs(turn) <= math.radians(95):
+                moved = start
+            turning = abs(turn) > math.radians(95)
+            self.turning = turning
+            if turning:
+                s.check(s.pose[None, :2], True)
+                require(abs(turn) <= p.caps["max_rotation"], "Turn exceeds rotation limit")
+                self.sent = None
+                goal = reference(s, s.pose[None, :2], yaw, gid)
+            else:
+                limit = min(speed, s.check(path))
+                goal = reference(s, path, yaw, gid)
+                self.sent = np.asarray(goal["curve"]["xy"])
+            self.current(generation)
+            self.issued = True
+            new = await self.robot.drive(goal, limit, p.session[0])
+            self.current(generation)
+            require(gid is None or new == gid, "Servo stream changed")
+            gid = new
+            self.progress.update(
+                goal_id=gid,
+                speed_m_s=limit,
+                turning=turning,
+                index=i,
+                window_m=path.tolist() if not turning else [],
+                stamp=s.stamp,
+            )
+            due = start + (0.35 if turning else 0.85)

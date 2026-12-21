@@ -14,13 +14,25 @@ class Curve(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     reset_id: float
-    xy: list[tuple[float, float]] = Field(min_length=3, max_length=512)
+    lease_id: int | None = None
+    stream_t: float | None = Field(
+        None, description="Receding horizon sample, robot monotonic seconds. Expires after 1.6 s."
+    )
+    previous_goal: int | None = Field(None, gt=0, description="Refresh only this active stream")
+
+    xy: list[tuple[float, float]] = Field(min_length=1, max_length=512)
 
     def reference(self, start, goal, epoch, cap):
+        if self.previous_goal is not None and self.stream_t is None:
+            raise ValueError("refresh requires stream_t")
         if self.reset_id != epoch:
             raise ValueError("estimator reset since curve preview")
         if math.dist(start[:2], self.xy[0]) > 0.035 or math.dist(goal[:2], self.xy[-1]) > 0.001:
             raise ValueError("curve endpoints do not match current pose and goal")
+        if len(self.xy) < 3:
+            if len(self.xy) == 1 and self.stream_t is not None:
+                return Reference(tuple(self.xy), (0.0,))
+            raise ValueError("need three curve samples or a single streamed turn centre")
         lengths = [0.0]
         for a, b in zip(self.xy, self.xy[1:]):
             ds = math.dist(a, b)
@@ -38,12 +50,17 @@ class Reference:
     lengths: tuple
 
     def at(self, s):
+        if len(self.points) == 1:
+            return self.points[0]
         i = min(len(self.points) - 2, max(0, bisect.bisect_right(self.lengths, s) - 1))
         f = (s - self.lengths[i]) / (self.lengths[i + 1] - self.lengths[i])
         (x, y), (u, v) = self.points[i : i + 2]
         return x + f * (u - x), y + f * (v - y)
 
     def follow(self, x, y, progress):
+        if len(self.points) == 1:
+            gap = math.dist((x, y), self.points[0])
+            return 0.0, gap, self.points[0], gap
         # Project locally so a nearby, later branch cannot skip a bend.
         start = max(0, bisect.bisect_right(self.lengths, progress - 0.03) - 1)
         end = min(len(self.points) - 1, bisect.bisect_left(self.lengths, progress + 0.08))

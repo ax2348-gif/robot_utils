@@ -45,10 +45,12 @@ class Grid:
     def __init__(self):
         self.history = deque(maxlen=14)
         self.prev = None
+        self.recent = {}
 
     def update(self, s):
         if s.tilt_rad is None:
             self.history.clear()
+            self.recent.clear()
             raise ValueError("Missing head IMU")
         if self.prev is not None:
             t, epoch, odom, tilt = self.prev
@@ -63,6 +65,7 @@ class Grid:
                 or np.linalg.norm(np.subtract(s.tilt_rad, tilt)) > 0.035
             ):
                 self.history.clear()
+                self.recent.clear()
         self.prev = (s.t, s.epoch, s.odom, s.tilt_rad)
         while self.history and s.t - self.history[0][0] > HISTORY:
             self.history.popleft()
@@ -114,7 +117,16 @@ class Grid:
         np.maximum.at(top, inv, h)
         out["hazard"] = (((top >= 30) & small[idx]) | ((top >= 10) & broad[idx])) & (age < 0.25)
         front = (out["hazard"] > 0) & (abs(out["y_cm"]) <= 27) & (out["x_cm"] > 0)
+        # A thin cable may return only intermittently. Keep near-field
+        # positives in odometry separately from the 600 ms observation grid.
+        self.recent = {k: t for k, t in self.recent.items() if s.t - t < 10}
+        near = (out["hazard"] != 0) & (np.hypot(out["x_cm"], out["y_cm"]) < 85)
+        local = np.column_stack((out["x_cm"][near], out["y_cm"][near])) / 100
+        for key in np.rint((local @ r.T + tr) * 50).astype(int):
+            self.recent[tuple(key)] = s.t
+        remembered = (np.array(list(self.recent)).reshape(-1, 2) / 50 - tr) @ r
         return dict(
+            remembered_xy_m=np.round(remembered, 3).tolist(),
             slip_risk=bool(slip_risk(s.tilt_rad)),
             seq=s.seq,
             epoch=s.epoch,

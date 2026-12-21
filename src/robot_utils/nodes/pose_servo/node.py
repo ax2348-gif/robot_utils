@@ -196,6 +196,8 @@ class PoseServoNode:
         self.holder: Optional[str] = None
         self.goal_reset_id: Optional[float] = None
         self.goal_count = 0
+        self.stream_t = None
+        self.last_stop = -math.inf
         self._goal_jumps = 0
         self.last_goal: Optional[dict] = None
         self.disabled_reason: Optional[str] = None
@@ -347,6 +349,8 @@ class PoseServoNode:
             servo = self.servo
             health = self.estimator_health(now)
             if servo.goal is not None:
+                if self.stream_t is not None and now-self.stream_t >= 1.6:
+                    health = "navigation stream expired"
                 if health is None and self.est.reset_id != self.goal_reset_id:
                     health = "estimator reset (world frame changed)"
                 if health is None and self.est.jumps != self._goal_jumps:
@@ -487,6 +491,7 @@ class PoseServoNode:
     def _end_goal(self, reason: str, result: str):
         if self.servo.goal is not None:
             self.events.add(f"goal {self.servo.goal.goal_id} {result}: {reason}", "warn" if result == "aborted" else "info")
+        self.last_stop = time.monotonic()
         self.servo.stop(reason, result)
 
     def _sync_result(self, **extra):
@@ -642,16 +647,37 @@ class PoseServoNode:
             if rot > cfg.max_rotation:
                 raise ValueError(f"goal turns {rot:.3f} rad; max_rotation is {cfg.max_rotation:.3f} rad")
             reference = None
+            refresh = False
+            stamp = None
             if curve is not None:
-                if frame != "global" or self.servo.active or motion.on_reach != "terminate":
+                curve = Curve.model_validate(curve)
+                stamp = curve.stream_t
+                if stamp is not None:
+                    if curve.lease_id != self.lease_id:
+                        raise ValueError("navigation lease changed")
+                    if stamp <= self.last_stop or not -.02 <= now-stamp <= .40:
+                        raise ValueError("stale navigation sample")
+                    old = self.servo.goal
+                    refresh = curve.previous_goal is not None
+                    if refresh and (old is None or old.goal_id != curve.previous_goal
+                                    or self.stream_t is None or not self.stream_t < stamp
+                                    or now-self.stream_t >= 1.6 or replace(old.motion, speed=motion.speed) != motion
+                                    or self._goal_jumps != self.est.jumps or self.est.reset_id != self.goal_reset_id):
+                        raise ValueError("invalid navigation continuation")
+                if frame != "global" or (self.servo.active and not refresh) or motion.on_reach != "terminate":
                     raise ValueError("curve requires global frame, idle start and terminate")
                 reference = Curve.model_validate(curve).reference((px, py), (gx, gy), self.est.reset_id, cfg.max_distance)
                 dist = reference.lengths[-1]
-            self.goal_count += 1
+            if not refresh:
+                self.goal_count += 1
+            self.stream_t = stamp
             g = Goal(gx, gy, gth, motion, self.goal_count, reference)
             moving = self.servo.active
             self._clear_align_locked(f"goal {g.goal_id}")
-            self.servo.set_goal(g)
+            if refresh:
+                self.servo.continue_curve(g, (px, py, pth))
+            else:
+                self.servo.set_goal(g)
             self.goal_reset_id, self._goal_jumps = self.est.reset_id, self.est.jumps
             self.last_goal = {"goal_id": g.goal_id, "frame": frame, "request": {"x": x, "y": y, "theta": theta},
                               "x": gx, "y": gy, "theta": gth, "motion": asdict(motion),

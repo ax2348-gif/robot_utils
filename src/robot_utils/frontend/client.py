@@ -46,14 +46,17 @@ class Overlay(BaseModel):
 
 
 class Slam(BaseModel):
-    """One workstation planner, reading only upstream robot services."""
+    """One workstation planner with optional local LiDAR services."""
     model_config = ConfigDict(extra="forbid")
     name: Literal["slam"] = "slam"
     kind: Literal["slam"]
     atlas: Path | None = None
+    lidar: bool = False
 
     @property
     def needs(self):
+        if self.lidar:
+            return ("pose_servo", "estimator", "lidar_slam", "lidar_obstacles")
         return ("3d_perception", "estimator", "agent_interface")
 
 
@@ -99,7 +102,9 @@ class Registry(BaseModel):
         if self.host_id == "robot":
             raise ValueError("host_id 'robot' is reserved for the upstream robot")
         for node in self.client_nodes:
-            if isinstance(node, Slam) and set(node.needs) & names:
+            if isinstance(node,Slam) and node.lidar and not {"lidar_slam","lidar_obstacles"} <= {n.name for n in self.client_nodes if isinstance(n,Service)}:
+                raise ValueError("LiDAR navigation requires local SLAM and obstacles")
+            if isinstance(node, Slam) and (set(node.needs) - {"lidar_slam", "lidar_obstacles"}) & names:
                 raise ValueError("SLAM needs upstream inputs")
             if isinstance(node, Overlay) and node.source in names:
                 raise ValueError("marker_overlay needs a source on the upstream frontend")
@@ -272,7 +277,8 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
     for n in nodes.values():
         if isinstance(n, Slam):
             from .slam.server import create_app as create_slam
-            children[n.name] = create_slam(robot.copy_with(path="/nodes/"), n.atlas, transport)
+            ports = (nodes["lidar_slam"].port, nodes["lidar_obstacles"].port) if n.lidar else None
+            children[n.name] = create_slam(robot.copy_with(path="/nodes/"), n.atlas, transport, ports)
         if isinstance(n, Service) and n.port in (port, local_port):
             raise ValueError("a loopback service cannot point to the client or upstream")
     page = load_page()

@@ -34,13 +34,17 @@ def perturb(s, step, tilt, slip, hold, sensor):
         angles = sensor.rows[-1][1:]
         points = level(points, *angles)
     return replace(
-        s, points=points, tilt_rad=angles, odom=planar(0.001 * slip * np.clip((step + 1) / 4, 0, 1), 0, 0) @ s.odom
+        s,
+        points=points,
+        tilt_rad=angles,
+        odom=planar(0.001 * slip * np.clip((step + 1) / (hold if not tilt and hold else 4), 0, 1), 0, 0) @ s.odom,
     )
 
 
 def run(core, samples, tilt, slip, hold, mode):
     sensor = Tilt() if mode != "raw" else None
     m = Mapper(core, fixed=True, seed=np.eye(4))
+    m.check_slip = mode == "adaptive"
     xy = []
     for i, s in enumerate(samples):
         perturbed = perturb(s, i - 22, tilt, slip, hold, sensor)
@@ -64,7 +68,7 @@ def main():
 
     samples = list(islice(replay(args.session, Counter(), require_tilt=False), 78))
     ref = run(args.core, samples, 0, 0, 0, "raw")
-    for case in [(0, 40, 0), (2, 30, 8), (3, 40, 8), (4, 50, 14), (5, 80, 16), (0, 120, 0)]:
+    for case in [(0, 40, 0), (2, 30, 8), (3, 40, 8), (4, 50, 14), (5, 80, 16), (0, 120, 0), (0, 120, 30)]:
         for mode in ("raw", "level", "adaptive"):
             a = run(args.core, samples, *case, mode)
             err = np.linalg.norm(a - ref[: len(a)], axis=1) * 1000

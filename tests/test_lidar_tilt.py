@@ -40,17 +40,20 @@ def test_slip_recovery():
 
     points = np.random.default_rng(10).uniform(-3, 3, (2300, 3))
 
-    def run(tilt):
+    def run(tilt, adaptive=True):
         m = Mapper()
+        m.check_slip = adaptive
         for i in range(25):
             sweep = Sweep(
                 0.05 * i, planar(0.04 if i >= 20 else 0, 0, 0), points, 0, 0, 0, i, tilt_rad=(0, tilt if i == 20 else 0)
             )
             assert m.step(sweep)
-        assert m.slip_risk == bool(tilt)
+        assert m.slip_risk == (bool(tilt) or adaptive)
         x = m.pose[0, 3]
-        assert m.step(Sweep(1.4, planar(0.04, 0, 0), points, 0, 0, 0, 28, tilt_rad=(0, 0)))
+        assert m.step(Sweep(1.6, planar(0.04, 0, 0), points, 0, 0, 0, 28, tilt_rad=(0, 0)))
         assert not m.slip_risk
         return x
 
-    assert abs(run(0.05)) < abs(run(0)) * 0.5
+    baseline = abs(run(0, False))
+    assert abs(run(0.05, False)) < baseline * 0.5
+    assert abs(run(0)) < baseline * 0.5

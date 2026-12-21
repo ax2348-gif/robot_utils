@@ -462,6 +462,18 @@ class Servo:
         self._progress = (math.inf, math.inf, self._t)
         self.boost, self._boost_ref = 0.0, (math.inf, math.inf, self._t)
 
+    def continue_curve(self, goal: Goal, pose) -> None:
+        """Rebase stall evidence onto a new remaining distance without renewing its timer."""
+        prev = self.goal
+        assert prev and prev.curve and goal.curve and goal.goal_id == prev.goal_id
+        remaining = prev.curve.follow(*pose[:2],self.progress)[3]
+        new = goal.curve.follow(*pose[:2],0.)[3]
+        bp, bt, since = self._progress
+        self._progress = (bp + new - remaining, bt + abs(goal.theta-pose[2])-abs(prev.theta-pose[2]), since)
+        self.goal = goal
+        self.progress = 0.
+        self.lin_done = self.rot_done = False
+
     def stop(self, reason: str, result: str = "stopped") -> None:
         """Brake to zero within the caps (no pose needed) and drop the goal."""
         if self.goal is not None:

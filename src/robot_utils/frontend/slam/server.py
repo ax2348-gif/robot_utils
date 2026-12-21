@@ -40,11 +40,9 @@ class Observe(Input):
 class Click(Input):
     view: Literal["bev", "rgb"]
     pixel: tuple[float, float]
-    heading_rad: float | None = Field(
-        None, description="Final yaw from map +X, CCW. Default holds current heading."
-    )
+    heading_rad: float | None = Field(None, description="Final yaw from map +X, CCW. Default holds current heading.")
     mode: Literal["synchronized", "independent"] = "synchronized"
-    stamp: float = Field(description="Camera timestamp from observe, binds click to its image")
+    stamp: float = Field(description="Observation stamp from observe, binds click to its image")
 
 
 class Confirm(Input):
@@ -73,9 +71,7 @@ def guard(state, epoch):
     session = state.get("session") or {}
     require(session.get("id") and state["reset_id"] == epoch, "Need an open session in this estimator frame")
     require(
-        servo.get("enabled")
-        and servo["status"] == "idle"
-        and (servo["holder"] or "").startswith("agent_interface: "),
+        servo.get("enabled") and servo["status"] == "idle" and (servo["holder"] or "").startswith("agent_interface: "),
         "Enable an idle base through Agent MoMa",
     )
     require(
@@ -334,12 +330,17 @@ class Controller:
         return dict(self.progress, busy=self.busy)
 
 
-def create_app(url, directory, transport=None):
+def create_app(url, directory, transport=None, ports=None):
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(base_url=url, transport=transport, trust_env=False, timeout=4.0) as client:
             app.state.client = client
-            ctrl = Controller(Mapper(directory), Robot(client))
+            if ports:
+                from .lidar import DirectServo, Navigator
+
+                ctrl = Navigator(DirectServo(client), ports)
+            else:
+                ctrl = Controller(Mapper(directory), Robot(client))
             app.state.controller = ctrl
             try:
                 yield
@@ -349,7 +350,7 @@ def create_app(url, directory, transport=None):
                     await ctrl.stop()
                     await ctrl.task
 
-    app = FastAPI(title="Map navigation", lifespan=lifespan)
+    app = FastAPI(title="SLAM navigation" if ports else "Map navigation", lifespan=lifespan)
 
     @app.exception_handler(Refused)
     async def refused(request, exc):
@@ -362,16 +363,28 @@ def create_app(url, directory, transport=None):
     @app.get("/", response_class=HTMLResponse)
     async def page():
         return HTMLResponse(
-            Path(__file__).with_name("page.html").read_text(), headers={"Cache-Control": "no-store"}
+            Path(__file__).with_name("lidar.html" if ports else "page.html").read_text(),
+            headers={"Cache-Control": "no-store"},
         )
 
-    meta = node_meta("slam", "Map navigation", "1", "slam", actuated=False)
+    from ...nodes.common.server import add_base_routes
+
+    add_base_routes(app, lambda: dict(node="slam", state=app.state.controller.progress["status"]))
+    meta = node_meta("slam", app.title, "2" if ports else "1", "slam", actuated=bool(ports))
     meta["endpoints"]["stop"] = "stop"
     add_page_routes(app, meta)
 
     @app.get("/state")
     async def state():
         c = app.state.controller
+        if ports:
+            return dict(
+                state=c.progress["status"],
+                **c.progress,
+                busy=c.busy,
+                preview=c.pending is not None,
+                source="lidar_slam",
+            )
         return dict(
             **c.progress,
             health=c.health(),
@@ -380,6 +393,32 @@ def create_app(url, directory, transport=None):
             atlas=c.mapper.reference is not None,
             tracking=c.mapper.status,
         )
+
+    if ports:
+
+        @app.post("/enable")
+        async def enable(body: Input):
+            ctrl = app.state.controller
+            require(not ctrl.busy, "Busy")
+            await ctrl.scene()
+            return await ctrl.robot.enable()
+
+        @app.post("/disable")
+        async def disable():
+            ctrl = app.state.controller
+            require(not ctrl.busy, "Cancel and wait for braking first")
+            return await ctrl.robot.disable()
+
+        @app.post("/estop")
+        async def estop():
+            ctrl = app.state.controller
+            ctrl.generation += 1
+            ctrl.discard()
+            return await ctrl.robot.post("estop", reason="SLAM navigation emergency stop")
+
+        @app.get("/live")
+        async def live():
+            return await app.state.controller.live()
 
     @app.post("/observe")
     async def observe(body: Observe, response: Response):
