@@ -4,9 +4,9 @@ import math
 
 import cv2
 import numpy as np
-from scipy.ndimage import distance_transform_edt
+from scipy.ndimage import distance_transform_edt, distance_transform_cdt
 from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import dijkstra
+from scipy.sparse.csgraph import dijkstra, connected_components
 from scipy.spatial import cKDTree
 
 from ...nodes.swerve.constants import FRAME
@@ -92,7 +92,61 @@ def sweep_gap(path, tree, box, initial, pivot=False, commanded=None):
     return max(disk, (float(dist[j]), int(np.argmin(np.linalg.norm(path - tree.data[ids[j]],axis=1)))))
 
 
+def route_gap(path, tree, box, initial, pivot=False, commanded=None):
+    whole = sweep_gap(path, tree, box, initial, pivot, commanded)
+    if pivot or commanded is not None or len(path) < 3:
+        return whole
+    # Straight runs may go through slots narrower than the turning circle.
+    # Reserve turning circles at each direction change, not along the runs.
+    edges = np.diff(path, axis=0)
+    angles = np.arctan2(edges[:,1], edges[:,0])
+    cuts = np.flatnonzero(abs(wrap(np.diff(angles))) > 1e-8) + 1
+    if not len(cuts):
+        return whole
+    points = path[cuts]
+    # For each pivot compute clearance to the nearest map cell face.
+    dist = tree.query(points)[0]
+    ids = tree.query_ball_point(points, dist.min()+math.sqrt(2)*box+1e-9)
+    rows = np.repeat(np.arange(len(points)), [len(xs) for xs in ids])
+    delta = points[rows]-tree.data[np.concatenate(ids).astype(int)]
+    spare = np.linalg.norm(np.maximum(abs(delta)-box,0),axis=1)-CORNER
+    j = spare.argmin()
+    best = float(spare[j]), int(cuts[rows[j]])
+    if best[0] <= whole[0]+1e-9:
+        return whole
+    for a,b in zip(np.r_[0,cuts],np.r_[cuts,len(path)-1]):
+        gap,i = sweep_gap(path[a:b+1], tree, box, initial if a==0 else None)
+        best = min(best, (gap,int(a+i)))
+        if best[0] <= whole[0]+1e-9:
+            return whole
+    return max(whole,best)
+
+
+def bridges(turn, aligned, lead=0):
+    """Join turnable vertices across uninterrupted straight-only spans."""
+    ids = np.arange(turn.size).reshape(turn.shape)
+    for t,a,n in ((turn,aligned,ids),(turn.T,aligned.T,ids.T)):
+        starts = np.diff(t.astype(np.int8),axis=1)
+        y,x = np.nonzero(starts==-1)
+        y2,x2 = np.nonzero(starts==1)
+        # Ignore the first entry and final exit on each scanline.
+        use = (y[:-1]==y2[1:])
+        y,x,end = y[:-1][use], x[:-1][use], x2[1:][use]+1
+        bad = np.cumsum(~a,axis=1)
+        keep = bad[y,end]==bad[y,x]
+        y,x,end = y[keep],x[keep],end[keep]
+        if lead:
+            # Extend a straight crossing by one command window where the
+            # adjacent room permits. Do not widen the required passage.
+            for _ in range(lead):
+                x -= t[y,x-1]
+                end += t[y,end+1]
+        yield n[y,x],n[y,end]
+
+
 class WindowGrid(Grid):
+    lead_m = 0.0
+
     def __init__(self, base, origin, resolution):
         super().__init__(base, origin, resolution)
         # Include the exterior. Only boundary cells can be closest to free space.
@@ -108,10 +162,10 @@ class WindowGrid(Grid):
         blocked = np.flatnonzero(self.base[xy[:,1],xy[:,0]] != 0)
         if len(blocked):
             return -HALF, int(blocked[0])
-        wall = sweep_gap(path, self.walls, self.res/2, initial, pivot, commanded)
+        wall = route_gap(path, self.walls, self.res/2, initial, pivot, commanded)
         if not live or self.obstacles is None:
             return wall
-        return min(wall, sweep_gap(path, self.obstacles, 0, initial, pivot, commanded))
+        return min(wall, route_gap(path, self.obstacles, 0, initial, pivot, commanded))
 
     def safe(self, path, initial, pivot=False, commanded=None):
         return self.gap(path, initial, live=False, pivot=pivot, commanded=commanded)[0] >= -1e-9
@@ -125,10 +179,14 @@ class WindowGrid(Grid):
         occupied[[0,-1],:] = occupied[:,[0,-1]] = 1
         step = self.res/2
         gap = distance_transform_edt(occupied==0)*step - CORNER
+        aligned = distance_transform_cdt(occupied==0, metric="chessboard")*step - HALF
         if self.obstacles is not None:
+            y,x = np.where(aligned>=0)
+            point_gap = self.obstacles.query(self.origin+np.c_[x,y]*step,p=np.inf)[0]-HALF
+            aligned[y,x] = np.minimum(aligned[y,x],point_gap)
             y,x = np.where(gap>=0)
             gap[y,x] = np.minimum(gap[y,x], self.obstacles.query(self.origin+np.c_[x,y]*step)[0]-CORNER)
-        return gap
+        return gap, aligned
 
     def route(self, start, target, initial, margin, weight):
         require(np.linalg.norm(target-start)>1e-5, "Already at destination")
@@ -140,7 +198,7 @@ class WindowGrid(Grid):
         best, _ = self.gap(direct, initial)
         if best >= margin and not weight:
             return direct
-        gap = self.lattice()
+        gap, aligned = self.lattice()
         step = self.res/2
         h,w = gap.shape
         # Exact start and target connect to the surrounding lattice nodes.
@@ -158,11 +216,18 @@ class WindowGrid(Grid):
             ends.append(nodes)
 
         def connected(value):
-            ok = (gap >= value).astype(np.uint8)
-            for x,y,cap in ends[0]:
-                if cap >= value and ok[y,x]==1:
-                    cv2.floodFill(ok,None,(x,y),2,flags=4)
-            return any(cap>=value and ok[y,x]==2 for x,y,cap in ends[1])
+            turn = gap>=value
+            count, labels = cv2.connectedComponents(turn.astype(np.uint8), connectivity=4)
+            left,right = [[labels[y,x] for x,y,c in group if c>=value and turn[y,x]] for group in ends]
+            if not left or not right:
+                return False
+            if set(left).intersection(right):
+                return True
+            pairs = [(labels.flat[a], labels.flat[b]) for a,b in bridges(turn, aligned>=value)]
+            u,v = (np.concatenate(pair) for pair in zip(*pairs))
+            graph = csr_matrix((np.ones(len(u)), (u,v)),shape=(count,count))
+            _, groups = connected_components(graph,directed=False)
+            return bool(set(groups[left]).intersection(groups[right]))
 
         if not connected(0):
             require(best>=0,"No connected mapped passage for the base and its turns")
@@ -171,7 +236,7 @@ class WindowGrid(Grid):
         # at the request, then minimize weighted travel at that threshold.
         threshold = margin
         if not connected(margin):
-            levels = np.unique(np.r_[gap[(gap>=0)&(gap<margin)],0.,[c for group in ends for _,_,c in group]])
+            levels = np.unique(np.r_[gap[(gap>=0)&(gap<margin)],aligned[(aligned>=0)&(aligned<margin)],0.,[c for group in ends for _,_,c in group]])
             lo, hi = 0, len(levels)
             while hi-lo>1:
                 mid = (lo+hi)//2
@@ -196,6 +261,11 @@ class WindowGrid(Grid):
                 valid &= ok[y,x+dx] & ok[y+dy,x]
             a = y[valid]*w+x[valid]
             edge(a,a+dy*w+dx,step*math.hypot(dx,dy))
+        for a,b in bridges(ok,aligned>=threshold, math.ceil(self.lead_m/step)):
+            length = step*np.hypot(a//w-b//w, a%w-b%w)
+            src.append(a)
+            dst.append(b)
+            costs.append(length*(1+weight*HALF/(HALF+threshold)))
         for k,group in enumerate(ends):
             for x,y,cap in group:
                 if cap>=threshold:
@@ -253,4 +323,3 @@ class WindowGrid(Grid):
 
     def plan(self,start,target,radius=None,turn=0.):
         return self.route(start,target,None,0.,0.)
-

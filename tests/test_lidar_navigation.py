@@ -197,7 +197,7 @@ def test_near_cable_only_blocks_swept_moves():
     with pytest.raises(Refused):
         s.check(np.linspace([0.,0.],[.6,0.],31))
     detour, reason = preview([.6, 0])
-    assert reason is None and np.min(detour[:,1]) < -.1
+    assert reason is None and np.min(detour[:,1]) < 0
     s.check(detour)
     assert preview([-.6, 0])[1] is None
     assert preview([0, -.6])[1] is None

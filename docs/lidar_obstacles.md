@@ -98,3 +98,28 @@ for each continuation. Braking for alignment and floor coverage uses the
 distance to the first unsupported or misaligned section. Each sampled
 cross-section requires 70% floor support. The full window remains subject
 to the selected collision checks even beyond the braking distance.
+
+### Route clearance
+
+SLAM navigation uses the 431.8 mm square base. Upper-body clearance is
+outside this model. The map treats occupied and unknown cells as solid boxes.
+Live hazards are points according to the selected detection mode. The search
+uses a lattice at half the map cell spacing with positions at edges and
+centres. It reserves the corner sweep for turns and connects horizontal or
+vertical straight passages where only the aligned square fits. A straight
+approach and exit are extended by a servo window where space permits.
+
+POST preview accepts clearance_m (default 0.10, per side) and proximity_weight
+(default 0). First seek the largest feasible gap up to clearance_m. Then
+minimize distance weighted by 1 + proximity_weight × half-width / (half-width
++ estimated spare distance). The cost estimate uses a conservative corner
+radius and map cell extent. The geometric check separately measures the
+minimum swept gap. Spline smoothing must preserve the selected threshold.
+A checked polyline is available when rounding a corner would violate it.
+
+Preview reports requested_clearance_m, achieved_clearance_m, bottleneck_m
+(map XY), footprint_m, radius_m (corner sweep), proximity_weight and cost_m.
+An achieved gap may exceed the requested value. Execution checks the actual
+window for collision, without imposing the preferred gap as a stop threshold.
+Clearance is a map estimate. This discrete search can miss tight oblique
+passages and paths requiring specific independent body orientations.

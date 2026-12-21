@@ -21,7 +21,7 @@ from .mapping import Grid, Refused, require
 from .registration import rot, wrap
 from .server import TTL, Controller, near
 from .trajectory import arc
-from .clearance import WindowGrid, CORNER, sweep_gap
+from .clearance import WindowGrid, CORNER, route_gap
 
 HORIZON = 0.26
 ALIGN = math.radians(25)
@@ -36,7 +36,7 @@ def check_sweep(hazards, local, pivot=False, commanded=None):
         return
     q = np.vstack(([0., 0.], local))
     tree = cKDTree(hazards)
-    gap, i = sweep_gap(q, tree, 0, 0., pivot, commanded)
+    gap, i = route_gap(q, tree, 0, 0., pivot, commanded)
     if gap < -1e-9:
         x,y = hazards[tree.query(q[i])[1]]
         raise Refused(f"Low obstacle in swept footprint (base x {x:+.2f} m, y {y:+.2f} m)")
@@ -371,8 +371,10 @@ class Navigator(Controller):
                 image=base64.b64encode(cv2.imencode(".png", img[::-1])[1]).decode(),
             )
 
-    async def ready(self, s):
+    async def ready(self, s, grid=None):
         state, cap = await asyncio.gather(self.robot.state(), self.robot.get("pose_servo/curve_stream"))
+        if grid is not None:
+            grid.lead_m, _ = motion_window(state["config"])
         require(cap["version"] == 1, "Need streaming pose servo")
         require(state["holder"] == HOLDER and state["enabled"] and state["status"] == "idle", "Enable navigation first")
         require(
@@ -401,8 +403,7 @@ class Navigator(Controller):
             reason = None
             radius = CORNER
             try:
-                session, caps = await self.ready(s)
-                motion_window(caps)
+                session, caps = await self.ready(s, g)
                 require(caps and caps["max_distance"] >= 0.32 and caps["max_speed"] > 0, "Check motion limits")
             except httpx.HTTPError:
                 reason = "Preview only · Check pose servo availability"
