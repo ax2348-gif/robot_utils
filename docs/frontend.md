@@ -88,7 +88,7 @@ to call this endpoint can issue upstream requests, including commands.
   has a single card, status poll and page link. The registry retains the providers.
 - `marker_overlay` consumes its upstream `source`. It runs detection and optional
   fusion locally. Fit paths are relative to the config. Use fits for the actual camera.
-  `loopback` exposes an already running, trusted, non-actuating service by local port.
+  `loopback` exposes a trusted, non-actuating service by local port. By default the service runs independently. The built-in lidar and lidar_slam entries can opt into `managed: true`. The client starts these fixed modules, verifies health and closes them on exit. Occupied ports fail startup. Install the lidar-slam extra for the managed pair.
   It shares the dashboard origin. List its providers in `needs`.
 - `pages` maps an upstream index to a local view. A marker view on its source
   keeps the original page URL and adds `overlays/<provider>/` observation calls.

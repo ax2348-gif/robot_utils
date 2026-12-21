@@ -22,6 +22,7 @@ class Sweep:
     sync_ms: float
     delay_ms: float
     seq: int
+    epoch: int = 0
 
 
 def planar(x, y, yaw):
@@ -76,8 +77,9 @@ class Clock:
         return host + sync["offset"], int(bad.sum()), sync["uncertainty"] * 1000, (rx[-1] - host[-1]) * 1000
 
 
-def odometry(records):
-    decoder = RowsDecoder()
+def odometry(records, decoder=None):
+    if decoder is None:
+        decoder = RowsDecoder()
     for h, b in records:
         rows = decoder.decode(h, b)
         if rows is None:
@@ -146,7 +148,7 @@ def sweeps(packets, estimator, stats, near=1.0, far=15.0):
         if buf[0][0] > ts[0] or (result := deskew(b, h, ts, buf, near, far)) is None:
             stats["unbracketed"] += 1
             continue
-        yield Sweep(float(ts[-1]), *result, repairs, uncertainty, delay, h["seq"])
+        yield Sweep(float(ts[-1]), *result, repairs, uncertainty, delay, h["seq"], epoch)
 
 
 def records(path, key):
@@ -162,7 +164,7 @@ def replay(path, stats, **kw):
     return sweeps(records(path, "lidar.packets"), records(path, "estimator"), stats, **kw)
 
 
-def live(url, stop, stats, **kw):
+def live(url, stop, stats, motion=None, **kw):
     """Both inputs via the workstation proxy. Bound latency and avoid hardware control."""
     from queue import Empty, Full, Queue
 
@@ -172,6 +174,7 @@ def live(url, stop, stats, **kw):
     def reader(route, q):
         try:
             decoder = RecordReader()
+            observer = RowsDecoder() if motion is not None and route.startswith("/estimator/") else None
             with httpx.stream("GET", url + route, timeout=4, trust_env=False) as r:
                 r.raise_for_status()
                 for chunk in r.iter_raw():
@@ -180,6 +183,8 @@ def live(url, stop, stats, **kw):
                     for h, b in decoder.feed(chunk):
                         if h["type"] == "ping":
                             continue
+                        if observer is not None:
+                            motion.update(odometry([(h, b)], observer))
                         q.put_nowait((h, b))
         except Full:
             errors.append("Live backlog exceeded")
@@ -210,7 +215,10 @@ def live(url, stop, stats, **kw):
             a = time.monotonic()
             v = c.get(url + "/estimator/time").raise_for_status().json()["mono"]
             samples.append(SyncSample(a, v, time.monotonic()))
-        return estimate_offset(samples).as_dict()
+        result = estimate_offset(samples).as_dict()
+        if motion is not None:
+            motion.sync(result["offset"])
+        return result
 
     with httpx.Client(timeout=3, trust_env=False) as c:
         first = sync(c)
@@ -225,7 +233,7 @@ def live(url, stop, stats, **kw):
                 yield dict(h, recording_sync=clock), b
 
         pq, eq = Queue(50), Queue(160)
-        for route, q in [("/lidar/stream?streams=packets&every=true", pq), ("/estimator/stream?batch_ms=25", eq)]:
+        for route, q in [("/lidar/stream?streams=packets&every=true", pq), ("/estimator/stream?batch_ms=10", eq)]:
             threading.Thread(target=reader, args=(route, q), daemon=True).start()
         try:
             yield from sweeps(stamped(), drain(eq), stats, **kw)

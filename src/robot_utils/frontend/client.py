@@ -58,11 +58,18 @@ class Slam(BaseModel):
 
 
 class Service(BaseModel):
-    """An independently running, trusted client service. No command or arbitrary destination."""
+    """Local service with optional proxy ownership for the two built-in LiDAR nodes."""
     model_config = ConfigDict(extra="forbid")
     name: Name
     kind: Literal["loopback"]
     port: int = Field(strict=True, ge=1, le=65535)
+    managed: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def managed_name(self):
+        if self.managed and self.name not in ("lidar", "lidar_slam"):
+            raise ValueError("Only lidar and lidar_slam have workstation launchers")
+        return self
     needs: tuple[Name, ...] = ()
 
 
@@ -294,6 +301,12 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
     @asynccontextmanager
     async def lifespan(app):
         async with AsyncExitStack() as stack:
+            from .workstation import managed_service
+            for name in ("lidar", "lidar_slam"):
+                service = nodes.get(name)
+                if isinstance(service, Service) and service.managed:
+                    root = config.recording.directory if config.recording else Path(".client").resolve()
+                    await stack.enter_async_context(managed_service(name, service.port, port or 8188, root))
             app.state.http = await stack.enter_async_context(httpx.AsyncClient(
                 timeout=httpx.Timeout(5., read=None), trust_env=False, transport=transport))
             if recorder:

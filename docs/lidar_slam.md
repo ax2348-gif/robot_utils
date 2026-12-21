@@ -7,7 +7,7 @@ export PYTHONPATH=src:.client/slam-deps
 .client/python -m robot_utils.nodes.lidar_slam
 ```
 
-Open http://127.0.0.1:8196/ or /nodes/lidar_slam/ on a client started with the updated deploy/client.yaml. Start the receiver and client separately for live use. Set --proxy if the local frontend is elsewhere. The node only reads the proxied estimator and raw packet feeds. There is no actuator, estimator feedback, device control or navigation integration. The existing RGB-D SLAM tool is independent.
+Open http://127.0.0.1:8196/ or /nodes/lidar_slam/ on a client started with the updated deploy/client.yaml. The default workstation client starts and stops the receiver and SLAM service. Use the standalone command above only with management disabled or while the client is stopped. Set --proxy if the local frontend is elsewhere. The node only reads the proxied estimator and raw packet feeds. There is no actuator, estimator feedback, device control or navigation integration. The existing RGB-D SLAM tool is independent.
 
 ## Core maps and sessions
 
@@ -57,3 +57,7 @@ done
 | Double | 10 | 14 | 97.88% | 23.7 mm |
 
 Every tenth usable sweep common to all variants contributes points 0.25–2.2 m above the base. Compare 300–400 seconds to 0–265 seconds using nearest neighbors without additional alignment. New areas and moving objects count against overlap. This measures internal repeatability on one route. Normal sampling remains the default.
+
+## Live pose
+
+GET /motion returns the last solved pose and an optional live estimate at the most recent healthy estimator sample. The estimate uses the solved map-from-odometry transform multiplied by the estimator pose. Path rows contain robot seconds and map XYZ. This display-only extension never enters the graph or saved trajectory. It stops on clock or estimator discontinuities, unconfirmed tracking, odometry older than 150 ms or a solve older than 500 ms. Replay has no live extrapolation. The orange ring marks the solve and the teal trace leads to the current estimator-based pose. The inset magnifies displacement in plan view.

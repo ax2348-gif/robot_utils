@@ -39,11 +39,14 @@ def main(argv: list[str] | None = None) -> int:
         if not 1 <= port <= 65535:
             ap.error("client port must be between 1 and 65535")
         try:
-            app = create_client(args.upstream, load_registry(args.client_config), port=port)
+            registry = load_registry(args.client_config)
+            app = create_client(args.upstream, registry, port=port)
         except (OSError, ValueError, yaml.YAMLError, httpx.InvalidURL) as e:
             print(f"invalid client configuration: {e}", file=sys.stderr)
             return 2
-        uvicorn.run(app, host="127.0.0.1", port=port, proxy_headers=False)
+        # Bound shutdown with long-lived stream clients before closing owned services.
+        options = {"timeout_graceful_shutdown": 3} if any(getattr(n, "managed", False) for n in registry.client_nodes) else {}
+        uvicorn.run(app, host="127.0.0.1", port=port, proxy_headers=False, **options)
         return 0
 
     if args.client_config:

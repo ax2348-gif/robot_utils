@@ -18,6 +18,7 @@ from . import __version__
 from .engine import Mapper, warp
 from .inputs import live, planar, replay
 from .library import Library
+from .motion import Motion
 
 
 class Run(BaseModel):
@@ -45,6 +46,7 @@ class Runner:
         self.selected = self.library.default()
         self.core_count = 0
         self.stop = threading.Event()
+        self.motion = Motion()
         self.thread = None
         self.status = {"state": "idle"}
         self.points = b""
@@ -124,6 +126,7 @@ class Runner:
             if r.mode != "new" and r.atlas not in self.catalog()["maps"]:
                 raise HTTPException(422, "Select a saved map")
             self.stop.clear()
+            self.motion = Motion()
             self.status = dict(state="starting", session=r.session, mode=r.mode)
             self.points = b""
             self.track = []
@@ -159,7 +162,7 @@ class Runner:
                 self.status = dict(self.status, state="searching", atlas=r.atlas, localized=False, keyframes=m.loaded)
             options = dict(near=r.near, far=r.far)
             stream = (
-                live(self.proxy, self.stop, stats, **options)
+                live(self.proxy, self.stop, stats, motion=self.motion, **options)
                 if r.session == "live"
                 else replay(self.recordings / r.session, stats, **options)
             )
@@ -203,6 +206,7 @@ class Runner:
                     mode=r.mode,
                     t=s.t,
                     seq=s.seq,
+                    epoch=s.epoch,
                     pose=m.pose.tolist(),
                     map_from_odom=None if m.auto and m.confirmations < 3 else (m.pose @ np.linalg.inv(s.odom)).tolist(),
                     keyframes=len(m.poses),
@@ -300,15 +304,28 @@ def create_app(root=Path(".client"), proxy="http://127.0.0.1:8189", autostart=Fa
     def discard():
         return node.finish(False)
 
+    @app.get("/motion")
+    async def motion():
+        """Solved map pose and a separate, short estimator continuation. Times are robot seconds."""
+        status = node.status
+        return dict(
+            state=status["state"],
+            t=status.get("t"),
+            pose=status.get("pose"),
+            live=node.motion.project(status),
+            revision=node.revision,
+            count=len(node.track),
+        )
+
     @app.get("/points")
     def points():
         """Display sample of XYZ float32 triples, little endian, metres."""
         return Response(node.points, media_type="application/octet-stream")
 
     @app.get("/trajectory")
-    def trajectory():
+    def trajectory(start: int = 0):
         """Online estimates during mapping, keyframe-corrected after completion. Robot monotonic seconds, xyz metres and yaw radians."""
-        return node.track.copy()
+        return node.track[max(0, start) :]
 
     @app.post("/open/{name}")
     def open_map(name: str):

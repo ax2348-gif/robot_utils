@@ -1,13 +1,6 @@
 # Pulsar ME450 on the workstation
 
-Run the receiver and the workstation proxy in separate terminals from the checkout.
-The receiver starts acquisition automatically. The proxy, node page and point cloud
-tool can each close without interrupting other subscribers. No lease or sudo is required.
-Use a Mac terminal with Local Network access. Stop any old direct viewer first.
-
-```sh
-PYTHONPATH=src .client/python -m robot_utils.nodes.lidar
-```
+Run the workstation proxy from a Mac terminal with Local Network access. Stop any standalone receiver first. The default configuration starts the receiver and LiDAR SLAM as child processes. Closing the page leaves acquisition active. Stopping the proxy shuts down both nodes. Save any temporary map extension first.
 
 ```sh
 ./client
@@ -15,7 +8,7 @@ PYTHONPATH=src .client/python -m robot_utils.nodes.lidar
 
 Use Python 3.12 with the frontend dependencies in place of .client/python if needed.
 The receiver uses the standard lidar Unix socket and 127.0.0.1 port 8192. In a custom
-.client/client.yaml add `{name: lidar, kind: loopback, port: 8192}` under client_nodes.
+.client/client.yaml add `{name: lidar, kind: loopback, managed: true, port: 8192}` under client_nodes.
 The proxy checks the upstream inventory for name conflicts. If the robot is offline,
 the [direct status page](http://127.0.0.1:8192/) still works.
 
@@ -24,7 +17,7 @@ the [direct status page](http://127.0.0.1:8192/) still works.
 - [Point cloud](http://127.0.0.1:8189/tools/point_cloud.html) renders locally in the browser.
   The only live input is the proxied cloud stream. Use one sweep when moving.
   The near cutoff is a display filter. Pausing or hiding the tab releases its subscription.
-- Ctrl-C in the receiver requests stream-off. Abrupt termination can leave transmission active.
+- Ctrl-C in the proxy requests stream-off. Abrupt termination can leave transmission active.
   Only run one receiver against this sensor, including across computers. A new handshake
   can redirect the stream. Startup leaves the scan profile unchanged.
 - Run with --fake to synthesize packets or --replay FILE to loop a raw recording.
