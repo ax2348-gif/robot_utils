@@ -79,3 +79,18 @@ On the 399 s office recording (20261221-010345-4e00bf67), fixed-reference replay
 Compare the relative estimator transform with the relative raw scan transform, averaging map-from-odom yaw and XY over nine adjacent scans at each endpoint to reduce registration noise. Start every fifth scan and use the first endpoint at least the requested duration later, within 80 ms. For intervals averaging over 0.12 m/s of path travel, median horizontal discrepancies were 7.8, 21.7 and 44.8 mm at 1, 4 and 10 seconds. Median absolute heading differences were 0.13, 0.42 and 1.04 degrees. Overlapping windows are correlated. Most straight drives had similar speeds, so these data cannot isolate a speed effect.
 
 Across six recordings, consecutive healthy estimator samples with under 0.1 micrometre of translation, under 0.01 rad/s of absolute rotation and under 30 ms between samples showed mean signed yaw rates of +0.081 to +0.114 degrees/s. The full office run accumulated about 43 degrees of disagreement. Retain a heading time term even when wheel translation stops. Recheck offsets across cold starts and temperatures before considering a bias model.
+
+## Near-floor evidence
+
+Run the parked benchmark from the checkout with PYTHONPATH=src. Use a fresh local path outside Git. The regions refer to the December mat setup. Check them again at any other pose. The capture contains potentially private spatial data.
+
+```sh
+.client/python benchmarks/lidar_slam/mats.py /tmp/parked-cloud.npz --capture
+.client/python benchmarks/lidar_slam/mats.py /tmp/parked-cloud.npz
+```
+
+The detector compares adjacent 100 mm deep strips in 100 mm lateral lanes every 25 mm forward. Each median needs seven returns. Two adjacent lanes must agree. Insufficient evidence remains NaN in the grid and counts as a miss in the hit totals. These criteria target broad steps and can miss cables or small isolated objects. Sweeps are stacked without motion compensation, so use only while parked.
+
+Over 220 consecutive sweeps, a 12 mm height difference detected the in-path mat in 209/219 two-sweep and 217/217 four-sweep windows. The left wheel line rose about 20–25 mm at 0.73 m from the base centre. The centreline crossed 12 mm only around 0.99 m. At an 8 mm threshold the synthetic 10 mm shift registered in 206/213 eight-sweep and 209/209 twelve-sweep windows. No paired detections occurred in the designated bare patch at these thresholds. Overlapping windows on a single scene are correlated. Synthetic offsets do not validate physical one-centimetre obstacles.
+
+Eight and twelve sweeps took 423 and 623 ms at p95 from first packet receipt to last decoded sweep. This excludes sensor transport before host receipt, visibility phase, decision and braking. Use rolling windows with estimator deskew and accumulated odometry compensation before testing in motion. Preserve unknown space and evidence age. Estimate nearby ground independently of the global map. Validate head IMU orientation and timing before using it to propagate tilt. Neither the benchmark nor the SLAM visualization drives any actuator.
