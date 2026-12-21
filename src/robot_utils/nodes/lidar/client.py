@@ -1,0 +1,23 @@
+"""Use LidarClient.for_instance("lidar") or pass a proxied URL to the constructor."""
+
+import numpy as np
+
+from ..common.client import NodeClient
+
+
+class LidarClient(NodeClient):
+    def clouds(self, *, every=False):
+        """Yield header, base-frame XYZI array and local receipt time."""
+        for h, payload, received in self.records("/stream", streams="cloud", every=every):
+            if h["type"] == "frame":
+                yield h, np.frombuffer(payload, "<f4").reshape(h["n"], 4), received
+
+    def record_packets(self, filename, seconds):
+        """Server ends the stream between records so the final packet group stays intact."""
+        params = dict(streams="packets", every=True, duration_s=seconds)
+        with self.http.stream("GET", "/stream", params=params, headers=self.headers, timeout=10) as r:
+            r.raise_for_status()
+            with open(filename, "wb") as out:
+                for chunk in r.iter_bytes():
+                    out.write(chunk)
+                return out.tell()

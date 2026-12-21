@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Point cloud</title>
+<meta name="description" content="Orbit the live LiDAR cloud, inspect floor height or aim the return intensity camera.">
+<link rel="stylesheet" href="../common/ui.css">
+<script src="../themes/theme.js"></script>
+<style>
+*{box-sizing:border-box}h2,h3,p{margin:0}a{color:var(--signal)}
+.ru-wrap{max-width:1640px}.ru-head{margin-bottom:12px}
+.ru-body{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:12px}
+#scene{background:#0b1420;position:relative;border:1px solid var(--rule);border-radius:var(--radius);overflow:hidden;height:clamp(420px,78vh,1000px)}
+canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}#read,#hud{pointer-events:none;position:absolute;left:12px;color:#e2eeff;background:#0b1420d9;border-radius:4px;padding:5px 8px;font:12px var(--mono)}
+#read{bottom:12px}#hud{top:12px}
+.ru-card{margin:0 0 12px}label{display:block;margin:14px 0 4px}
+select,input[type=range]{width:100%;accent-color:var(--signal)}select{font:inherit;color:var(--ink);padding:6px;background:var(--ground);border:1px solid var(--rule);border-radius:var(--radius)}
+button[aria-pressed=true]{border-color:var(--signal);color:var(--signal);background:var(--signal-bg)}
+output{float:right;font:13px var(--mono)}hr{border:0;border-top:1px solid var(--rule);margin:14px 0}
+#scale{height:7px;border-radius:5px;margin-top:12px}.ru-muted{font-size:13px}
+@media(max-width:780px){.ru-body{grid-template-columns:1fr}#scene{height:55vh;min-height:300px}.ru-wrap{padding:9px}}
+</style></head>
+<body data-page="point_cloud"><main class="ru-wrap">
+<header class="ru-row ru-head"><div class="ru-row"><h2>Point cloud</h2><span id="status" class="ru-pill">Connecting</span></div>
+<div class="ru-row"><a href="../nodes/lidar/">LiDAR node</a><button class="ru" id="pause">Pause</button><button class="ru" id="reset">Reset view</button></div></header>
+<div class="ru-body"><section id="scene" data-panel="cloud" data-role="view">
+<canvas id="canvas" tabindex="0" aria-label="Live LiDAR view. Drag or use arrow keys to turn. Scroll to zoom."></canvas>
+<div id="hud">Waiting for the LiDAR node…</div><div id="read">Hover over a return for base coordinates</div></section>
+<aside class="ru-side">
+<section class="ru-card" data-panel="view" data-role="control"><div class="ru-row">
+<button class="ru" id="orbit">Orbit</button><button class="ru" id="top">Top</button><button class="ru" id="eye">Pinhole</button></div>
+<label for="color">Colour by</label><select id="color"><option value="height">Height</option><option value="strength">Return intensity</option><option value="range">Range</option></select>
+<div id="scale"></div><div class="ru-row ru-spread ru-muted"><span id="low"></span><span id="high"></span></div><hr>
+<label for="yaw">Yaw <output id="yv"></output></label><input id="yaw" type="range" min="-180" max="180" value="25">
+<label for="tilt">Elevation <output id="tv"></output></label><input id="tilt" type="range" min="-85" max="90" value="34">
+<label for="zoom"><span id="lens">View width</span> <output id="zv"></output></label><input id="zoom" type="range" min="1" max="24" step=".1" value="8">
+<label for="count">Sweeps <output id="cv"></output></label><input id="count" type="range" min="1" max="16" value="5">
+<label for="near">Hide near returns <output id="nv"></output></label><input id="near" type="range" min="0" max="3" step=".05" value="0">
+</section>
+<section class="ru-card" data-panel="reference" data-role="config">
+<b>Nominal base frame</b><p class="ru-muted" id="guide"></p><hr>
+<p class="ru-muted">Drag to rotate, scroll to zoom. Shift-drag to pan in orbit or top view. Multiple sweeps assume a stationary robot.</p></section>
+</aside></div></main><script src="../common/ui.js"></script>
+<script>
+const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d'),rad=Math.PI/180;
+const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
+let view='orbit',frames=[],paused=false,last=0,dirty=true,controller,drag,mouse,pan=[0,0],pose;
+const palettes={height:['#4058ae','#269fde','#46dfbc','#f3dc72','#ff7155'],range:['#ffe582','#5aefc4','#42acda','#5967c6'],strength:['#27384f','#bdccdc','#ffffff']};
+let lut;
+function controls(){
+  const eye=view==='eye',colors=palettes[$('color').value];
+  $('scale').style.background='linear-gradient(to right,'+colors.join(',')+')';
+  [$('low').textContent,$('high').textContent]=({height:['0 m','2 m'],range:['0 m','8 m'],strength:['Weak','Strong']})[$('color').value];
+  lut=Array.from({length:256},(_,i)=>{
+    const f=i/255*(colors.length-1),j=Math.min(colors.length-2,Math.floor(f));
+    const a=parseInt(colors[j].slice(1),16),b=parseInt(colors[j+1].slice(1),16);
+    const mix=k=>Math.round(((a>>k)&255)*(1-f+j)+((b>>k)&255)*(f-j));
+    return 0xff000000|(mix(0)<<16)|(mix(8)<<8)|mix(16);
+  });
+  for(const k of ['orbit','top','eye'])$(k).setAttribute('aria-pressed',k===view);
+  $('yv').textContent=$('yaw').value+'°';$('tv').textContent=$('tilt').value+'°';
+  $('zv').textContent=$('zoom').value+(eye?'°':' m');$('cv').textContent=$('count').value;
+  $('nv').textContent=Number($('near').value).toFixed(2)+' m';
+  $('guide').textContent=eye?'Forward at 0° yaw, negative elevation looks down.':'Grid 1 m · red +X forward, green +Y left, blue +Z up.';
+  dirty=true;
+}
+function preset(v){
+  view=v;pan=[0,0];const eye=v==='eye';
+  $('yaw').value=v==='orbit'?25:0;$('tilt').value=eye?-52:v==='top'?90:34;
+  Object.assign($('zoom'),{min:eye?15:1,max:eye?95:24,step:eye?1:.1,value:eye?60:8});
+  $('lens').textContent=eye?'Vertical FOV':'View width';
+  $('color').value=eye?'strength':'height';controls();
+}
+for(const v of ['orbit','top','eye'])$(v).onclick=()=>preset(v);
+$('reset').onclick=()=>preset(view);
+document.querySelectorAll('input,select').forEach(el=>el.oninput=controls);
+function steer(dx,dy){
+  $('yaw').value=((+$('yaw').value+dx+540)%360)-180;
+  $('tilt').value=+$('tilt').value+dy;
+  if(view==='top'&&+$('tilt').value!==90)view='orbit';
+  controls();
+}
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY]};
+canvas.onpointerup=canvas.onlostpointercapture=()=>drag=null;
+canvas.onpointermove=e=>{
+  mouse=[e.offsetX,e.offsetY];dirty=true;if(!drag)return;
+  const dx=e.clientX-drag[0],dy=e.clientY-drag[1];drag=[e.clientX,e.clientY];
+  if(e.shiftKey&&view!=='eye'){pan[0]+=dx;pan[1]+=dy}else steer(dx*.35,dy*.35);
+};
+canvas.onwheel=e=>{e.preventDefault();$('zoom').value=+$('zoom').value*Math.exp(e.deltaY*.001);controls()};
+canvas.onkeydown=e=>{const v={ArrowLeft:[-3,0],ArrowRight:[3,0],ArrowUp:[0,3],ArrowDown:[0,-3]}[e.key];if(v){e.preventDefault();steer(...v)}};
+let img,pixels,zbuf;
+function draw(){
+  const w=canvas.clientWidth,h=canvas.clientHeight;
+  if(!w||!h)return;
+  if(!img||w!==canvas.width||h!==canvas.height){
+    canvas.width=w;canvas.height=h;img=ctx.createImageData(w,h);
+    pixels=new Uint32Array(img.data.buffer);zbuf=new Float32Array(w*h);
+  }
+  pixels.fill(0xff20140b);zbuf.fill(Infinity);
+  const eye=view==='eye',a=-$('yaw').value*rad,b=$('tilt').value*rad;
+  const ca=Math.cos(a),sa=Math.sin(a),cb=Math.cos(b),sb=Math.sin(b);
+  const [ox,oy,oz]=eye&&pose?pose.translation_m:[0,0,0],cx=w/2+pan[0],cy=h/2+pan[1];
+  const scale=eye?h/(2*Math.tan($('zoom').value*rad/2)):w/$('zoom').value;
+  const near2=$('near').value**2,color=$('color').value;
+  let closest=100,hit=null,n=0;
+  const origin=pose?.translation_m||[0,0,0];
+  for(const f of frames.slice(-Number($('count').value))){
+    for(let i=0;i<f.length;i+=4){
+      const x=f[i]-ox,y=f[i+1]-oy,z=f[i+2]-oz;
+      const r2=(f[i]-origin[0])**2+(f[i+1]-origin[1])**2+(f[i+2]-origin[2])**2;
+      if(r2<near2)continue;
+      const u=x*ca+y*sa,d=cb*u+(eye?sb:-sb)*z;
+      if(eye&&d<.02)continue;
+      const k=eye?scale/d:scale;
+      const px=Math.floor(cx+k*(x*sa-y*ca)),py=Math.floor(cy-k*(cb*z+(eye?-sb:sb)*u));
+      if(px<0||py<0||px>=w-1||py>=h-1)continue;
+      const j=py*w+px;if(zbuf[j]<d)continue;
+      const c=lut[clamp(Math.round(color==='height'?f[i+2]*127.5:color==='range'?Math.sqrt(r2)*32:f[i+3]),0,255)];
+      zbuf[j]=d;pixels[j]=pixels[j+1]=pixels[j+w]=pixels[j+w+1]=c;n++;
+      if(mouse){const ds=(px-mouse[0])**2+(py-mouse[1])**2;if(ds<closest){closest=ds;hit=[f[i],f[i+1],f[i+2],Math.sqrt(r2)]}}
+    }
+  }
+  ctx.putImageData(img,0,0);
+  if(!eye){
+    function line(p,q,color,width=1){
+      ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=width;
+      for(const [x,y,z] of [p,q])ctx.lineTo(cx+scale*(x*sa-y*ca),cy-scale*(cb*z+sb*(x*ca+y*sa)));
+      ctx.stroke();
+    }
+    for(let i=-12;i<=12;i++){line([-12,i,0],[12,i,0],'#9bb7db29');line([i,-12,0],[i,12,0],'#9bb7db29')}
+    line([0,0,0],[.6,0,0],'#ff7155',3);line([0,0,0],[0,.6,0],'#46dfbc',3);line([0,0,0],[0,0,.6],'#559cff',3);
+  }
+  $('read').textContent=hit?hit.map((v,i)=>['X','Y','Z','Range'][i]+' '+v.toFixed(2)+' m').join('  '):'Hover over a return for base coordinates';
+  if(frames.length)$('hud').textContent=n.toLocaleString()+' projected · '+Math.min(frames.length,+$('count').value)+' sweeps · '+mode;
+}
+let mode='',seq=0;
+function connect(){
+  controller?.abort();
+  if(document.hidden||paused)return;
+  controller=new AbortController();
+  RU.stream('../nodes/lidar/stream?streams=cloud',(h,p)=>{
+    if(h.type!=='frame'||h.stream!=='cloud'||p.length!==h.n*16)return;
+    if(h.seq!==seq+1||performance.now()-last>500)frames=[];
+    seq=h.seq;last=performance.now();mode=h.mode;pose=h.pose;
+    frames.push(new Float32Array(p.slice().buffer));if(frames.length>16)frames.shift();dirty=true;
+  },{signal:controller.signal});
+}
+$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Resume':'Pause';connect()};
+document.addEventListener('visibilitychange',connect);
+new ResizeObserver(()=>dirty=true).observe(canvas);
+function tick(){
+  const fresh=last&&performance.now()-last<600;
+  const state=paused?'Paused':fresh?'Live':last?'Stale':'Waiting';
+  if($('status').textContent!==state){$('status').textContent=state;$('status').className='ru-pill '+(state==='Live'?'ru-ok':'ru-warn')}
+  if(dirty){draw();dirty=false}requestAnimationFrame(tick);
+}
+preset('orbit');connect();tick();
+</script></body></html>

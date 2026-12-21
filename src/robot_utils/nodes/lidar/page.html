@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LiDAR · Pulsar ME450</title>
+<link rel="stylesheet" href="common/ui.css">
+<script src="../../themes/theme.js"></script>
+<style>
+*{box-sizing:border-box}a{color:var(--signal)}h2,h3,p,dl{margin:0}h3{font-size:15px}
+.ru-head{margin:0 0 16px}.ru-body{display:grid;grid-template-columns:1.6fr 1fr;gap:12px}
+.ru-card{margin:0}dl{display:grid;grid-template-columns:1fr auto;gap:7px;margin-top:12px}
+dd{margin:0;text-align:right;font:13px var(--mono);overflow-wrap:anywhere}
+dt,small{color:var(--muted)}p{margin:8px 0 0}#events{max-height:190px;overflow:auto}
+#events div{display:flex;gap:12px;padding:6px 0;border-bottom:1px solid var(--rule)}
+time{white-space:nowrap;color:var(--muted)}.wide{grid-column:1/-1}
+#err{overflow-wrap:anywhere}.values{display:flex;gap:28px;margin:14px 0;flex-wrap:wrap}
+strong{display:block;font:23px var(--mono)}canvas{display:block;width:100%;height:110px}
+@media(max-width:720px){.ru-body{grid-template-columns:1fr}.values{gap:15px}}
+</style></head>
+<body data-page="lidar"><div id="band"></div><main class="ru-wrap">
+<header class="ru-row ru-head"><div class="ru-row"><h2>LiDAR</h2><span class="ru-pill" id="state">Connecting</span>
+<span id="mode" class="ru-muted"></span></div><nav class="ru-row"><!-- tool --><a href="docs">API docs</a></nav></header>
+<div class="ru-body">
+<section class="ru-card" data-panel="receiver" data-role="telemetry">
+<div class="ru-row ru-spread"><h3>Acquisition</h3><small>Complete sweeps · last 60 s</small></div>
+<div class="values"><div><small>Sweep rate</small><strong id="hz">—</strong></div>
+<div><small>Latest age</small><strong id="age">—</strong></div><div><small>Complete</small><strong id="count">—</strong></div></div>
+<canvas id="rate" aria-label="Complete sweep rate in Hz"></canvas><p class="ru-err" id="err"></p></section>
+<section class="ru-card" data-panel="link" data-role="telemetry"><h3>Transport</h3>
+<dl><dt>Source</dt><dd id="address">—</dd><dt>Stream clients</dt><dd id="clients">—</dd><dt>Packets</dt><dd id="packets">—</dd>
+<dt>Sequence breaks</dt><dd id="discontinuities">—</dd><dt>Partial groups</dt><dd id="partial">—</dd>
+<dt>Invalid packets</dt><dd id="invalid">—</dd><dt>Retries</dt><dd id="retries">—</dd></dl></section>
+<section class="ru-card" data-panel="mount" data-role="config"><div class="ru-row ru-spread">
+<h3>Base frame</h3><span class="ru-pill">Nominal</span></div>
+<p id="pose"></p><p class="ru-muted">Scout R9 · fixed mast and first-light floor fit. Distances in metres, with X forward, Y left and Z up from the floor.</p>
+<p><a href="extrinsics">Sensor transform</a></p></section>
+<section class="ru-card" data-panel="record" data-role="control"><h3>Raw data</h3>
+<p>Original UDP payloads and workstation receive times. Includes partial groups.</p>
+<p class="ru-row"><a href="stream?streams=packets&amp;every=true&amp;duration_s=10" download>Download 10 s</a>
+<a href="frame/packets" download="sweep.ru">Latest packet group</a></p></section>
+<section class="ru-card wide" data-panel="events" data-role="log"><h3>Events</h3><div id="events"></div></section>
+</div></main><script src="common/ui.js"></script>
+<script>
+const $=id=>document.getElementById(id),band=RU.stateBand($('band')),samples=[];
+function display(s){
+  band.update(s);
+  $('state').textContent=s.state;
+  $('state').className='ru-pill '+(s.state==='streaming'?'ru-ok':'ru-warn');
+  $('mode').textContent='Pulsar ME450 · '+s.mode;
+  $('hz').textContent=s.hz.toFixed(1)+' Hz';
+  $('age').textContent=s.age_s==null?'—':Math.round(s.age_s*1000)+' ms';
+  $('count').textContent=s.sweeps.toLocaleString();
+  $('address').textContent=s.address?s.address+':2401':s.mode;
+  for(const k of ['clients','packets','discontinuities','partial','invalid','retries'])$(k).textContent=s[k].toLocaleString();
+  $('err').textContent=s.error||'';
+  $('events').replaceChildren(...s.events.slice().reverse().map(e=>{
+    const row=document.createElement('div'),t=document.createElement('time');
+    t.textContent=new Date(e.wall*1000).toLocaleTimeString();
+    row.className='ru-ev-'+e.level;row.append(t,e.msg);return row;
+  }));
+  if(samples.length&&s.t<samples.at(-1)[0])samples.length=0;
+  samples.push([s.t,s.hz]);while(samples.length&&samples[0][0]<s.t-60)samples.shift();
+  const c=$('rate'),g=c.getContext('2d'),w=c.width=c.clientWidth*2;c.height=220;
+  g.font='21px monospace';g.lineWidth=2;
+  for(const v of [0,10,20]){
+    g.fillStyle=RU.token('--muted');g.fillText(v,0,204-v*9);
+    g.fillStyle=RU.token('--rule');g.fillRect(40,197-v*9,w-40,2);
+  }
+  g.strokeStyle=RU.token('--signal');g.lineWidth=4;g.beginPath();
+  for(const [t,h] of samples)g.lineTo(w-3-(s.t-t)*(w-43)/60,197-Math.min(21,h)*9);
+  g.stroke();g.fillStyle=g.strokeStyle;g.beginPath();g.arc(w-6,197-Math.min(21,s.hz)*9,6,0,2*Math.PI);g.fill();
+}
+RU.sse('events',display).onerror=()=>{$('state').textContent='Disconnected';$('state').className='ru-pill ru-err';$('age').textContent='—'};
+RU.api('extrinsics').then(p=>$('pose').textContent='Sensor origin  ·  '+p.translation_m.map((v,i)=>'XYZ'[i]+' '+v.toFixed(3)).join('   '));
+</script></body></html>

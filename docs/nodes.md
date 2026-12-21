@@ -7,6 +7,7 @@ origin: `http://<robot>/nodes/<instance>/` (Routing, below).
 
 | node (kind) | package | default instance → URL | actuated | guide |
 |---|---|---|---|---|
+| workstation LiDAR (Pulsar ME450) | `robot_utils.nodes.lidar` | `lidar` → `/nodes/lidar/` | no | [lidar_node.md](lidar_node.md) |
 | camera (Orbbec Gemini 336L + IMU) | `robot_utils.nodes.orbbec` | `camera` → `/nodes/camera/` | no | [orbbec_node.md](orbbec_node.md) |
 | swerve base | `robot_utils.nodes.swerve` | `swerve` → `/nodes/swerve/` | yes | [swerve_node.md](swerve_node.md) |
 | power (Pi UPS HAT: battery, input; remote shutdown; later main / aux batteries) | `robot_utils.nodes.power` | `power` → `/nodes/power/` | no (e-stops the others before powering off) | [power.md](power.md) |

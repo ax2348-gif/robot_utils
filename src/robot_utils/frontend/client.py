@@ -15,11 +15,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .node_overlays import check_api, create_agent_tools, extend_document, marker_schema
-from .app import load_page
-from .feeds import Streams
-from .recording import Recorder, Settings, create_recorder
+from .app import list_tools, load_page
 from .config import ConfigError, NodeEntry, load_config, validate_topology
+from .feeds import Streams
+from .node_overlays import check_api, create_agent_tools, extend_document, marker_schema
+from .recording import Recorder, Settings, create_recorder
 
 Name = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")]
 METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
@@ -402,6 +402,29 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
     @app.get("/api/nodes")
     async def registry(request: Request):
         return await discover(request)
+
+    # The workstation ships the browser tool even when the robot runs older code.
+    if isinstance(nodes.get("lidar"), Service):
+        tool = next(t for t in list_tools() if t["name"] == "point_cloud")
+
+        @app.get("/tools/point_cloud.html")
+        async def point_cloud():
+            return HTMLResponse(Path(__file__).with_name("tools").joinpath("point_cloud.html").read_text(),
+                                headers={"Cache-Control": "no-store"})
+
+        @app.get("/api/tools")
+        async def tools(request: Request):
+            url = _url(robot, b"/api/tools", request.scope["query_string"])
+            result = await _send(app.state.http, request, url)
+            if result.status_code != 200:
+                return _response(result)
+            try:
+                await result.aread()
+                data = result.json()
+                data["tools"] = [t for t in data["tools"] if t["name"] != tool["name"]] + [tool]
+                return JSONResponse(data, headers={"Cache-Control": "no-store"})
+            finally:
+                await result.aclose()
 
     # Only local names and overlay requests need an inventory. Remote control paths
     # never depend on discovery, a local service, a health probe or an overlay calculation.

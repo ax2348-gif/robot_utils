@@ -14,6 +14,10 @@ The launcher loads source from this checkout and uses .venv/bin/python, .client/
 
 The default upstream is http://botcore-desktop.local on the robot LAN. An explicit URL wins over ROBOT_UPSTREAM, then .client/upstream, then the default. No environment HTTP proxies or automatic retry over a relay. To select erid or Tailscale supply its origin explicitly. Use **Check link** on [the recorder](http://127.0.0.1:8189/nodes/recorder/) to verify the HTTP peer before a full-rate run. The address class alone cannot prove throughput or identify an interface. The original [/local/](http://127.0.0.1:8189/local/) alias also works offline, including playback when the robot registry is unavailable.
 
+## LiDAR
+
+The independent [ME450 node](lidar_node.md) runs on localhost port 8192. Start it separately. The Local tile opens acquisition status and raw downloads. Tools → Point cloud opens the browser viewer.
+
 ## Record and review
 
 Open **Nodes → Local → Recorder & playback**, give the task a label and choose a duration or manual stop. The default captures both arms, swerve, estimator and camera IMU. **Include head camera** explicitly adds the full MJPEG color stream. Check the shared space first. The preview uses the current shared feed. No recording starts on launch or on opening any page. Closing a tab leaves a session running. One session at a time belongs to the proxy and any local user can stop it. Check the stream rates and gap counters. Stopping flushes the standard collect files and saves timestamps, model and description. Review a saved run in [/nodes/recorder/browse/](http://127.0.0.1:8189/nodes/recorder/browse/) with the [episode browser](browse.md). Video export requires FFmpeg.

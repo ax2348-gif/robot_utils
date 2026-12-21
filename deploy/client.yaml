@@ -6,6 +6,7 @@ recording:
   reserve_mb: 2048
 # host_id: workstation  # defaults to the hostname, same for every frontend on this computer
 client_nodes:
+  - {name: lidar, kind: loopback, port: 8192}
   - {name: slam, kind: slam, atlas: ../.client/atlas}
   - name: hand_view
     kind: marker_overlay

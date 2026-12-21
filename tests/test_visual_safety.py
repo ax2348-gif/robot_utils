@@ -26,7 +26,7 @@ def page_html(f: str) -> str:
 
 LAYOUT_PAGES = {"nodes/swerve/page.py": "swerve", "nodes/pose_servo/page.py": "pose_servo",
                 "nodes/agent_interface/page.py": "agent_interface", "nodes/description/page.py": "description",
-                "nodes/estimator/page.py": "estimator", "nodes/perception3d/page.py": "perception3d",
+                "nodes/lidar/page.html": "lidar", "nodes/estimator/page.py": "estimator", "nodes/perception3d/page.py": "perception3d",
                 "nodes/orbbec/page.py": "camera", "nodes/power/page.py": "power", "nodes/arm/page.py": "arm",
                 "nodes/quest_teleop/page.py": "quest_teleop", "frontend/page.html": "landing",
                 "frontend/slam/page.html": "slam"}
