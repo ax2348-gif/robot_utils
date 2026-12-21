@@ -11,6 +11,7 @@ import numpy as np
 from ..common.protocol import RecordReader, RowsDecoder, iter_records
 from ..common.timesync import SyncSample, estimate_offset
 from ..lidar import codec
+from .tilt import FloorTrim, Tilt, level
 
 
 @dataclass
@@ -23,6 +24,7 @@ class Sweep:
     delay_ms: float
     seq: int
     epoch: int = 0
+    tilt_rad: tuple[float, float] | None = None
 
 
 def planar(x, y, yaw):
@@ -88,7 +90,7 @@ def odometry(records, decoder=None):
             yield (float(r.t), float(r.x), float(r.y), float(r.theta), int(r.reset_id), bool(r.odom_ok and r.imu_ok))
 
 
-def deskew(raw, h, blocks, poses, near, far):
+def deskew(raw, h, blocks, poses, near, far, tilt=None):
     """Interpolate at block firing times, warp returns into last block base axes."""
     arr = np.asarray(poses)
     if not np.isfinite(arr).all() or not np.all(arr[:, 5]) or np.ptp(arr[:, 4]):
@@ -107,6 +109,8 @@ def deskew(raw, h, blocks, poses, near, far):
     p = np.column_stack([np.cos(a) * np.cos(b) * d, np.sin(a) * np.cos(b) * d, np.sin(b) * d])
     pose = h["pose"]
     q = np.einsum("ij,kj->ki", np.asarray(pose["rotation"]), p) + pose["translation_m"]
+    if tilt is not None:
+        q = level(q, tilt[0][i], tilt[1][i])
     dx = x - x[-1]
     dy = y - y[-1]
     c, s = np.cos(yaw[-1]), np.sin(yaw[-1])
@@ -117,7 +121,9 @@ def deskew(raw, h, blocks, poses, near, far):
     return odom, q
 
 
-def sweeps(packets, estimator, stats, near=1.0, far=15.0):
+def sweeps(packets, estimator, stats, near=1.0, far=15.0, imu=None):
+    attitude = Tilt()
+    trim = FloorTrim()
     clock = Clock()
     buf = deque()
     source = odometry(estimator)
@@ -145,10 +151,35 @@ def sweeps(packets, estimator, stats, near=1.0, far=15.0):
             buf.append(row)
             while len(buf) > 2 and buf[1][0] <= ts[0]:
                 buf.popleft()
-        if buf[0][0] > ts[0] or (result := deskew(b, h, ts, buf, near, far)) is None:
+        tilt = None
+        if imu is not None:
+            first, end = buf[0], buf[-1]
+            duration = end[0] - first[0]
+            idle = (
+                duration > 0
+                and np.hypot(end[1] - first[1], end[2] - first[2]) < 0.005 * duration
+                and abs(end[3] - first[3]) < 0.015 * duration
+            )
+            tilt = attitude.read(imu, ts - h["recording_sync"]["offset"], idle)
+            if tilt is None:
+                stats["imu_unavailable"] += 1
+                continue
+            tilt = (tilt[0] + trim.bias[0], tilt[1] + trim.bias[1])
+        if buf[0][0] > ts[0] or (result := deskew(b, h, ts, buf, near, far, tilt)) is None:
             stats["unbracketed"] += 1
             continue
-        yield Sweep(float(ts[-1]), *result, repairs, uncertainty, delay, h["seq"], epoch)
+        if tilt is not None:
+            trim.observe(result[1], (tilt[0][-1], tilt[1][-1]))
+        yield Sweep(
+            float(ts[-1]),
+            *result,
+            repairs,
+            uncertainty,
+            delay,
+            h["seq"],
+            epoch,
+            tuple(float(v[-1]) for v in tilt) if tilt is not None else None,
+        )
 
 
 def records(path, key):
@@ -160,11 +191,13 @@ def records(path, key):
             yield from iter_records(f)
 
 
-def replay(path, stats, **kw):
+def replay(path, stats, require_tilt=None, **kw):
+    if require_tilt or (require_tilt is None and next(path.glob("lidar.imu.*.bin"), None)):
+        kw["imu"] = records(path, "lidar.imu")
     return sweeps(records(path, "lidar.packets"), records(path, "estimator"), stats, **kw)
 
 
-def paired(url, stop, stats, motion=None, **kw):
+def paired(url, stop, stats, motion=None, require_tilt=True, **kw):
     """Both inputs via the workstation proxy. Bound latency and avoid hardware control."""
     from queue import Empty, Queue
 
@@ -240,6 +273,10 @@ def paired(url, stop, stats, motion=None, **kw):
         return estimate_offset(samples).as_dict()
 
     with httpx.Client(timeout=3, trust_env=False) as c:
+        if require_tilt:
+            imu_state = c.get(url + "/lidar/imu/state").raise_for_status().json()
+            if imu_state.get("rate_hz") != 100:
+                raise ValueError("Head tilt requires the 100 Hz LiDAR IMU")
         first = sync(c)
         if motion is not None:
             motion.sync(first["offset"])
@@ -273,7 +310,12 @@ def paired(url, stop, stats, motion=None, **kw):
                     yield dict(h, recording_sync=clock), b
 
         pq, eq = Queue(4), Queue(600)
-        for route, q in [("/lidar/stream?streams=packets&every=true", pq), ("/estimator/stream?batch_ms=0", eq)]:
+        routes = [("/lidar/stream?streams=packets&every=true", pq), ("/estimator/stream?batch_ms=0", eq)]
+        if require_tilt:
+            iq = Queue(600)
+            routes.append(("/lidar/imu/stream?batch_ms=10", iq))
+            kw["imu"] = drain(iq)
+        for route, q in routes:
             threading.Thread(target=reader, args=(route, q), daemon=True).start()
         try:
             yield from sweeps(stamped(), drain(eq), stats, **kw)

@@ -25,11 +25,29 @@ Select a finished recording or live. New starts at identity by default. Localize
 
 ## Data contract
 
-Record LiDAR packets and LiDAR IMU with the workstation recorder. Estimator, swerve and chest IMU are automatic here. Include color for [offline RGB projection](lidar_color.md). Keep session.json, description, all rotated files and gap logs. The prototype uses estimator x, y and theta directly. Swerve and chest gyro already contribute there. Head IMU is archived for future work. Check docs/lidar_imu.md before interpreting older gyro units.
+Record LiDAR packets and LiDAR IMU with the workstation recorder. Estimator, swerve and chest IMU are automatic here. Include color for [offline RGB projection](lidar_color.md). Keep session.json, description, all rotated files and gap logs. The prototype uses estimator x, y and theta directly. Swerve and chest gyro already contribute there. Head IMU supplies block-level tilt correction. Check docs/lidar_imu.md before interpreting older gyro units.
 
 Mode 4 ME450 at 20 Hz only. Recover the 32-bit microsecond phase with a median fit to 60 blocks at 632.2 microsecond spacing. Some stamps shift for several consecutive blocks while the IMU runs. A five-second minimum receive offset estimates clock phase on the Mac. Apply recorded robot clock offsets, or query estimator/time live. Clock uncertainty in the UI describes the Mac to robot exchange only. One-way sensor latency, within-block timing and mechanical flex remain uncalibrated. Interpolate continuous estimator samples and warp each block to the last block's base frame. Partial sweeps and unbracketed, unhealthy or discontinuous estimator windows are excluded. Resets and major timing anomalies abort the run.
 
 Range is slant distance from the LiDAR. Default 1–15 m before registration. The optional .flags file is a NumPy archive indexed by seq and flags[sweep, block, slot]. Mask with 7 to get 0 invalid, 1 below 1 m, 2 from 1 to below 1.5 m, 3 from 1.5 to below 2 m, 4 at least 2 m. Bit 8 marks side rays where absolute lateral exceeds absolute forward direction in base coordinates. Proximity is a review cue only. These masks do not identify humans or change the recording.
+
+## Head tilt and wheel slip
+
+Live SLAM and local obstacle processing require the ME450 IMU at 100 Hz. The estimator provides planar motion. The IMU provides roll and pitch at each firing block. On this fixed mast, stationary specific force averaged about (-4.69, -0.05, 8.46) m/s². The horizontal axes were checked against translation on the December office run. This empirical alignment is specific to the installation. Recheck it if the bracket moves.
+
+The attitude estimate integrates angular velocity using the 100 Hz frame count and a recent lower envelope of host receipts. Accelerometer updates are strongest at rest. Gaps reset the attitude history and sweeps without coverage are skipped. A broad floor patch corrects slow alignment error on following sweeps. The floor fit is bounded and freezes at high tilt. The prototype assumes level indoor floors. A ramp, unusual mounting, wheel lift or sustained acceleration can bias the estimate. The system does not estimate vertical suspension travel.
+
+The nominal roll is −0.56° and nominal pitch is zero. December office replay showed 1.08° maximum deviation. Above a provisional 1.5° deviation and for 300 ms afterwards, the tracker adds displacement and yaw variance and defers ordinary keyframe insertion. Scan acceptance thresholds remain unchanged. State includes tilt_rad in roll, pitch order, tilt_error_rad and slip_risk. A false slip_risk flag does not rule out wheel slip. This affects workstation fusion only. It never commands motion or corrects the robot estimator. Existing camera consistency, controller and reflex limits still apply independently.
+
+Replay uses IMU records when present. Old recordings with no IMU stream remain planar and report null tilt. The December unversioned IMU recordings use degrees/s. The current receiver marks SI samples with its version. Use the Python replay option require_tilt=False only for comparisons.
+
+Run the offline injection benchmark with the matching recording and protected core from the same frame.
+
+```sh
+PYTHONPATH=src:.client/slam-deps .client/python benchmarks/lidar_slam/bump.py SESSION_DIRECTORY CORE.npz
+```
+
+It compares against the unperturbed trajectory, with an injected pitch change around the front axle, synthetic gyro and gravity, and a persistent odometry offset. It does not simulate contact dynamics, masking, within-sweep distortion, impact vibration or new visibility. The 5° / 80 mm case lost tracking without leveling. With leveling alone the peak discrepancy was 65 mm, with tilt-dependent uncertainty 24 mm. The 120 mm slip-only case peaked at 97 mm either way. Those results characterize one short segment and cannot establish traversability.
 
 ## Estimation and outputs
 

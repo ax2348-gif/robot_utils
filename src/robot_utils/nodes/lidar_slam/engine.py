@@ -7,6 +7,7 @@ import numpy as np
 import small_gicp as sg
 
 from .inputs import planar
+from .tilt import slip_risk, tilt_error
 
 
 def warp(t, p):
@@ -106,6 +107,9 @@ class Mapper:
         self.covariance = np.diag(SCAN_SIGMA**2)
         self.loops = 0
         self.last_loop = -10
+        self.slip_until = -np.inf
+        self.slip_risk = False
+        self.tilt_error = None
         self.misses = 0
         self.pose = np.eye(4) if seed is None else seed
         self.seed = seed
@@ -276,7 +280,7 @@ class Mapper:
             np.linalg.norm(t[:3, 3] - self.poses[i][:3, 3]) > 0.45 or angle(delta(self.poses[i], t)) > 0.55
             for i in ids[:10]
         )
-        if novel and self.confirmations >= 3 and self.overlap >= 0.65:
+        if novel and not self.slip_risk and self.confirmations >= 3 and self.overlap >= 0.65:
             t = self.insert(s, source, t)
             self.link_previous = True
             ids = self.nearest(t)
@@ -288,6 +292,12 @@ class Mapper:
         return t
 
     def step(self, s):
+        # Office replay on this mast. Nominal roll includes the residual
+        # mounting offset in the floor-aligned LiDAR frame.
+        self.tilt_error = None if s.tilt_rad is None else tilt_error(s.tilt_rad)
+        if s.tilt_rad is not None and slip_risk(s.tilt_rad):
+            self.slip_until = s.t + 0.30
+        self.slip_risk = s.t <= self.slip_until
         if self.auto and s.t < self.retry_at:
             return False
         if len(s.points) < 300:
@@ -323,6 +333,12 @@ class Mapper:
         if self.last_odom is not None:
             movement = delta(self.last_odom, s.odom)
             variance = motion_variance(s.t - self.last_t, np.linalg.norm(movement[:2, 3]), angle(movement))
+            if self.slip_risk:
+                # Extra displacement uncertainty, largest on translation.
+                # Leave scan acceptance and the estimator itself unchanged.
+                scale = min(0.2, s.t - self.last_t) / 0.05
+                variance[3:5] += 0.015**2 * scale
+                variance[2] += 0.002**2 * scale
             self.key_variance += variance
             self.key_elapsed += s.t - self.last_t
             fused, covariance = track(self.pose, self.covariance, movement, variance, t)
@@ -345,6 +361,8 @@ class Mapper:
                 self.target = self.submap(self.nearest(t)[:6])
                 self.center = t[:3, 3]
                 self.origin = t
+        elif self.slip_risk and self.last_odom is not None:
+            pass  # Keep tracking but avoid a tilted keyframe.
         elif (
             self.last_odom is None
             or np.linalg.norm(t[:3, 3] - self.poses[-1][:3, 3]) > 0.24

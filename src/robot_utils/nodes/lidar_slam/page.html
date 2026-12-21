@@ -231,7 +231,7 @@ async function poll(){
  if(s.error)$('error').textContent=s.error;
  corePoints=s.core_points;
  $('metrics').replaceChildren();
- for(const [k,v] of Object.entries({'Accepted':s.accepted,'Processing Hz':s.hz,'Keyframes':s.keyframes,'Loop factors':s.loops,'Inliers':s.overlap?Math.round(s.overlap*100)+'%':'—','Rejected':s.rejected||0,'Superseded':s.skipped||0,'No odometry':s.unbracketed||0,'Partial':s.partial||0,'Max gap (ms)':s.max_gap_ms,'Clock ± ms':s.sync_ms})){
+ for(const [k,v] of Object.entries({'Accepted':s.accepted,'Processing Hz':s.hz,'Keyframes':s.keyframes,'Loop factors':s.loops,'Inliers':s.overlap?Math.round(s.overlap*100)+'%':'—','Rejected':s.rejected||0,'Superseded':s.skipped||0,'No odometry':s.unbracketed||0,'Partial':s.partial||0,'Max gap (ms)':s.max_gap_ms,'Clock ± ms':s.sync_ms,'Head roll / pitch':s.tilt_rad?.map(v=>(v*180/Math.PI).toFixed(2)+'°').join(' / '),'Odometry':s.slip_risk?'Reduced weight':s.tilt_rad?'Nominal':'No tilt data'})){
  for(const [tag,text] of [['dt',k],['dd',v??'—']]){const el=document.createElement(tag);el.textContent=text;$('metrics').append(el)}}
 
  const changed=rev!==s.revision;if(changed){xyz=new Float32Array(await (await fetch('points')).arrayBuffer());rev=s.revision}

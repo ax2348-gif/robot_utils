@@ -183,6 +183,10 @@ class Runner:
                         "localized": False,
                         "pose": None,
                         "map_from_odom": None,
+                        "tilt_rad": s.tilt_rad,
+                        "tilt_error_rad": m.tilt_error,
+                        "slip_risk": m.slip_risk,
+                        "scan_pose": None,
                         "reason": m.reason,
                     }
                     continue
@@ -214,6 +218,9 @@ class Runner:
                     epoch=s.epoch,
                     pose=m.pose.tolist(),
                     scan_pose=m.raw_match.tolist(),
+                    tilt_rad=s.tilt_rad,
+                    tilt_error_rad=m.tilt_error,
+                    slip_risk=m.slip_risk,
                     map_from_odom=None if m.auto and m.confirmations < 3 else (m.pose @ np.linalg.inv(s.odom)).tolist(),
                     keyframes=len(m.poses),
                     loops=m.loops,
@@ -328,6 +335,7 @@ def create_app(root=Path(".client"), proxy="http://127.0.0.1:8189", autostart=Fa
             t=solved.get("t"),
             pose=solved.get("pose"),
             live=estimate,
+            slip_risk=status.get("slip_risk"),
             sent=time.monotonic(),
             revision=node.revision,
             count=len(node.track),
