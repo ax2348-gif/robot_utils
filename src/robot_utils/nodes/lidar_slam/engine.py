@@ -56,6 +56,33 @@ def noise(rot, pos):
     return g.noiseModel.Diagonal.Sigmas(np.array([rot] * 3 + [pos] * 3))
 
 
+# Pose3 tangent order is roll, pitch, yaw, x, y, z. Planar wheel/IMU
+# odometry does not measure height or tilt. Variances add along the path.
+def motion_variance(dt, travel, turn):
+    xy = 0.001**2 * dt + 0.022**2 * travel + 0.006**2 * turn
+    # Allow for the observed ~0.1 deg/s stationary heading drift.
+    # This is an uncertainty allowance, not a calibrated bias correction.
+    yaw = 0.002**2 * dt + 0.006**2 * travel + 0.008**2 * turn
+    return np.array([0.03**2, 0.03**2, yaw, xy, xy, 0.08**2])
+
+
+SCAN_SIGMA = np.array([0.008] * 3 + [0.018] * 3)
+
+
+def track(previous, covariance, odom, variance, scan):
+    """One-step fixed-lag graph. Marginalize the old pose after each solve."""
+    factors = g.NonlinearFactorGraph()
+    values = g.Values()
+    values.insert(0, g.Pose3(previous))
+    values.insert(1, g.Pose3(previous @ odom))
+    factors.add(g.PriorFactorPose3(0, g.Pose3(previous), g.noiseModel.Gaussian.Covariance(covariance)))
+    factors.add(g.BetweenFactorPose3(0, 1, g.Pose3(odom), g.noiseModel.Diagonal.Variances(variance)))
+    robust = g.noiseModel.Robust.Create(g.noiseModel.mEstimator.Huber.Create(2.5), noise(0.008, 0.018))
+    factors.add(g.PriorFactorPose3(1, g.Pose3(scan), robust))
+    result = g.LevenbergMarquardtOptimizer(factors, values).optimize()
+    return result.atPose3(1).matrix(), g.Marginals(factors, result).marginalCovariance(1)
+
+
 class Unlocalized(ValueError):
     """No unique match to reference geometry."""
 
@@ -74,6 +101,9 @@ class Mapper:
         self.graph = g.ISAM2()
         self.target = None
         self.last_odom = None
+        self.key_variance = np.zeros(6)
+        self.key_elapsed = 0.0
+        self.covariance = np.diag(SCAN_SIGMA**2)
         self.loops = 0
         self.last_loop = -10
         self.misses = 0
@@ -145,6 +175,10 @@ class Mapper:
             if t is None:
                 continue
             t, score = match(target, source, t, 0.11)
+            if t is None and self.seed is not None:
+                # Refinement can report nonconvergence at an exact optimum.
+                # Require the same tight registration directly from the supplied seed.
+                t, score = match(target, source, guess, 0.11)
             if t is not None and score > 0.65:
                 candidates.append((score, t))
         if not candidates:
@@ -178,7 +212,9 @@ class Mapper:
             j = self.anchor if i == self.loaded or (self.auto and not self.link_previous) else i - 1
             edge(j, delta(self.poses[j], t), noise(0.008, 0.018))
             if i > self.loaded and (not self.auto or self.link_previous):
-                edge(j, delta(self.key_odom, s.odom), noise(0.045, 0.08))
+                key_noise = self.key_variance.copy()
+                key_noise[2] += (0.002 * self.key_elapsed) ** 2
+                edge(j, delta(self.key_odom, s.odom), g.noiseModel.Diagonal.Variances(key_noise))
         # Verify an independent, temporally separated submap.
         loop = False
         if i >= self.loaded + 4 and i - self.last_loop >= 4:
@@ -204,6 +240,8 @@ class Mapper:
         self.poses = [estimate.atPose3(k).matrix() for k in range(i + 1)]
         self.scans.append(source.points()[:, :3].astype("f4"))
         self.key_odom = s.odom
+        self.key_variance = np.zeros(6)
+        self.key_elapsed = 0.0
         if not self.auto:
             self.target = self.submap(range(max(self.loaded, i - 4), i + 1))
         return self.poses[-1]
@@ -211,6 +249,9 @@ class Mapper:
     def search(self, s, reason):
         self.reason = reason
         self.last_odom = None
+        self.key_variance = np.zeros(6)
+        self.key_elapsed = 0.0
+        self.covariance = np.diag(SCAN_SIGMA**2)
         self.target = None
         self.seed = None
         self.confirmations = 0
@@ -278,6 +319,18 @@ class Mapper:
                         return self.search(s, "Tracking lost")
                     raise ValueError("Tracking lost. Restart from a pose seed.")
                 return False
+        self.raw_match = t
+        if self.last_odom is not None:
+            movement = delta(self.last_odom, s.odom)
+            variance = motion_variance(s.t - self.last_t, np.linalg.norm(movement[:2, 3]), angle(movement))
+            self.key_variance += variance
+            self.key_elapsed += s.t - self.last_t
+            fused, covariance = track(self.pose, self.covariance, movement, variance, t)
+        else:
+            fused, covariance = t, np.diag(SCAN_SIGMA**2)
+        # Hand the sparse graph raw scan observations, never a posterior
+        # that already contains the same wheel/IMU measurement.
+        before = len(self.poses)
         self.misses = 0
         if self.auto:
             updated = self.working(s, source, t)
@@ -298,6 +351,13 @@ class Mapper:
             or angle(delta(t, self.poses[-1])) > 0.16
         ):
             t = self.insert(s, source, t)
+        if len(self.poses) == before:
+            t = fused
+            self.covariance = covariance
+        else:
+            # Re-anchor after graph insertion, including any loop correction.
+            self.covariance = np.diag(SCAN_SIGMA**2)
         self.pose = t
+        self.last_t = s.t
         self.last_odom = s.odom
         return True

@@ -213,6 +213,7 @@ class Runner:
                     seq=s.seq,
                     epoch=s.epoch,
                     pose=m.pose.tolist(),
+                    scan_pose=m.raw_match.tolist(),
                     map_from_odom=None if m.auto and m.confirmations < 3 else (m.pose @ np.linalg.inv(s.odom)).tolist(),
                     keyframes=len(m.poses),
                     loops=m.loops,

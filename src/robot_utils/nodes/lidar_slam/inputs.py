@@ -211,7 +211,7 @@ def paired(url, stop, stats, motion=None, **kw):
                                 pass
                         q.put_nowait((h, b))
         except Exception as exc:
-            errors.append(str(exc))
+            errors.append(f"{route}: {exc}")
         finally:
             ends.set()
 
@@ -237,22 +237,40 @@ def paired(url, stop, stats, motion=None, **kw):
             a = time.monotonic()
             v = c.get(url + "/estimator/time").raise_for_status().json()["mono"]
             samples.append(SyncSample(a, v, time.monotonic()))
-        result = estimate_offset(samples).as_dict()
-        if motion is not None:
-            motion.sync(result["offset"])
-        return result
+        return estimate_offset(samples).as_dict()
 
     with httpx.Client(timeout=3, trust_env=False) as c:
         first = sync(c)
+        if motion is not None:
+            motion.sync(first["offset"])
 
         def stamped():
+            # Never block acquisition on a burst of six HTTP requests.
+            from concurrent.futures import ThreadPoolExecutor
+
             clock = first
-            for h, b in drain(pq):
-                if time.monotonic() - clock["t_client"] > 30:
-                    clock = sync(c)
-                if time.monotonic() - h["t_capture"] > 2:
-                    raise TimeoutError("Stale LiDAR data")
-                yield dict(h, recording_sync=clock), b
+            retry = clock["t_client"] + 30
+            pending = None
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                for h, b in drain(pq):
+                    now = time.monotonic()
+                    if pending is not None and pending.done():
+                        try:
+                            clock = pending.result()
+                            if motion is not None:
+                                motion.sync(clock["offset"])
+                            retry = now + 30
+                        except httpx.HTTPError:
+                            stats["sync_failures"] += 1
+                            retry = now + 2
+                        pending = None
+                    if now - clock["t_client"] > 45:
+                        raise TimeoutError("Estimator clock refresh expired")
+                    if pending is None and now >= retry:
+                        pending = worker.submit(sync, c)
+                    if now - h["t_capture"] > 2:
+                        raise TimeoutError("Stale LiDAR data")
+                    yield dict(h, recording_sync=clock), b
 
         pq, eq = Queue(4), Queue(600)
         for route, q in [("/lidar/stream?streams=packets&every=true", pq), ("/estimator/stream?batch_ms=0", eq)]:

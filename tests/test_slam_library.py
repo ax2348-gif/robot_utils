@@ -71,3 +71,36 @@ def test_nomatch(tmp_path):
     sample.t += 2
     assert m.step(sample)
     assert m.confirmations == 1
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_odometry_constrains_every_scan(tmp_path, monkeypatch, automatic):
+    from robot_utils.nodes.lidar_slam import engine
+
+    samples = data(tmp_path)
+    m = Mapper(tmp_path / "lidar-maps/lab.npz", fixed=not automatic, auto=automatic)
+    assert m.step(samples[0])
+    start = m.pose.copy()
+
+    # Alternate noisy map matches while stationary, then translate and turn.
+    def match(target, source, guess):
+        return start @ sample.odom @ planar(0.025 * (-1) ** i, 0, 0), 0.95
+
+    monkeypatch.setattr(engine, "match", match)
+    poses = []
+    for i in range(1, 81):
+        sample = Sweep(0.05 * i, planar(0, 0, 0), samples[0].points, 0, 1, 1, i)
+        assert m.step(sample)
+        poses.append(m.pose[0, 3])
+    assert np.ptp(poses[-20:]) < 0.002
+    prior = m.pose
+    sample = Sweep(4.05, planar(0.02, 0, 0.03), samples[0].points, 0, 1, 1, 81)
+    assert m.step(sample)
+    error = engine.delta(prior @ sample.odom, m.pose)
+    assert np.linalg.norm(error[:2, 3]) < 0.002 and engine.angle(error) < 0.001
+    # A sustained map correction must still overcome stationary confidence.
+    monkeypatch.setattr(engine, "match", lambda *args: (start @ sample.odom @ planar(0.025, 0, 0), 0.95))
+    for i in range(82, 282):
+        sample.t = 0.05 * i
+        assert m.step(sample)
+    assert m.pose[0, 3] - start[0, 3] > 0.038
