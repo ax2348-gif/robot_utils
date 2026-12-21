@@ -74,7 +74,10 @@ class DirectServo:
         return (await self.client.get(url)).raise_for_status().json()
 
     async def post(self, route, **body):
-        return (await self.client.post("pose_servo/" + route, json=body)).raise_for_status().json()
+        response = await self.client.post("pose_servo/" + route, json=body)
+        if response.status_code == 422:
+            raise Refused(f"Pose servo rejected {route} · {response.json().get('detail', response.text)}")
+        return response.raise_for_status().json()
 
     async def enable(self):
         await self.get("pose_servo/curve_stream")
@@ -128,7 +131,7 @@ def decode(data):
     require(
         len(cells) == m["cells"]
         and m["state"] == "live"
-        and m["span_ms"] >= 300
+        and m["span_ms"] >= 500
         and m["age_ms"] <= 220
         and not m["slip_risk"],
         "Unreliable obstacle grid",

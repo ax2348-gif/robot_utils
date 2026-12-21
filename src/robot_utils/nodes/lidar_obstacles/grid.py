@@ -4,6 +4,9 @@ import math
 from collections import deque
 
 import numpy as np
+from scipy.ndimage import minimum_filter
+
+from ..lidar.codec import X as SENSOR_X
 
 from ..lidar_slam.tilt import slip_risk
 from ..swerve.constants import FRAME
@@ -11,7 +14,8 @@ from ..swerve.constants import FRAME
 RADIUS = 4.0
 CEILING = 0.20
 CELL = 0.01
-HISTORY = 0.6
+HISTORY = 0.8
+MIN_SPAN = 0.5
 DTYPE = np.dtype(
     [
         ("x_cm", "<i2"),
@@ -42,9 +46,28 @@ def plane(p):
     return b
 
 
+def correct_ring(points):
+    """Compensate the measured range bias only when widely visible in this sweep."""
+    x, y, z = points.T
+    radius = np.hypot(x - SENSOR_X, y)
+    # Check for a simultaneous rise and fall across independent azimuth sectors.
+    sector = np.floor((np.arctan2(y, x - SENSOR_X) + np.pi) * 8 / np.pi).astype(int)
+    bands = []
+    for lo, hi in ((1.33, 1.45), (1.48, 1.62), (1.81, 1.93)):
+        valid = (radius >= lo) & (radius < hi) & (abs(z) < 0.04)
+        count = np.bincount(sector[valid], minlength=17)
+        mean = np.bincount(sector[valid], z[valid], minlength=17) / np.maximum(1, count)
+        mean[count < 3] = np.nan
+        bands.append(mean)
+    rise = bands[1] - np.maximum(bands[0], bands[2])
+    if np.count_nonzero(rise > .008) >= 5:
+        # This mast and sensor, metres. Correct before transforming to odometry.
+        z -= np.interp(radius, [1.45, 1.48, 1.56, 1.65, 1.82], [0., .016, .016, .013, 0.])
+
+
 class Grid:
     def __init__(self):
-        self.history = deque(maxlen=14)
+        self.history = deque(maxlen=18)
         self.prev = None
         self.recent = {}
 
@@ -74,6 +97,7 @@ class Grid:
         tr = s.odom[:2, 3]
         p = s.points
         p = p[(p[:, 2] > -0.12) & (p[:, 2] < CEILING) & (np.abs(p[:, :2]).max(axis=1) > 0.23)].copy()
+        correct_ring(p)
         p[:, :2] = np.einsum("ij,kj->ki", r, p[:, :2]) + tr
         self.history.append((s.t, p))
         q = np.concatenate([row for _, row in self.history])
@@ -96,30 +120,45 @@ class Grid:
         age = np.full(len(ids), np.inf)
         np.minimum.at(age, inv, ages)
         out["age_ms"] = np.rint(age * 1000)
-        # Decayed beta evidence in 5 cm patches. Require support across sweeps.
+        # Vote once per sweep in each 5 cm patch, after odometry reprojection.
+        # A dense burst in one scan must never count as temporal support.
         patch = ((ix + 400) // 5) * 161 + (iy + 400) // 5
-        above = h >= 10
-        total = np.bincount(patch, w)
-        high = np.bincount(patch, w * above)
-        score = (1 + high) / (2 + total)
+        times = np.array([s.t - t for t, _ in self.history])
+        sweep = np.searchsorted(-times, -ages)
+        shape = (len(times), 161 * 161)
+        key = sweep * shape[1] + patch
+        count = np.bincount(key, minlength=shape[0] * shape[1]).reshape(shape)
+        raised = np.bincount(key[h >= 10], minlength=count.size).reshape(shape)
+        votes = raised * 2 > count
+        score = votes.sum(axis=0) / np.maximum(1, (count > 0).sum(axis=0))
 
         def persistent(mask):
-            newest = np.full(len(total), np.inf)
-            oldest = np.full(len(total), -np.inf)
-            np.minimum.at(newest, patch[mask], ages[mask])
-            np.maximum.at(oldest, patch[mask], ages[mask])
-            return (oldest - newest > 0.025) & (newest < 0.25)
+            newest = np.min(np.where(mask, times[:, None], np.inf), axis=0)
+            oldest = np.max(np.where(mask, times[:, None], -np.inf), axis=0)
+            return (oldest - newest >= MIN_SPAN - 1e-6) & (newest < 0.25) & (mask.sum(axis=0) >= 4)
 
-        small = persistent(h >= 30)
-        broad = persistent(above) & (score > 0.65) & (high >= 3)
+        # Tall objects are sparsely sampled at distance. Pool only their
+        # temporal votes over 10 cm, keeping the actual 1 cm hit locations.
+        coarse = ((ix + 400) // 10) * 81 + (iy + 400) // 10
+        tall_key = sweep * (81 * 81) + coarse
+        tall = np.bincount(tall_key[h >= 30], minlength=len(times) * 81 * 81).reshape(len(times), -1) > 0
+        confirmed_tall = persistent(tall)[coarse[first]]
+        # Compare adjacent 5 cm patches rather than declaring an entire
+        # gently raised floor hazardous. Require repeated spatial support.
+        total = np.bincount(patch, minlength=shape[1])
+        mean = np.bincount(patch, np.clip(h, -30, 50), minlength=shape[1]) / np.maximum(1, total)
+        supported = (count > 0).sum(axis=0) >= 4
+        floor = np.where(supported, mean, np.inf).reshape(161, 161)
+        adjacent = minimum_filter(floor, footprint=[[0,1,0],[1,0,1],[0,1,0]], mode="constant", cval=np.inf)
+        broad = persistent(votes) & (score >= 0.65) & (mean - adjacent.ravel() >= 10)
         idx = patch[first]
         out["evidence"] = np.rint(255 * score[idx])
         top = np.full(len(out), -np.inf)
         np.maximum.at(top, inv, h)
-        out["hazard"] = (((top >= 30) & small[idx]) | ((top >= 10) & broad[idx])) & (age < 0.25)
+        out["hazard"] = (((top >= 30) & confirmed_tall) | ((top >= 10) & broad[idx])) & (age < 0.25)
         front = (out["hazard"] > 0) & (abs(out["y_cm"]) <= 27) & (out["x_cm"] > 0)
         # A thin cable may return only intermittently. Keep near-field
-        # positives in odometry separately from the 600 ms observation grid.
+        # positives in odometry separately from the 800 ms observation grid.
         self.recent = {k: t for k, t in self.recent.items() if s.t - t[0] < 10}
         near = (out["hazard"] != 0) & (np.hypot(out["x_cm"], out["y_cm"]) < 85)
         local = np.column_stack((out["x_cm"][near], out["y_cm"][near])) / 100

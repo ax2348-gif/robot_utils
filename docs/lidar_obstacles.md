@@ -2,8 +2,7 @@
 
 The workstation proxy starts a read-only LiDAR obstacle node on loopback port 8197.
 Open /nodes/lidar_obstacles/ through the proxy. The node subscribes through that proxy
-to LiDAR packets, head IMU and estimator telemetry. SLAM can be stopped. No command
-is sent to the robot and there is no connection to the brake or navigation controller.
+to LiDAR packets, head IMU and estimator telemetry. SLAM can be stopped. SLAM navigation reads this grid and owns braking. The obstacle node sends no commands.
 
 ## Coordinates and history
 
@@ -13,7 +12,7 @@ vertical band of −12 to +20 cm are retained. The upper limit assumes raised or
 parked fingers. No joint telemetry or arm masking is used. The central 46 cm
 square is excluded to remove chassis returns.
 
-Store at most 14 sweeps for 600 ms in odometry coordinates. Project their actual
+Store at most 18 sweeps for 800 ms in odometry coordinates. Project their actual
 returns into the base frame of the most recent sweep for each update. This avoids
 repeated interpolation of a raster, and global loop closures cannot move the grid.
 The output is centred on the base at sweep time, with x forward and y left.
@@ -47,11 +46,21 @@ and lack of positive detections never imply traversability.
 A robust local plane fit follows IMU leveling. The grid has 1 cm spacing within
 4 m. Angular sampling and occlusion limit coverage, particularly at range.
 Heights use a mean above the fitted floor with exponential weights (300 ms
-time constant). For a 5 cm patch the evidence byte is 255 times (1 + weighted
-hits at least 10 mm high) / (2 + total weight), rounded. This is a heuristic
-Beta score with correlated observations. A broad step requires a score above
-0.65 and elevated weight of at least three. Peaks at least 30 mm use a separate
-thin-object rule. Either requires patch support across multiple sweeps with a
-recent positive return and an elevated peak in the indicated cell. A cell mean
-can be lower than its peak. Negative steps, wires, glass, slopes and objects
-above the cutoff can be missed. The detector is experimental.
+time constant). Before odometry projection, the current mast profile subtracts
+a measured radial bias of up to 16 mm between 1.45 and 1.82 m from the sensor.
+This requires a rise and fall exceeding 8 mm in at least five azimuth sectors.
+Revalidate after sensor, firmware or mounting changes.
+
+Each observed 5 cm patch gets one vote per sweep. A majority of its returns
+must be at least 10 mm above the plane for a positive vote. Evidence encodes
+the fraction of positive votes scaled to 255. A low hazard requires 65% support
+and a 10 mm rise over a supported adjacent patch. Peaks at least 30 mm have
+a separate presence vote in a 10 cm patch. Both rules require four positive
+sweeps spanning at least 500 ms, including a positive within 250 ms.
+The marked centimetre cell must have its own elevated peak and a recent hit.
+Confirmed points within 85 cm are also retained in odometry for 10 seconds.
+Points under the current frame are excluded from the reported history.
+
+Negative steps, intermittent wires, glass, slopes and objects above the cutoff
+can be missed. Detection time depends on visibility and sampling. The detector
+is experimental.
