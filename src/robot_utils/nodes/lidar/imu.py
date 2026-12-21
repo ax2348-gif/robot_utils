@@ -41,7 +41,7 @@ def parse_calibration(payload):
     return dict(frame="lidar", rotation=r.tolist(), translation_m=(t_mm / 1000).tolist(), source="ME450 0x0224")
 
 
-def _si(firmware):
+def _metric_accel(firmware):
     version = firmware.removeprefix("V")
     if version not in {"1.0.0.6", "1.0.0.7"}:
         raise Unavailable(f"Unsupported ME450 IMU firmware {firmware!r}")
@@ -58,8 +58,10 @@ def decode(packet, firmware, rate_hz, host_time_ns, host_monotonic_ns):
     if not all(map(math.isfinite, values)):
         raise ValueError("Non-finite IMU sample")
     gyro, accel = list(values[:3]), list(values[3:])
-    if not _si(firmware):
-        gyro = [math.radians(x) for x in gyro]
+    # Both supported versions send degrees/s on this unit. The SDK's 1.0.0.7
+    # gyro exception disagrees with two measured turns (docs/lidar_imu.md).
+    gyro = [math.radians(x) for x in gyro]
+    if not _metric_accel(firmware):
         accel = [x * 9.80665 for x in accel]
     return dict(
         host_time_ns=host_time_ns,
@@ -111,14 +113,14 @@ def _read(udp, peer, stop, done, publish, report, firmware, rate_hz):
 
 def _setup(tcp, resources, rate_hz, calibration):
     firmware = command(tcp, 0x20B).rstrip(b"\0").decode("ascii", errors="replace")
-    si = _si(firmware)
+    metric_accel = _metric_accel(firmware)
     limits = command(tcp, 0x223)
     if len(limits) != 4:
         raise Unavailable("Invalid IMU full-scale reply")
     accel, gyro = struct.unpack(">HH", limits)
     if accel not in (2, 3, 4, 6, 8, 12, 16, 24) or gyro not in (16, 31, 62, 125, 250, 400, 500, 800, 1000, 2000):
         raise Unavailable(f"Unsupported IMU full-scale values {accel}, {gyro}")
-    if si and calibration is not None:
+    if metric_accel and calibration is not None:
         try:
             transform = parse_calibration(command(tcp, 0x224))
         except DeviceRejected:

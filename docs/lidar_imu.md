@@ -1,6 +1,6 @@
 # ME450 inertial stream
 
-The owner opens the IMU receiver only on its identity-checked ME450 TCP session. Each accepted UDP packet produces paired acceleration (m/s²) and angular velocity (rad/s) in the **IMU frame**, in XYZ order. The receiver applies SDK unit conversions only. Bias correction, gravity removal, alignment to the base and time synchronization are separate operations.
+The owner opens the IMU receiver only on its identity-checked ME450 TCP session. Each accepted UDP packet produces paired acceleration (m/s²) and angular velocity (rad/s) in the **IMU frame**, in XYZ order. The receiver converts the measurement units to SI. Bias correction, gravity removal, alignment to the base and time synchronization are separate operations.
 
 ## Transport
 
@@ -11,9 +11,32 @@ The owner opens the IMU receiver only on its identity-checked ME450 TCP session.
 
 ## Packet and timing
 
-The 68-byte packet contains a 40-byte network-order header, six little-endian float32 values (gyro first, then acceleration), and four FE bytes. The model byte must be 1 and format byte 0. Firmware 1.0.0.6 reports degrees/s and g, converted using π/180 and 9.80665 respectively. Firmware 1.0.0.7 reports SI values directly. Both accept an optional V prefix. Temperature uses 0.01 °C per count per SDK.
+The 68-byte packet contains a 40-byte network-order header, six little-endian float32 values (gyro first, then acceleration), and four FE bytes. The model byte must be 1 and format byte 0. Firmware 1.0.0.6 reports degrees/s and g, converted using π/180 and 9.80665 respectively. On the installed V1.0.0.7 unit, acceleration is already metric but the gyro still reports degrees/s. The receiver converts all three gyro channels to rad/s. Both accept an optional V prefix. Temperature uses 0.01 °C per count per SDK.
 
 The SDK flags the IMU timestamp as invalid. Use **host monotonic receive time** for ordering on the receiving host. The raw 64-bit field at offset 15, sync mode byte and frame index remain available for investigation. Neither the field name nor sync mode proves that this clock is synchronized to the cloud. A requested rate is not a measurement of delivered frequency.
+
+## Bidirectional yaw check, 2026-12-21
+
+The two original recorder sessions were captured with lidar node 1.2.0. Their
+**LiDAR IMU** gx, gy, gz columns contain degrees/s despite the rad/s label.
+Multiply those three columns by π/180 once for SI. Leave camera data and
+accelerations unchanged. Starting with 1.2.1, stream headers carry
+`lidar_node_version` and the values are converted at decode time.
+
+| Session | Scan yaw | LiDAR gyro | Estimator yaw | Wheel yaw |
+| --- | ---: | ---: | ---: | ---: |
+| 20261221-004552-922a1bf6 | +16.46° | +16.52° | +16.81° | +19.59° |
+| 20261221-004732-fb71e3a1 | −15.27° | −15.33° | −15.24° | −16.72° |
+
+Integrate the paired samples at 100 Hz after subtracting each run's stationary
+mean rate and projecting onto the initial mean specific-force direction. The
+device frame counters were contiguous. Identify movement by absolute wheel
+yaw rate over 0.04 rad/s and include 0.32 s on either side. For the scan check,
+align stationary clouds before and after motion using yaw and XYZ translation,
+excluding returns within 1 m of the sensor and the floor. Starting ICP from
+wheel and estimator yaw gave results within 0.03° of each other per turn.
+Direct initial-to-final scan alignment gave about +1.14° net. This checks the
+yaw scale, not full extrinsics, timing, bias stability or absolute heading.
 
 ## Device calibration
 

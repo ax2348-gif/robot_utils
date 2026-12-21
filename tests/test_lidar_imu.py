@@ -28,7 +28,7 @@ def test_sample():
     assert sample["sync_mode"] == 2
     assert sample["device_time_ns_raw"] == 2**63 + 29
     assert sample["accel_m_s2"] == [0, 0, 1]
-    assert sample["gyro_rad_s"] == [90, -180, 0]
+    assert sample["gyro_rad_s"] == [math.pi / 2, -math.pi, 0]
     assert sample["temperature_c"] == 31.5
     sample = imu.decode(packet(), "1.0.0.6", 50, 333, 444)
     assert sample["accel_m_s2"] == [0, 0, 9.80665]

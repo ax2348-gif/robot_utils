@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from ..common.protocol import pack_record
 from ..orbbec.models import ImuFieldsOut, ImuLatest
 from ..orbbec.protocol import IMU_FIELDS, imu_payload
+from . import __version__
 
 FIELDS = IMU_FIELDS + ("frame_index", "sync_mode", "t_device_hi", "t_device_lo")
 INFO = {
@@ -91,6 +92,7 @@ def add_imu_routes(app: FastAPI, node):
                     rows, dropped = sub.take()
                     header = dict(
                         type="imu",
+                        lidar_node_version=__version__,
                         kind="raw",
                         n=len(rows),
                         fields=FIELDS,
