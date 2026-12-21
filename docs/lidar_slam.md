@@ -61,3 +61,9 @@ Every tenth usable sweep common to all variants contributes points 0.25–2.2 m 
 ## Live pose
 
 GET /motion returns the last solved pose and an optional live estimate at the most recent healthy estimator sample. The estimate uses the solved map-from-odometry transform multiplied by the estimator pose. Path rows contain robot seconds and map XYZ. This display-only extension never enters the graph or saved trajectory. It stops on clock or estimator discontinuities, unconfirmed tracking, odometry older than 150 ms or a solve older than 500 ms. Replay has no live extrapolation. The orange ring marks the solve and the teal trace leads to the current estimator-based pose. The inset magnifies displacement in plan view.
+
+### Continuous live updates
+
+Live pairing consumes estimator samples without batching and deskews independently of GICP. If registration takes longer than the scan interval, a single-slot handoff replaces waiting sweeps and increments skipped. The recorder and offline replay are unaffected. Estimator schema and time continuity are still required. A genuine disconnect ends the session.
+
+Subscribe to GET /motion/stream for latest-only server-sent events, or GET /motion for a snapshot. pose and t are the last confirmed solve, live.pose and live.t describe the measured estimator update in map coordinates. live.predicted_pose and live.predicted_t advance that pose by up to 80 ms with constant body twist. The page recalculates from the measurement at display time using a local monotonic clock offset. The bound avoids prolonged prediction on stale velocity. The display can deviate during acceleration or abrupt stops. Neither prediction nor unconfirmed matches update the graph. Single rejected scans retain the last confirmed anchor for display within the normal freshness bounds. Loss of localization clears it.

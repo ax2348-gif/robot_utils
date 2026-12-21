@@ -164,9 +164,9 @@ def replay(path, stats, **kw):
     return sweeps(records(path, "lidar.packets"), records(path, "estimator"), stats, **kw)
 
 
-def live(url, stop, stats, motion=None, **kw):
+def paired(url, stop, stats, motion=None, **kw):
     """Both inputs via the workstation proxy. Bound latency and avoid hardware control."""
-    from queue import Empty, Full, Queue
+    from queue import Empty, Queue
 
     ends = threading.Event()
     errors = []
@@ -184,10 +184,32 @@ def live(url, stop, stats, motion=None, **kw):
                         if h["type"] == "ping":
                             continue
                         if observer is not None:
-                            motion.update(odometry([(h, b)], observer))
+                            rows = observer.decode(h, b)
+                            if rows is not None:
+                                motion.update(
+                                    (
+                                        float(r.t),
+                                        float(r.x),
+                                        float(r.y),
+                                        float(r.theta),
+                                        int(r.reset_id),
+                                        bool(r.odom_ok and r.imu_ok),
+                                        float(r.vx),
+                                        float(r.vy),
+                                        float(r.omega),
+                                    )
+                                    for r in rows
+                                )
+                        if q.full():
+                            # Skip complete packet groups, never drop estimator schema records.
+                            if q is eq:
+                                raise TimeoutError("Estimator buffer exhausted while waiting for LiDAR")
+                            try:
+                                q.get_nowait()
+                                stats["skipped"] += 1
+                            except Empty:
+                                pass
                         q.put_nowait((h, b))
-        except Full:
-            errors.append("Live backlog exceeded")
         except Exception as exc:
             errors.append(str(exc))
         finally:
@@ -232,10 +254,57 @@ def live(url, stop, stats, motion=None, **kw):
                     raise TimeoutError("Stale LiDAR data")
                 yield dict(h, recording_sync=clock), b
 
-        pq, eq = Queue(50), Queue(160)
-        for route, q in [("/lidar/stream?streams=packets&every=true", pq), ("/estimator/stream?batch_ms=10", eq)]:
+        pq, eq = Queue(4), Queue(600)
+        for route, q in [("/lidar/stream?streams=packets&every=true", pq), ("/estimator/stream?batch_ms=0", eq)]:
             threading.Thread(target=reader, args=(route, q), daemon=True).start()
         try:
             yield from sweeps(stamped(), drain(eq), stats, **kw)
         finally:
             ends.set()
+
+
+def latest(source, stop, stats):
+    """Single-slot handoff. Keep pairing in sensor time during slow registration."""
+    cv = threading.Condition()
+    slot = deque(maxlen=1)
+    done = threading.Event()
+    errors = []
+
+    def worker():
+        try:
+            for sweep in source:
+                if stop.is_set():
+                    break
+                with cv:
+                    if slot:
+                        stats["skipped"] += 1
+                    slot.append(sweep)
+                    cv.notify()
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            with cv:
+                done.set()
+                cv.notify()
+
+    thread = threading.Thread(target=worker, name="lidar-pair", daemon=True)
+    thread.start()
+    try:
+        while not stop.is_set():
+            with cv:
+                cv.wait_for(lambda: slot or done.is_set() or stop.is_set(), timeout=0.1)
+                if errors:
+                    raise errors[0]
+                if not slot:
+                    if done.is_set():
+                        return
+                    continue
+                item = slot.pop()
+            yield item
+    finally:
+        stop.set()
+        thread.join(timeout=1)
+
+
+def live(url, stop, stats, motion=None, **kw):
+    yield from latest(paired(url, stop, stats, motion, **kw), stop, stats)

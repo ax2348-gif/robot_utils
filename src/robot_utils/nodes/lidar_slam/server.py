@@ -1,5 +1,6 @@
 """Local analysis node. Only the acquisition nodes own hardware."""
 
+import asyncio
 import json
 import threading
 import time
@@ -10,7 +11,7 @@ from typing import Literal
 
 import numpy as np
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..common.server import add_base_routes, add_page_routes, node_meta, setup_app
@@ -47,6 +48,7 @@ class Runner:
         self.core_count = 0
         self.stop = threading.Event()
         self.motion = Motion()
+        self.anchor = None
         self.thread = None
         self.status = {"state": "idle"}
         self.points = b""
@@ -127,6 +129,7 @@ class Runner:
                 raise HTTPException(422, "Select a saved map")
             self.stop.clear()
             self.motion = Motion()
+            self.anchor = None
             self.status = dict(state="starting", session=r.session, mode=r.mode)
             self.points = b""
             self.track = []
@@ -170,6 +173,8 @@ class Runner:
                 if self.stop.is_set():
                     break
                 if not m.step(s):
+                    if m.last_odom is None:
+                        self.anchor = None
                     stats["rejected"] += 1
                     self.status = {
                         **self.status,
@@ -217,6 +222,8 @@ class Runner:
                     hz=round(stats["accepted"] / (now - started), 1),
                     **stats,
                 )
+                if self.status["localized"]:
+                    self.anchor = self.status
             if latest is None:
                 raise ValueError("No usable synchronized sweeps")
             if anchors:
@@ -306,15 +313,41 @@ def create_app(root=Path(".client"), proxy="http://127.0.0.1:8189", autostart=Fa
 
     @app.get("/motion")
     async def motion():
-        """Solved map pose and a separate, short estimator continuation. Times are robot seconds."""
+        """Latest confirmed solve, synchronized estimator pose and bounded prediction."""
         status = node.status
+        anchor = (
+            node.anchor
+            if status.get("session") == "live" and status["state"] in ("degraded", "confirming", "running")
+            else None
+        )
+        estimate = node.motion.project(anchor) if anchor else None
+        solved = anchor or status
         return dict(
             state=status["state"],
-            t=status.get("t"),
-            pose=status.get("pose"),
-            live=node.motion.project(status),
+            t=solved.get("t"),
+            pose=solved.get("pose"),
+            live=estimate,
+            sent=time.monotonic(),
             revision=node.revision,
             count=len(node.track),
+        )
+
+    @app.get("/motion/stream")
+    async def motion_stream():
+        async def updates():
+            last = None
+            heartbeat = 0.0
+            while True:
+                data = await motion()
+                key = (data["state"], data["t"], (data["live"] or {}).get("t"))
+                if key != last or data["sent"] - heartbeat > 0.1:
+                    last = key
+                    heartbeat = data["sent"]
+                    yield "data: " + json.dumps(data, separators=(",", ":")) + "\n\n"
+                await asyncio.sleep(0.005)
+
+        return StreamingResponse(
+            updates(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         )
 
     @app.get("/points")

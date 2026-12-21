@@ -23,7 +23,7 @@ class Motion:
 
     def update(self, rows):
         with self.lock:
-            for t, x, y, yaw, epoch, healthy in rows:
+            for t, x, y, yaw, epoch, healthy, *velocity in rows:
                 if not healthy or not all(map(math.isfinite, (t, x, y, yaw))):
                     self.rows.clear()
                     continue
@@ -31,6 +31,7 @@ class Motion:
                     self.rows.clear()
                 self.epoch = epoch
                 self.rows.append((t, x, y, yaw))
+                self.velocity = velocity if len(velocity) == 3 and all(map(math.isfinite, velocity)) else None
 
     def project(self, status, now=None):
         if status.get("session") != "live" or status.get("state") != "running" or not status.get("localized"):
@@ -39,6 +40,7 @@ class Motion:
             rows = list(self.rows)
             offset = self.offset
             epoch = self.epoch
+            velocity = self.velocity if rows else None
         if offset is None or epoch != status.get("epoch") or not rows:
             return None
         now = (time.monotonic() if now is None else now) + offset
@@ -53,7 +55,12 @@ class Motion:
                 continue
             live = transform @ planar(x, y, yaw)
             path.append([t, *live[:3, 3].tolist()])
+        dt = min(0.08, max(0.0, now - end)) if velocity else 0.0
+        predicted = advance(live, velocity, dt) if velocity else live
         return dict(
+            predicted_pose=predicted.tolist(),
+            predicted_t=end + dt,
+            velocity=velocity,
             t=end,
             pose=live.tolist(),
             path=path,
@@ -61,3 +68,12 @@ class Motion:
             age_ms=round((now - end) * 1000, 1),
             solved_age_ms=round((now - start) * 1000, 1),
         )
+
+
+def advance(pose, velocity, dt):
+    # Integrate constant body-frame twist for a short transport delay.
+    vx, vy, omega = velocity
+    half = 0.5 * omega * dt
+    length = dt * math.sin(half) / half if abs(half) > 1e-8 else dt
+    c, s = math.cos(half), math.sin(half)
+    return pose @ planar(length * (c * vx - s * vy), length * (s * vx + c * vy), 2 * half)
