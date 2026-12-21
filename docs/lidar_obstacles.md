@@ -90,3 +90,11 @@ modes. Alignment or incomplete floor support limits translation to 5 cm/s.
 A fresh fused map fix can correct wheel disagreement. Tilt-degraded obstacle
 data still prevents dispatch. Each dispatch reprojects the grid into the
 latest available servo pose without renewing its sensor timestamp.
+
+For bends, yaw follows a chord of the original route up to 26 cm ahead.
+The translation curve still starts at the latest measured base centre.
+The nominal refresh period is 160 ms, with a new sensor timestamp required
+for each continuation. Braking for alignment and floor coverage uses the
+distance to the first unsupported or misaligned section. Each sampled
+cross-section requires 70% floor support. The full window remains subject
+to the selected collision checks even beyond the braking distance.

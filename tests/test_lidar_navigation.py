@@ -316,3 +316,42 @@ def test_servo_speed_and_dispatch_reprojection():
     assert a.check(path, speed=.30) == .30
     g = reference(a, path, yaw, 2)
     Curve(**g["curve"]).reference(a.odom, path[-1], 1, 3)
+
+@pytest.mark.parametrize("radius", [1., -1.5, 2.])
+def test_broad_turn_keeps_speed(radius):
+    from robot_utils.frontend.slam.lidar import motion_window, REFRESH
+    sim = Sim(Caps(.3, .8, .5, 1.5, 2., 6.))
+    horizon, _ = motion_window(dict(max_speed=.3, max_accel=.5, max_jerk=2., max_distance=3.))
+    r = abs(radius)
+    a = np.linspace(0, math.pi / 2, round(r * math.pi / .04) + 1)
+    route = np.vstack([np.c_[np.arange(0., 1., .02), np.zeros(50)],
+                       np.c_[1 + r * np.sin(a), r * (1 - np.cos(a))],
+                       np.c_[np.full(50, 1 + r), r + np.arange(1, 51) * .02]])
+    route[:, 1] *= np.sign(radius)
+    i = due = 0
+    speeds, rates, errors = [], [], []
+    for tick in range(1500):
+        if tick >= due and math.dist((sim.x, sim.y), route[-1]) > .035:
+            s = scene(sim.x, sim.y, sim.th)
+            s.floor = np.mgrid[.25:1.1:.045, -.6:.6:.045].reshape(2, -1).T
+            i, path, yaw = local_window(route, s.pose, i, horizon)
+            limit = s.check(path, speed=.3)
+            g = reference(s, path, yaw, 1 if tick else None)
+            curve = Curve(**g["curve"]).reference(s.odom, path[-1], 1, 3)
+            m = Motion(limit, .8, .5, 1.5, 2., 6., mode="independent", pos_tol=.015)
+            goal = Goal(*path[-1], yaw, m, 1, curve)
+            if tick:
+                sim.servo.continue_curve(goal, s.odom)
+            else:
+                sim.servo.set_goal(goal)
+            due = tick + round(REFRESH / .02) + tick % 4
+        sim.step()
+        if not sim.servo.active:
+            break
+        if 1 < sim.x and abs(sim.y) < r:
+            speeds.append(math.hypot(sim.prev.vx, sim.prev.vy))
+            rates.append(sim.prev.w)
+            errors.append(abs(math.hypot(sim.x - 1, sim.y - radius) - r))
+    assert not sim.bad and sim.servo.result["result"] == "reached"
+    assert min(speeds) > .27 and max(errors) < .02
+    assert np.std(rates) < .06

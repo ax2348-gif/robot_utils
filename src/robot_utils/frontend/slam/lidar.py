@@ -24,6 +24,7 @@ from .trajectory import NOISE, arc
 
 HORIZON = 0.26
 ALIGN = math.radians(25)
+REFRESH = 0.16
 
 
 HOLDER = "slam_navigation"
@@ -150,20 +151,47 @@ class Scene:
     def local(self, path):
         return (path - self.pose[:2]) @ rot(-self.pose[2])
 
-    def check(self, path, turn=False, speed=.30):
+    def check(self, path, turn=False, speed=.30, caps=None):
         q = self.local(path)
         check_sweep(self.hazards, q, turn)
         if turn:
             return
         tangent = np.diff(q, axis=0)
-        if not np.all(np.abs(np.arctan2(tangent[:, 1], tangent[:, 0])) < ALIGN):
-            return 0.05
-        # Sample the newly entered strip across both wheel tracks and centre.
-        x, y = np.meshgrid(np.arange(0.29, 0.37 + arc(q)[-1], 0.05), np.arange(-0.25, 0.26, 0.05))
+        # The full command is collision checked above. Only slow for a
+        # future visibility limit when we need the distance to decelerate.
+        d = arc(q)
+        outside = np.flatnonzero(abs(np.arctan2(tangent[:, 1], tangent[:, 0])) >= ALIGN)
+        n = int(outside[0]) if len(outside) else len(tangent)
+        crawl = min(speed, .05)
+        if n == 0:
+            return crawl
+        visible = d[n] if len(outside) else math.inf
+        # Test floor support across the tracks up to the first bend outside
+        # the field of view. Keep sparse cells beyond that out of this test.
+        forward = q[:n + 1]
+        x, y = np.meshgrid(np.arange(.29, .37 + forward[-1, 0], .05), np.arange(-.25, .26, .05))
         strip = np.c_[x.ravel(), y.ravel()]
-        strip[:, 1] += np.interp(strip[:, 0] - 0.29, q[:, 0], q[:, 1])
-        supported = cKDTree(self.floor).query(strip)[0].reshape(x.shape) < 0.055
-        return speed if supported.mean() >= 0.90 and supported.mean(axis=0).min() >= 0.7 else 0.05
+        strip[:, 1] += np.interp(strip[:, 0] - .29, forward[:, 0], forward[:, 1])
+        supported = cKDTree(self.floor).query(strip)[0].reshape(x.shape) < .055
+        bad = np.flatnonzero(supported.mean(axis=0) < .7)
+        if len(bad):
+            visible = min(visible, bad[0] * .05)
+        if math.isinf(visible):
+            return speed
+        caps = caps or {}
+        accel, jerk = caps.get("max_accel", .5), caps.get("max_jerk", 2.)
+        def need(v):
+            return .35 * v + stop_distance(v, accel, jerk)
+        if visible >= need(speed):
+            return speed
+        lo, hi = crawl, speed
+        for _ in range(10):
+            v = (lo + hi) / 2
+            if need(v) <= visible:
+                lo = v
+            else:
+                hi = v
+        return lo
 
 
 def plan_route(grid, scene, target):
@@ -206,6 +234,11 @@ def local_window(path, pose, index, horizon=HORIZON):
     d = arc(a)
     j = max(2, int(np.searchsorted(d, horizon, side="right")))
     a = a[:j]
+    # Aim along the reviewed arc. Steering back onto it should not swing
+    # the head towards each lateral correction or change yaw at a knot.
+    chord = min(HORIZON, d[:j][-1])
+    target = np.array([np.interp(chord, d[:j], axis) for axis in a.T])
+    yaw = math.atan2(*(target - a[0])[::-1])
     offset = pose[:2] - a[0]
     if np.any(offset):
         # Start the servo curve at the measured centre. Blend onto the
@@ -219,12 +252,6 @@ def local_window(path, pose, index, horizon=HORIZON):
         length = min(horizon, distance[-1])
         samples = np.linspace(0, length, max(3, math.ceil(length / .02) + 1))
         a = np.column_stack([np.interp(samples, distance, axis) for axis in joined.T])
-    directions = np.unwrap(np.arctan2(*np.diff(a, axis=0).T[::-1]))
-    # End a window before a tight turn. Ordinary bends use a moving yaw target.
-    for k in range(1, len(directions)):
-        if abs(directions[k] - directions[0]) > math.radians(16):
-            return i, a, math.atan2(*(a[k] - a[0])[::-1])
-    yaw = math.atan2(*(a[-1] - a[0])[::-1])
     return i, a, yaw
 
 
@@ -516,7 +543,7 @@ class Navigator(Controller):
                 s.check(s.pose[None, :2], True)
             else:
                 i, window, _ = local_window(p.points, s.pose, self.index, horizon)
-                if s.check(window, speed=p.caps["max_speed"]) < self.progress.get("speed_m_s", 0.05):
+                if s.check(window, speed=p.caps["max_speed"], caps=p.caps) < self.progress.get("speed_m_s", 0.05):
                     self.reduce.set()
                 self.index = i
             self.last = s
@@ -525,6 +552,7 @@ class Navigator(Controller):
     async def stream(self, p, generation):
         gid = None
         due = 0.0
+        sent_stamp = -math.inf
         speed = p.caps["max_speed"]
         horizon, _ = motion_window(p.caps)
         best = 0
@@ -555,8 +583,8 @@ class Navigator(Controller):
             if gid is not None and not turning and np.linalg.norm(self.last.pose[:2] - p.points[-1]) < 0.035:
                 await asyncio.sleep(0.06)
                 continue
-            if time.monotonic() < due and not self.reduce.is_set():
-                await asyncio.sleep(0.09)
+            if self.last.stamp <= sent_stamp or (time.monotonic() < due and not self.reduce.is_set()):
+                await asyncio.sleep(0.025)
                 continue
             start = time.monotonic()
             if self.index > best:
@@ -595,7 +623,7 @@ class Navigator(Controller):
                 goal = reference(s, s.pose[None, :2], yaw, gid)
             else:
                 require(p.grid.clear_path(path, p.radius, 0), "Rejoining route lacks mapped clearance")
-                limit = min(speed, s.check(path, speed=speed))
+                limit = min(speed, s.check(path, speed=speed, caps=p.caps))
                 goal = reference(s, path, yaw, gid)
                 self.sent_yaw = goal["theta"]
                 self.sent = np.asarray(goal["curve"]["xy"])
@@ -614,4 +642,5 @@ class Navigator(Controller):
                 window_m=path.tolist() if not turning else [],
                 stamp=s.stamp,
             )
-            due = start + (0.35 if turning else 0.85)
+            sent_stamp = s.stamp
+            due = start + REFRESH
