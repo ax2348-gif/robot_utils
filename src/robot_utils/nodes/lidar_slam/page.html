@@ -5,12 +5,19 @@
 <script src="../../themes/theme.js"></script>
 <style>
 *{box-sizing:border-box}h2,h3,p,dl,dd{margin:0}a{color:var(--signal)}button,select,input{font:inherit;color:inherit;border:1px solid var(--rule);border-radius:7px;background:transparent;padding:7px 9px}button{cursor:pointer}button:hover{border-color:var(--signal)}button:disabled{opacity:.45;cursor:default}#start{background:var(--signal);color:white}.ru-head{margin:0 0 16px}.ru-card{min-width:0;margin:0}
-.ru-body{display:grid;grid-template-columns:minmax(0,1fr) 315px;gap:12px}
-.map{grid-row:span 2}form,label,dl{display:grid;gap:8px}form{gap:13px;margin-top:14px}
+.ru-body{display:grid;grid-template-columns:minmax(0,1fr) 355px;gap:12px}
+.map{grid-row:span 3}form,label,dl{display:grid;gap:8px}form{gap:13px;margin-top:14px}
 input,select{width:100%;min-width:0}label,dt,small{color:var(--muted)}.pair,dl{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-dd{text-align:right;font:14px var(--mono)}canvas{display:block;width:100%;height:clamp(380px,65vh,860px);background:#0c1620;border-radius:8px;touch-action:none;cursor:grab;margin:12px 0}
+dd{text-align:right;font:14px var(--mono)}canvas{display:block;width:100%;height:clamp(380px,64vh,860px);background:#0c1620;border-radius:8px;touch-action:none;cursor:grab;margin:12px 0}
 p{overflow-wrap:anywhere}dl,p{margin-top:12px}.key{display:flex;gap:15px;flex-wrap:wrap;font:13px var(--mono)}
 @media(max-width:820px){.ru-body{grid-template-columns:1fr}canvas{height:45vh}}
+
+[hidden]{display:none!important} .layers,.preset{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.layers label{display:flex;align-items:center;font-size:13px;gap:4px}.layers input{width:auto}.layers{margin-top:12px}
+details{margin-top:10px}summary{cursor:pointer}summary+*{margin-top:10px}
+.preset button{flex:1;font-size:13px}#start{background:#066957;color:white}
+#title{overflow-wrap:anywhere}.ru-body{align-items:start}
+label,small{font-size:13px}select,input{color:var(--ink);font-size:14px}
+#library>*{margin:10px 0 0}#library h3{margin-top:0}#draft{padding:10px;border:1px solid #edaf50;border-radius:8px}
 </style></head>
 <body data-page="lidar_slam"><div id="band"></div>
 <main class="ru-wrap"><header class="ru-row ru-head ru-spread">
@@ -18,20 +25,35 @@ p{overflow-wrap:anywhere}dl,p{margin-top:12px}.key{display:flex;gap:15px;flex-wr
 <nav class="ru-row"><a href="trajectory" target="_blank">Trajectory</a><a href="docs">API docs</a></nav></header>
 <div class="ru-body">
 <section class="ru-card map" data-panel="map" data-role="telemetry">
-<div class="ru-row ru-spread"><h3>Office map</h3><div class="ru-row"><button id="top">Plan</button><button id="side">Oblique</button><button id="fit">Fit</button></div></div>
+<div class="ru-row ru-spread"><h3 id="title">Map</h3><div class="ru-row"><button id="top">Plan</button><button id="side">Oblique</button><button id="fit">Fit</button></div></div>
+<div class="layers"><label><input type="checkbox" id="floor" checked>Floor</label><label><input type="checkbox" id="room" checked>Room</label><label><input type="checkbox" id="sky">Ceiling</label><label><input type="checkbox" id="path" checked>Route</label><label><input type="checkbox" id="extra" checked>Extension</label></div>
 <canvas id="view" aria-label="Height coloured map and trajectory"></canvas>
-<div class="key"><span style="color:#669cbc">Floor</span><span style="color:#38c5bf">Low</span><span style="color:#99b1fe">High</span><span style="color:#e6a344">Route</span></div>
-<p><small>Drag to orbit · Shift-drag to pan · Scroll to zoom · Ceiling hidden above 2.2 m</small></p><p id="output"></p></section>
-<section class="ru-card" data-panel="run" data-role="config">
-<div class="ru-row ru-spread"><h3>Mapping session</h3><button id="refresh">Refresh</button></div>
+<div class="key"><span style="color:#669cbc">Floor</span><span style="color:#38c5bf">Low</span><span style="color:#99b1fe">High</span><span style="color:#dc72ae">Extension</span><span style="color:#e6a344">Route</span></div>
+<p><small>Drag to orbit · Shift-drag to pan · Scroll to zoom · Ceiling starts at 2.2 m</small></p><p id="output"></p></section>
+<section class="ru-card" id="library" data-panel="library" data-role="config">
+<div class="ru-row ru-spread"><h3>Map library</h3><button id="refresh">Refresh</button></div>
+<label>Protected core<select id="core"></select></label>
+<div class="preset"><button id="load">Load core</button><button id="preload">Use at startup</button></div>
+<small id="default" style="display:block"></small>
+<details><summary>Saved maps and replays</summary>
+<label>Snapshot<select id="atlas"></select></label>
+<p id="detail"></p><button id="open">View snapshot</button>
+<label style="margin:12px 0">New core name<input id="name" maxlength="60" placeholder="Office · second survey"></label><button id="promote">Protect a copy</button>
+</details>
+</section>
+<section class="ru-card" data-panel="run" data-role="control">
+<h3>Tracking</h3>
 <form id="run"><label>Source<select id="source"></select></label>
-<label>Mode<select id="mode"><option value="new">New map</option><option value="localize">Localize only</option><option value="extend">Extend a copy</option></select></label>
-<label>Saved map<select id="atlas"></select></label><button type="button" id="open">View saved map</button><div id="prior" hidden>
-<label>Optional seed · x, y, yaw (m, m, °)<input id="seed" placeholder="Automatic"></label></div>
+<label>Operation<select id="mode"><option value="auto">Automatic · temporary extension</option><option value="localize">Localize only</option><option value="new">Build a new map</option><option value="extend">Extend and save a copy</option></select></label>
+<label id="refLabel" hidden>Reference<select id="ref"></select></label>
+<small id="hint"></small>
+<details><summary>Initial pose and range</summary>
+<label id="prior">Optional seed · x, y, yaw (m, m, °)<input id="seed" placeholder="Automatic"></label>
 <div class="pair"><label>Near (m)<input id="near" type="number" step=".1" value="1" required></label>
-<label>Far (m)<input id="far" type="number" step=".1" value="15" required></label></div>
+<label>Far (m)<input id="far" type="number" step=".1" value="15" required></label></div></details>
 <div class="pair"><button id="start">Start</button><button type="button" id="stop">Stop</button></div></form>
-<p><small>Maps save after replay or when live mapping stops. Stopping replay discards the draft.</small></p><p id="error" class="ru-err"></p></section>
+<div id="draft" hidden><small>Temporary geometry remains in memory until saved, discarded or the node exits.</small><div class="preset"><button id="save">Save copy</button><button id="discard">Discard</button></div></div>
+<p id="error" class="ru-err" role="alert"></p></section>
 <section class="ru-card" data-panel="quality" data-role="telemetry"><h3>Tracking quality</h3><dl id="metrics"></dl></section>
 </div></main>
 <script>
@@ -41,40 +63,68 @@ async function api(path,data){
  const r=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});
  if(!r.ok)throw Error(JSON.stringify((await r.json()).detail));return r.json()
 }
-function fill(id,items){
- const old=$(id).value;$(id).replaceChildren(...items.map(x=>new Option(x,x)));
- if(items.includes(old))$(id).value=old
+let entries=[],corePoints=0;
+const entry=id=>entries.find(e=>e.id===id),nameOf=id=>entry(id)?.title||id;
+function fill(id,items,preferred){
+ const old=$(id).value;$(id).replaceChildren(...items.map(x=>new Option(x.title,x.id)));
+ if(items.some(x=>x.id===old))$(id).value=old;else if(preferred)$(id).value=preferred;
 }
-async function catalog(){const c=await api('catalog');fill('source',[...c.sessions,'live']);fill('atlas',c.maps)}
-$('refresh').onclick=catalog;
-$('open').onclick=async()=>{try{await api('open/'+$('atlas').value,{});prev='';$('error').textContent=''}catch(e){$('error').textContent=e.message}};
-$('mode').onchange=()=>$('prior').hidden=$('mode').value==='new';
-$('run').onsubmit=async e=>{
- e.preventDefault();$('error').textContent='';
- try{
- const mode=$('mode').value,seed=mode!=='new'&&$('seed').value.trim()?$('seed').value.trim().split(/[, ]+/).map(Number):null;
+function hint(){
+ const mode=$('mode').value;
+ $('refLabel').hidden=!['extend','localize'].includes(mode);
+ $('hint').textContent={auto:'Find the robot in the selected core. New views stay in memory until you save a copy.',new:'Build from scratch. Save at replay completion or live stop.',extend:'Start from the reference and save a separate map.',localize:'Track against fixed geometry. No geometry is saved.'}[mode];
+ const e=entry($('atlas').value);
+ $('detail').textContent=e?e.session+' · '+e.near+'–'+e.far+' m · '+e.keyframes+' frames · '+e.loops+' loops':'No snapshots';
+}
+async function catalog(){
+ const c=await api('catalog');entries=c.entries;
+ fill('source',[{title:'Live · workstation proxy',id:'live'},...c.sessions.map(id=>({id,title:id}))]);
+ fill('core',entries.filter(e=>e.core),c.selected||c.preload);
+ fill('ref',entries,c.selected||c.preload);
+ fill('atlas',entries.filter(e=>!e.core));
+ $('default').textContent='Startup  ·  '+(nameOf(c.preload)||'None');hint()
+}
+async function action(fn){
+ $('error').textContent='';
+ try{await fn();await catalog();prev=''}catch(e){$('error').textContent=e.message}
+}
+$('refresh').onclick=()=>action(catalog);
+$('open').onclick=()=>action(()=>api('open/'+$('atlas').value,{}));
+$('load').onclick=()=>action(()=>api('open/'+$('core').value,{}));
+$('preload').onclick=()=>action(()=>api('preload?name='+$('core').value,{}));
+$('promote').onclick=()=>action(async()=>{const result=await api('cores',{source:$('atlas').value,title:$('name').value});await catalog();$('core').value=result.saved;$('name').value=''});
+$('mode').onchange=$('atlas').onchange=hint;
+$('run').onsubmit=e=>{
+ e.preventDefault();action(async()=>{
+ const mode=$('mode').value,seed=$('seed').value.trim()?$('seed').value.trim().split(/[, ]+/).map(Number):null;
  if(seed)seed[2]*=Math.PI/180;
- await api('start',{session:$('source').value,mode,atlas:mode==='new'?null:$('atlas').value,seed,near:+$('near').value,far:+$('far').value});
- }catch(e){$('error').textContent=e.message}
+ await api('start',{session:$('source').value,mode,atlas:mode==='new'?null:$(mode==='auto'?'core':'ref').value,seed,near:+$('near').value,far:+$('far').value});
+ })
 };
-$('stop').onclick=()=>api('stop',{});
+$('stop').onclick=()=>action(()=>api('stop',{}));
+for(const id of ['save','discard'])$(id).onclick=()=>action(()=>api('working/'+id,{}));
+function visible(z){return z>=-.25&&(z<.12?showFloor:z>2.2?showSky:showRoom)}
+let showFloor,showSky,showRoom;
+document.querySelector('.layers').onchange=draw;
 function draw(){
+ showFloor=$('floor').checked;showRoom=$('room').checked;showSky=$('sky').checked;
+ const split=corePoints?corePoints*3:xyz.length,limit=$('extra').checked?xyz.length:split;
  const w=canvas.width=canvas.clientWidth*1.5,h=canvas.height=canvas.clientHeight*1.5;
  const a=Math.cos(angle),b=Math.sin(angle),c=Math.cos(tilt),d=Math.sin(tilt);
  let x0=-2,y0=-2,x1=2,y1=2;
- for(let i=0;i<xyz.length;i+=3){
- const x=xyz[i],y=xyz[i+1];if(xyz[i+2]>2.2)continue;
+ for(let i=0;i<limit;i+=3){
+ const x=xyz[i],y=xyz[i+1];if(!visible(xyz[i+2]))continue;
  x0=Math.min(x,x0);x1=Math.max(x,x1);y0=Math.min(y,y0);y1=Math.max(y,y1)
  }
  const scale=.93*zoom*Math.min(w/(x1-x0),h/(y1-y0));
  function project(x,y,z=0){x-=(x0+x1)/2;y-=(y0+y1)/2;return [w/2+pan[0]+scale*(a*x-b*y),h/2+pan[1]-scale*(c*(b*x+a*y)+d*z)]}
- const colors=['#40627a78','#38c5bfac','#99b1fed0'];
- for(let k=0;k<3;k++){
+ const colors=['#40627a78','#38c5bfac','#99b1fed0','#ff83bd'];
+ for(let k=0;k<4;k++){
  ctx.fillStyle=colors[k];
- for(let i=0;i<xyz.length;i+=3){const z=xyz[i+2];if(z>2.2||z<-.25||(z<.12?0:z<1?1:2)!==k)continue;
+ for(let i=0;i<limit;i+=3){const z=xyz[i+2];if(!visible(z)||(i>=split?3:z<.12?0:z<1?1:2)!==k)continue;
  const [x,y]=project(xyz[i],xyz[i+1],z);ctx.fillRect(x,y,2+k*.5,2+k*.5)}
  }
- ctx.beginPath();for(const [,x,y,z] of route)ctx.lineTo(...project(x,y,z));
+ ctx.beginPath();if($("path").checked)for(const [,x,y,z] of route)ctx.lineTo(...project(x,y,z));
  ctx.lineWidth=3;ctx.strokeStyle='#ffbb53';ctx.stroke();
  if(pose){const [x,y,z]=pose.map(r=>r[3]);ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(...project(x,y,z),7,0,7);ctx.fill();
  ctx.beginPath();ctx.moveTo(...project(x,y,z));ctx.lineTo(...project(x+pose[0][0]*.55,y+pose[1][0]*.55,z));ctx.stroke()}
@@ -91,14 +141,20 @@ $('top').onclick=()=>{tilt=angle=0;draw()};$('side').onclick=()=>{tilt=1;draw()}
 new ResizeObserver(draw).observe(canvas);
 async function poll(){
  try{
- const s=await api('state'),busy=['running','starting','degraded'].includes(s.state);
- $('open').disabled=busy||!$('atlas').value;$('start').disabled=busy;$('stop').disabled=!busy;$('status').textContent=s.state;
+ const s=await api('state'),busy=['running','starting','degraded','searching','confirming'].includes(s.state);
+ if(prev!==s.state){await catalog();if(s.saved&&entry(s.saved))$(entry(s.saved).core?'core':'atlas').value=s.saved;hint()}
+ const locked=busy||s.draft;
+ for(const id of ['start','open','promote','load','mode','source','ref','core','seed','near','far'])$(id).disabled=locked;
+ for(const id of ['load','preload'])$(id).disabled=locked||!$('core').value;
+ $('stop').disabled=!busy;$('status').textContent=s.state;$('draft').hidden=!s.draft;
+ $('title').textContent=nameOf(s.saved||s.atlas)||'Map';
+ $('output').textContent=[s.session,s.localized?'Localized':'',s.reason,s.working?s.working+' temporary keyframes':''].filter(Boolean).join(' · ');
  if(s.error)$('error').textContent=s.error;
- $('output').textContent=s.saved?'Saved '+s.saved:s.session||'';
+ corePoints=s.core_points;
  $('metrics').replaceChildren();
  for(const [k,v] of Object.entries({'Accepted':s.accepted,'Processing Hz':s.hz,'Keyframes':s.keyframes,'Loop factors':s.loops,'Inliers':s.overlap?Math.round(s.overlap*100)+'%':'—','Rejected':s.rejected||0,'No odometry':s.unbracketed||0,'Partial':s.partial||0,'Max gap (ms)':s.max_gap_ms,'Clock ± ms':s.sync_ms})){
  for(const [tag,text] of [['dt',k],['dd',v??'—']]){const el=document.createElement(tag);el.textContent=text;$('metrics').append(el)}}
- if(prev!==s.state){await catalog();if(s.saved)$('atlas').value=s.saved}
+
  const changed=rev!==s.revision;if(changed){xyz=new Float32Array(await (await fetch('points')).arrayBuffer());rev=s.revision}
  if(changed||busy||prev!==s.state){route=await api('trajectory');pose=s.pose;draw()}
  prev=s.state

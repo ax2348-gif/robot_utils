@@ -9,7 +9,13 @@ export PYTHONPATH=src:.client/slam-deps
 
 Open http://127.0.0.1:8196/ or /nodes/lidar_slam/ on a client started with the updated deploy/client.yaml. Start the receiver and client separately for live use. Set --proxy if the local frontend is elsewhere. The node only reads the proxied estimator and raw packet feeds. There is no actuator, estimator feedback, device control or navigation integration. The existing RGB-D SLAM tool is independent.
 
-Select a finished recording or live. New starts at identity by default. Localize registers against a fixed reference without saving changes. Extend pins the reference keyframes and saves a new map. Automatic acquisition checks similar range histograms and verifies alignment by GICP. It assumes a nearby recorded viewpoint with similar heading and can fail in repetitive rooms. Supply a seed in map x and y metres and yaw in degrees on the page, radians in the API or CLI. Loss of tracking requires a restart. Stop saves live mapping and cancels offline replay.
+## Core maps and sessions
+
+The browser starts in Automatic mode. Under Saved maps and replays, select a finished snapshot, name it and choose Protect a copy. This creates independent read-only NPZ and JSON files in .client/lidar-maps/cores. The API offers no overwrite or delete operation. An administrator with filesystem access can still change these files. Load core opens a reference. Use at startup persists a preference for the next launch. Add --autostart to begin live tracking on startup with the preloaded core. Starting the proxy alone leaves acquisition and tracking processes unchanged.
+
+Automatic mode searches the selected core. It withholds the odometry transform until three consecutive successful registrations. Uncertain acquisition is retried after one second. Ten consecutive tracking failures trigger another search. Loss of an input stream ends the session. A novel viewpoint must be farther than 45 cm or differ by more than 0.55 rad from each of the ten closest candidate views, with at least 65% scan overlap. New keyframes stay in memory and appear in pink. Stop and choose Save copy or Discard before changing maps. Saving creates a separate snapshot. Protect it explicitly to create another core. Exiting the process loses unsaved changes.
+
+Select a finished recording or live. New starts at identity by default. Localize registers against a fixed reference without saving changes. Extend pins the reference keyframes and saves a new map. Automatic acquisition checks similar range histograms and verifies alignment by GICP. It assumes a nearby recorded viewpoint with similar heading and can fail in repetitive rooms. Supply a seed in map x and y metres and yaw in degrees on the page, radians in the API or CLI. In manual modes, loss of tracking requires a restart. Stop saves manual live mapping and cancels manual replay.
 
 ```sh
 .client/python -m robot_utils.nodes.lidar_slam --replay 20261221-010345-4e00bf67
@@ -30,3 +36,24 @@ Range is slant distance from the LiDAR. Default 1–15 m before registration. Th
 5 cm GICP aligns to recent keyframes, initialized from relative estimator motion. Insert at 24 cm or 0.16 rad. iSAM2 uses SE(3) keyframes with soft roll, pitch and height priors, odometry and scan edges, and robust verified proximity-based loop edges. Gates and noise scales are heuristics. Shared measurements are correlated. Loop counts are graph edges, not distinct trips. Severe drift can prevent candidate retrieval. No surveyed accuracy or safety guarantee.
 
 GET /state reports the current map-from-base pose and map-from-odometry transform at robot time t. GET /points returns sampled little-endian XYZ float32 triples. GET /trajectory gives robot seconds, XYZ metres and yaw radians. During mapping these estimates are online. On completion each sample follows its optimized anchor. The .client/lidar-maps NPZ stores local float32 XYZ, cumulative exclusive ends, and optimized base-to-map poses. Keep its same-stem JSON with settings and trajectory. View saved map loads a pair. The files contain private spatial data and remain outside Git.
+
+## Overhead evaluation
+
+Run from the checkout with SciPy and the SLAM dependencies. The benchmark uses the December office route's time windows. Weights 0 and 2 omit or duplicate source samples above 2.2 m after voxel filtering, re-estimating source covariances. Reference geometry remains intact. This is a sampling experiment, so covariance changes also affect the results.
+
+```sh
+session=.client/recordings/20261221-010345-4e00bf67
+out=$(mktemp -d)
+for k in 0 1 2; do
+  .client/python benchmarks/lidar_slam/overhead.py "$k" "$session" "$out/run$k.npz"
+done
+.client/python benchmarks/lidar_slam/score.py "$session" "$out"
+```
+
+| Overhead sampling | Rejected sweeps | Loop edges | Late points within 10 cm | Median distance |
+|---|---:|---:|---:|---:|
+| Omit | 20 | 22 | 91.76% | 25.3 mm |
+| Normal | 2 | 22 | 98.33% | 21.3 mm |
+| Double | 10 | 14 | 97.88% | 23.7 mm |
+
+Every tenth usable sweep common to all variants contributes points 0.25–2.2 m above the base. Compare 300–400 seconds to 0–265 seconds using nearest neighbors without additional alignment. New areas and moving objects count against overlap. This measures internal repeatability on one route. Normal sampling remains the default.

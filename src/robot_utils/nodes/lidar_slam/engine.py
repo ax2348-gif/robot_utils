@@ -56,8 +56,18 @@ def noise(rot, pos):
     return g.noiseModel.Diagonal.Sigmas(np.array([rot] * 3 + [pos] * 3))
 
 
+class Unlocalized(ValueError):
+    """No unique match to reference geometry."""
+
+
 class Mapper:
-    def __init__(self, path=None, fixed=False, seed=None):
+    def __init__(self, path=None, fixed=False, seed=None, auto=False):
+        self.auto = auto
+        self.confirmations = 0
+        self.retry_at = -np.inf
+        self.link_previous = False
+        self.reason = ""
+        self.descriptors = []
         self.fixed = fixed
         self.poses = []
         self.scans = []
@@ -124,7 +134,8 @@ class Mapper:
                 return np.sqrt(bins.ravel() / max(1, bins.sum()))
 
             query = descriptor(source.points())
-            costs = [np.linalg.norm(descriptor(p) - query) for p in self.scans]
+            self.descriptors.extend(descriptor(p) for p in self.scans[len(self.descriptors) :])
+            costs = np.linalg.norm(np.asarray(self.descriptors) - query, axis=1)
             guesses = [self.poses[i] for i in np.argsort(costs)[:24]]
         candidates = []
         for guess in guesses:
@@ -137,11 +148,11 @@ class Mapper:
             if t is not None and score > 0.65:
                 candidates.append((score, t))
         if not candidates:
-            raise ValueError("No verified match. Supply a closer pose seed.")
+            raise Unlocalized("No verified match. Supply a closer pose seed.")
         score, t = max(candidates, key=lambda v: v[0])
         for s, u in candidates:
             if s > score - 0.05 and (np.linalg.norm(u[:3, 3] - t[:3, 3]) > 0.45 or angle(delta(u, t)) > 0.25):
-                raise ValueError("Ambiguous map match. Supply a pose seed.")
+                raise Unlocalized("Ambiguous map match. Supply a pose seed.")
         self.overlap = score
         self.anchor = self.nearest(t)[0]
         return t
@@ -164,9 +175,9 @@ class Mapper:
             factors.add(g.BetweenFactorPose3(j, i, g.Pose3(d), n))
 
         if i:
-            j = self.anchor if i == self.loaded else i - 1
+            j = self.anchor if i == self.loaded or (self.auto and not self.link_previous) else i - 1
             edge(j, delta(self.poses[j], t), noise(0.008, 0.018))
-            if i > self.loaded:
+            if i > self.loaded and (not self.auto or self.link_previous):
                 edge(j, delta(self.key_odom, s.odom), noise(0.045, 0.08))
         # Verify an independent, temporally separated submap.
         loop = False
@@ -193,15 +204,63 @@ class Mapper:
         self.poses = [estimate.atPose3(k).matrix() for k in range(i + 1)]
         self.scans.append(source.points()[:, :3].astype("f4"))
         self.key_odom = s.odom
-        self.target = self.submap(range(max(self.loaded, i - 4), i + 1))
+        if not self.auto:
+            self.target = self.submap(range(max(self.loaded, i - 4), i + 1))
         return self.poses[-1]
 
+    def search(self, s, reason):
+        self.reason = reason
+        self.last_odom = None
+        self.target = None
+        self.seed = None
+        self.confirmations = 0
+        self.link_previous = False
+        self.retry_at = s.t + 1
+        self.misses = 0
+        self.overlap = 0
+        return False
+
+    def working(self, s, source, t):
+        # Keep observing the reference in known places. Grow only after
+        # consecutive matches and outside the existing view coverage.
+        self.confirmations += 1
+        if self.confirmations >= 3:
+            self.reason = ""
+        distance = np.linalg.norm(t[:3, 3] - self.center) if self.target is not None else np.inf
+        if self.confirmations != 3 and distance < 0.18 and angle(delta(self.origin, t)) < 0.14:
+            return
+        ids = self.nearest(t)
+        self.anchor = ids[0]
+        novel = all(
+            np.linalg.norm(t[:3, 3] - self.poses[i][:3, 3]) > 0.45 or angle(delta(self.poses[i], t)) > 0.55
+            for i in ids[:10]
+        )
+        if novel and self.confirmations >= 3 and self.overlap >= 0.65:
+            t = self.insert(s, source, t)
+            self.link_previous = True
+            ids = self.nearest(t)
+        else:
+            self.link_previous = False
+        self.target = self.submap(ids[:6])
+        self.center = t[:3, 3]
+        self.origin = t
+        return t
+
     def step(self, s):
+        if self.auto and s.t < self.retry_at:
+            return False
         if len(s.points) < 300:
+            if self.auto:
+                return self.search(s, "Insufficient returns")
             raise ValueError("Insufficient points")
         source = cloud(s.points)[0]
         if self.last_odom is None:
-            t = self.locate(source) if self.loaded else self.pose
+            try:
+                t = self.locate(source) if self.loaded else self.pose
+            except Unlocalized as exc:
+                if self.auto:
+                    return self.search(s, str(exc))
+                raise
         else:
             guess = self.pose @ delta(self.last_odom, s.odom)
             t, self.overlap = match(self.target, source, guess)
@@ -213,11 +272,18 @@ class Mapper:
                     t = None
             if t is None:
                 self.misses += 1
+                self.confirmations = 0
                 if self.misses >= 10:
+                    if self.auto:
+                        return self.search(s, "Tracking lost")
                     raise ValueError("Tracking lost. Restart from a pose seed.")
                 return False
         self.misses = 0
-        if self.fixed:
+        if self.auto:
+            updated = self.working(s, source, t)
+            if updated is not None:
+                t = updated
+        elif self.fixed:
             if (
                 self.target is None
                 or np.linalg.norm(t[:3, 3] - self.center) > 0.32

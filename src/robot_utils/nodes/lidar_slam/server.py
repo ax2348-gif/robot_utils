@@ -17,15 +17,21 @@ from ..common.server import add_base_routes, add_page_routes, node_meta, setup_a
 from . import __version__
 from .engine import Mapper, warp
 from .inputs import live, planar, replay
+from .library import Library
 
 
 class Run(BaseModel):
     session: str = Field(default="live", pattern=r"^[A-Za-z0-9_-]+$")
-    mode: Literal["new", "localize", "extend"] = "new"
+    mode: Literal["auto", "new", "localize", "extend"] = "auto"
     atlas: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$")
     seed: tuple[float, float, float] | None = None
     near: float = Field(1.0, ge=0.1, le=10)
     far: float = Field(15.0, gt=0.1, le=100)
+
+
+class Core(BaseModel):
+    source: str
+    title: str = Field(min_length=1, max_length=60)
 
 
 class Runner:
@@ -33,7 +39,11 @@ class Runner:
         self.recordings = root / "recordings"
         self.maps = root / "lidar-maps"
         self.proxy = proxy.rstrip("/") + "/nodes"
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.library = Library(self.maps)
+        self.draft = None
+        self.selected = self.library.default()
+        self.core_count = 0
         self.stop = threading.Event()
         self.thread = None
         self.status = {"state": "idle"}
@@ -51,25 +61,62 @@ class Runner:
                     sessions.append(p.name)
             except (ValueError, OSError):
                 continue
-        return dict(sessions=sessions, maps=sorted((p.stem for p in self.maps.glob("*.npz")), reverse=True))
+        entries = self.library.entries()
+        return dict(
+            sessions=sessions,
+            maps=[e["id"] for e in entries],
+            entries=entries,
+            preload=self.library.default(),
+            selected=self.selected,
+        )
+
+    def idle(self):
+        if self.thread and self.thread.is_alive():
+            raise HTTPException(409, "Stop tracking first")
+        if self.draft:
+            raise HTTPException(409, "Save or discard the current extension first")
+
+    def snapshot(self, m, r):
+        self.maps.mkdir(parents=True, exist_ok=True)
+        name = f"{r.session}-{time.time_ns()}"
+        m.save(self.maps / (name + ".npz"))
+        with (self.maps / (name + ".json")).open("x") as f:
+            json.dump(dict(options=r.model_dump(), status=self.status, track=self.track), f)
+        return name
+
+    def finish(self, keep):
+        with self.lock:
+            if self.thread and self.thread.is_alive():
+                raise HTTPException(409, "Stop tracking first")
+            if not self.draft:
+                raise HTTPException(409, "No extension")
+            m, r = self.draft
+            name = self.snapshot(m, r) if keep else r.atlas
+            self.draft = None
+            return self.open_map(name)
 
     def open_map(self, name):
         with self.lock:
-            if self.thread and self.thread.is_alive():
-                raise HTTPException(409, "Already processing")
-            if name not in self.catalog()["maps"]:
-                raise HTTPException(404, "Unknown map")
-            m = Mapper(self.maps / (name + ".npz"), fixed=True)
-            info = json.loads((self.maps / (name + ".json")).read_text())
+            self.idle()
+            path = self.library.path(name)
+            m = Mapper(path, fixed=True)
+            info = json.loads(path.with_suffix(".json").read_text())
+            if path.parent == self.library.cores:
+                self.selected = name
+            self.core_count = len(m.poses) if path.parent == self.library.cores else 0
             self.refresh(m)
             self.track = info["track"]
-            self.status = dict(info["status"], state="loaded", saved=name)
+            self.status = dict(info["status"], state="loaded", saved=name, localized=False, working=0)
             return self.status
 
     def start(self, r):
         with self.lock:
-            if self.thread and self.thread.is_alive():
-                raise HTTPException(409, "Already processing")
+            self.idle()
+            if r.mode == "auto":
+                r = r.model_copy(update={"atlas": r.atlas or self.selected})
+                if not r.atlas or self.library.path(r.atlas).parent != self.library.cores:
+                    raise HTTPException(422, "Select a protected core first")
+                self.selected = r.atlas
             if r.near >= r.far or (r.seed and not np.isfinite(r.seed).all()):
                 raise HTTPException(422, "Invalid seed or range")
             if r.session != "live" and r.session not in self.catalog()["sessions"]:
@@ -87,7 +134,9 @@ class Runner:
 
     def refresh(self, m):
         stride = max(1, int(np.ceil(sum(map(len, m.scans)) / 120000)))
-        self.points = np.vstack([warp(t, p[::stride]) for t, p in zip(m.poses, m.scans)]).astype("<f4").tobytes()
+        chunks = [warp(t, p[::stride]) for t, p in zip(m.poses, m.scans)]
+        self.core_count = sum(map(len, chunks[: m.loaded])) if m.auto else 0
+        self.points = np.vstack(chunks).astype("<f4").tobytes()
         self.revision += 1
 
     def process(self, r):
@@ -99,10 +148,15 @@ class Runner:
         anchors = []
         try:
             m = Mapper(
-                self.maps / (r.atlas + ".npz") if r.mode != "new" else None,
+                self.library.path(r.atlas) if r.mode != "new" else None,
                 r.mode == "localize",
                 planar(*r.seed) if r.seed else None,
+                auto=r.mode == "auto",
             )
+            if m.auto:
+                self.refresh(m)
+                updated = len(m.scans)
+                self.status = dict(self.status, state="searching", atlas=r.atlas, localized=False, keyframes=m.loaded)
             options = dict(near=r.near, far=r.far)
             stream = (
                 live(self.proxy, self.stop, stats, **options)
@@ -114,7 +168,15 @@ class Runner:
                     break
                 if not m.step(s):
                     stats["rejected"] += 1
-                    self.status = {**self.status, **stats, "state": "degraded"}
+                    self.status = {
+                        **self.status,
+                        **stats,
+                        "state": "searching" if m.auto and m.last_odom is None else "degraded",
+                        "localized": False,
+                        "pose": None,
+                        "map_from_odom": None,
+                        "reason": m.reason,
+                    }
                     continue
                 stats["accepted"] += 1
                 stats["repaired_blocks"] += s.repairs
@@ -125,20 +187,24 @@ class Runner:
                     stats["gaps"] += 1
                 latest = s.t
                 if not m.fixed:
-                    anchors.append((len(m.poses) - 1, np.linalg.inv(m.poses[-1]) @ m.pose))
+                    idx = m.anchor if m.auto and not m.link_previous else len(m.poses) - 1
+                    anchors.append((idx, np.linalg.inv(m.poses[idx]) @ m.pose))
                 self.track.append([s.t, *m.pose[:3, 3].tolist(), float(np.arctan2(m.pose[1, 0], m.pose[0, 0]))])
                 if len(m.scans) != updated and now - last_update > 0.8:
                     self.refresh(m)
                     updated = len(m.scans)
                     last_update = now
                 self.status = dict(
-                    state="running",
+                    state="confirming" if m.auto and m.confirmations < 3 else "running",
+                    localized=not m.auto or m.confirmations >= 3,
+                    working=len(m.poses) - m.loaded if m.auto else 0,
+                    atlas=r.atlas,
                     session=r.session,
                     mode=r.mode,
                     t=s.t,
                     seq=s.seq,
                     pose=m.pose.tolist(),
-                    map_from_odom=(m.pose @ np.linalg.inv(s.odom)).tolist(),
+                    map_from_odom=None if m.auto and m.confirmations < 3 else (m.pose @ np.linalg.inv(s.odom)).tolist(),
                     keyframes=len(m.poses),
                     loops=m.loops,
                     overlap=round(m.overlap, 3),
@@ -159,23 +225,32 @@ class Runner:
                 self.track = [corrected(r, a) for r, a in zip(self.track, anchors)]
             self.refresh(m)
             name = None
-            if not m.fixed and (r.session == "live" or not self.stop.is_set()):
-                self.maps.mkdir(parents=True, exist_ok=True)
-                name = f"{r.session}-{time.time_ns()}"
-                m.save(self.maps / (name + ".npz"))
-                (self.maps / (name + ".json")).write_text(
-                    json.dumps(dict(options=r.model_dump(), status=self.status, track=self.track))
-                )
-            self.status = dict(self.status, state="stopped" if self.stop.is_set() else "complete", saved=name)
+            if m.auto:
+                if len(m.poses) > m.loaded:
+                    self.draft = (m, r)
+            elif not m.fixed and (r.session == "live" or not self.stop.is_set()):
+                name = self.snapshot(m, r)
+            self.status = dict(
+                self.status, state="stopped" if self.stop.is_set() else "complete", saved=name, localized=False
+            )
         except Exception as e:
-            self.status = dict(self.status, state="error", error=str(e))
+            if r.mode == "auto" and anchors and len(m.poses) > m.loaded:
+                self.draft = (m, r)
+            self.status = dict(self.status, state="error", error=str(e), localized=False, map_from_odom=None)
 
 
-def create_app(root=Path(".client"), proxy="http://127.0.0.1:8189"):
+def create_app(root=Path(".client"), proxy="http://127.0.0.1:8189", autostart=False):
     node = Runner(root, proxy)
+    if node.selected:
+        try:
+            node.open_map(node.selected)
+        except Exception as exc:
+            node.status = dict(state="error", error=str(exc))
 
     @asynccontextmanager
     async def lifespan(app):
+        if autostart and node.selected and node.status["state"] == "loaded":
+            node.start(Run())
         yield
         node.stop.set()
         if node.thread:
@@ -196,7 +271,34 @@ def create_app(root=Path(".client"), proxy="http://127.0.0.1:8189"):
 
     @app.get("/state")
     def state():
-        return dict(node.status, revision=node.revision)
+        return dict(
+            node.status,
+            revision=node.revision,
+            draft=bool(node.draft),
+            core_points=node.core_count,
+            selected=node.selected,
+        )
+
+    @app.post("/cores")
+    def promote(body: Core):
+        with node.lock:
+            node.idle()
+            name = node.library.promote(body.source, body.title)
+            return node.open_map(name)
+
+    @app.post("/preload")
+    def preload(name: str | None = None):
+        with node.lock:
+            node.library.preload(name)
+            return dict(preload=name)
+
+    @app.post("/working/save")
+    def save():
+        return node.finish(True)
+
+    @app.post("/working/discard")
+    def discard():
+        return node.finish(False)
 
     @app.get("/points")
     def points():
