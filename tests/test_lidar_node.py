@@ -5,9 +5,9 @@ import itertools
 import httpx
 import numpy as np
 from fastapi.testclient import TestClient
-from robot_utils.nodes.common.protocol import iter_records
 
 from robot_utils.frontend.client import Registry, create_client
+from robot_utils.nodes.common.protocol import iter_records
 from robot_utils.nodes.lidar.codec import ORIGIN, R, cloud
 from robot_utils.nodes.lidar.node import Lidar, replay, simulate
 from robot_utils.nodes.lidar.server import create_app, record

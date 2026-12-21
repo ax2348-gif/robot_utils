@@ -5,6 +5,7 @@ import struct
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -13,19 +14,25 @@ import numpy as np
 from ..common.protocol import iter_records
 from ..common.server import EventLog
 from ..orbbec.hub import Frame, Hub
-from . import codec
+from . import codec, properties
 from .me450_udp import HOST, direct
+from .timing import DeviceClock
 
 
 @dataclass
 class Sweep(Frame):
     packet_t: tuple = ()
     complete: bool = True
+    timing: dict | None = None
+    settings: dict | None = None
+    device_settings: dict | None = None
 
     def header(self):
         return dict(
             super().header(),
-            t_device_us=None,
+            timing=self.timing,
+            settings=self.settings,
+            device_settings=self.device_settings,
             blocks=len(self.packet_t),
             complete=self.complete,
             t_first=self.packet_t[0],
@@ -91,6 +98,11 @@ class Lidar:
         self.hub = Hub()
         self.events = EventLog(on_add=self.hub.state_changed)
         self.lock = threading.RLock()
+        self.settings = dict(min_range_m=0.0, max_range_m=None, min_strength=0)
+        self.timing = {}
+        self.device_settings = {}
+        self.executor = self.pending = None
+        self.synthetic = properties.fake_properties() if fake else []
         self.arrivals = deque(maxlen=40)
         self.last_complete = None
         self.seq = self.complete = self.invalid = self.gaps = self.retries = self.packets = 0
@@ -120,6 +132,9 @@ class Lidar:
                 mode=self.mode,
                 t=now,
                 address=HOST if self.mode == "hardware" else None,
+                timing=self.timing,
+                settings=self.settings,
+                device_settings=self.device_settings,
                 sweeps=self.complete,
                 partial=self.seq - self.complete,
                 packets=self.packets,
@@ -132,16 +147,78 @@ class Lidar:
                 events=self.events.list(),
             )
 
+    def configure(self, patch):
+        with self.lock:
+            settings = dict(self.settings, **patch)
+            if settings["max_range_m"] is not None and settings["max_range_m"] <= settings["min_range_m"]:
+                raise ValueError("Maximum range must exceed minimum")
+            if settings != self.settings:
+                self.settings = settings
+                self.hub.drop_frames(keep=("packets",))
+                self.events.add(f"Cloud filters changed · {settings}")
+            return self.settings
+
+    def _control(self, tcp, change):
+        try:
+            if self.mode == "fake":
+                if change:
+                    name, value = change
+                    properties.validate_setting(name, value)
+                    self.synthetic = [dict(r, value=value) if r["name"] == name else r for r in self.synthetic]
+                rows = [r for r in self.synthetic if not change or r["name"] == change[0]]
+            elif change:
+                rows = [properties.write_property(tcp, *change)]
+            else:
+                rows = properties.read_properties(tcp)
+        except Exception as exc:
+            with self.lock:
+                self.device_settings = {}
+                self.events.add(str(exc), "error")
+                if not isinstance(
+                    exc, (properties.InvalidSetting, properties.ReadbackMismatch, properties.DeviceRejected)
+                ):
+                    # A framing error or timeout leaves TCP replies ambiguous.
+                    self.executor = None
+            raise
+        with self.lock:
+            self.device_settings = dict(self.device_settings if change else {})
+            self.device_settings.update({r["name"]: r["value"] for r in rows if r["choices"] and not r["error"]})
+            self.events.add(f"Confirmed {change[0]} = {change[1]}" if change else "Read sensor properties")
+        return rows[0] if change else rows
+
+    async def control(self, change=None):
+        if change:
+            properties.validate_setting(*change)
+        with self.lock:
+            if self.executor is None or self.mode == "replay":
+                raise RuntimeError("Sensor controls unavailable")
+            if self.pending and not self.pending.done():
+                raise RuntimeError("Sensor control busy")
+            self.pending = self.executor.submit(self._control, self.tcp, change)
+            future = self.pending
+        return await asyncio.wrap_future(future)
+
     def run(self):
         while not self.stop.is_set():
             try:
                 source = direct(self.stop) if self.mode == "hardware" else playback(self.stop, self.path)
-                with source as stream:
+                with source as session, ThreadPoolExecutor(1, thread_name_prefix="me450-control") as executor:
+                    stream, tcp = session if self.mode == "hardware" else (session, None)
                     with self.lock:
+                        self.tcp = tcp
+                        self.executor = executor
+                        self.device_settings = {}
+                        self.timing = {}
                         self.arrivals.clear()
                         self.error = None
                         self.events.add(f"Connected · {self.mode}")
-                    self.consume(stream)
+                    try:
+                        self.consume(stream)
+                    finally:
+                        # Join control work before stream-off uses the same TCP socket.
+                        with self.lock:
+                            self.executor = None
+                            self.tcp = None
                     if not self.stop.is_set():
                         raise EOFError("Stream ended")
             except Exception as exc:
@@ -154,20 +231,25 @@ class Lidar:
                 self.stop.wait(2)
 
     def consume(self, stream):
+        clock = DeviceClock()
         batch, times = [], []
         prev = None
 
         def publish():
             raw = b"".join(batch)
             complete = len(batch) == codec.BLOCKS
-            cloud = codec.cloud(raw) if complete else None
+            stamp = clock.update(raw, tuple(times), live=self.mode == "hardware")
             with self.lock:
+                cloud = codec.cloud(raw, **self.settings) if complete else None
+                self.timing = {k: v for k, v in stamp["timing"].items() if k != "packet_device_us"}
+                self.timing["t_device_us"] = stamp["t_device_us"]
                 self.seq += 1
                 common = dict(
                     t_capture=times[-1],
                     t_owner=times[-1],
-                    t_sensor=None,
-                    t_device_us=0,
+                    **stamp,
+                    settings=self.settings,
+                    device_settings=self.device_settings,
                     index=int.from_bytes(raw[12:14], "big"),
                     frameset=self.seq,
                     t_publish=time.monotonic(),

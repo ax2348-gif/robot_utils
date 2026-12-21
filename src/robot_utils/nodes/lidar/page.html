@@ -7,7 +7,10 @@
 <style>
 *{box-sizing:border-box}a{color:var(--signal)}h2,h3,p,dl{margin:0}h3{font-size:15px}
 .ru-head{margin:0 0 16px}.ru-body{display:grid;grid-template-columns:1.6fr 1fr;gap:12px}
-.ru-card{margin:0}dl{display:grid;grid-template-columns:1fr auto;gap:7px;margin-top:12px}
+.ru-card{margin:0;min-width:0}
+input{width:95px}label{display:grid;gap:4px}form,.property{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-top:12px}
+.property{justify-content:space-between;align-items:center}#props small{overflow-wrap:anywhere}
+#props select{max-width:150px}dl{display:grid;grid-template-columns:1fr auto;gap:7px;margin-top:12px}
 dd{margin:0;text-align:right;font:13px var(--mono);overflow-wrap:anywhere}
 dt,small{color:var(--muted)}p{margin:8px 0 0}#events{max-height:190px;overflow:auto}
 #events div{display:flex;gap:12px;padding:6px 0;border-bottom:1px solid var(--rule)}
@@ -29,19 +32,91 @@ strong{display:block;font:23px var(--mono)}canvas{display:block;width:100%;heigh
 <dl><dt>Source</dt><dd id="address">—</dd><dt>Stream clients</dt><dd id="clients">—</dd><dt>Packets</dt><dd id="packets">—</dd>
 <dt>Sequence breaks</dt><dd id="discontinuities">—</dd><dt>Partial groups</dt><dd id="partial">—</dd>
 <dt>Invalid packets</dt><dd id="invalid">—</dd><dt>Retries</dt><dd id="retries">—</dd></dl></section>
+<section class="ru-card" data-panel="filters" data-role="config"><h3>Cloud filters</h3>
+<p class="ru-muted">Applies to every cloud subscriber. Raw packets retain all returns.</p>
+<form id="filters">
+<label>Near (m)<input type="number" min="0" max="131.07" step="any" required id="near"></label>
+<label>Far (m)<input type="number" min="0" max="131.07" step="any" placeholder="Unlimited" id="far"></label>
+<label>Min strength<input type="number" min="0" max="255" required id="strength"></label>
+<button>Apply</button><button type="button" id="clear">Reset</button></form>
+<p id="current" class="ru-muted"></p><p id="filterError" class="ru-err" role="alert"></p></section>
+<section class="ru-card" data-panel="clock" data-role="telemetry"><h3>Sensor clock</h3>
+<dl><dt>Mapping</dt><dd id="mapping">—</dd><dt>Last block</dt><dd id="tick">—</dd>
+<dt>Block span</dt><dd id="span">—</dd><dt>Excess delay</dt><dd id="excess">—</dd>
+<dt>Resets</dt><dd id="resets">—</dd></dl><p class="ru-muted">Delay above the best recent path. Absolute latency is unknown.</p></section>
+<section class="ru-card wide" data-panel="properties" data-role="control">
+<div class="ru-row ru-spread"><h3>Sensor properties</h3><button id="read">Read sensor</button></div>
+<p id="controlNote" class="ru-muted"></p><div id="props"></div><p class="ru-err" id="controlError" role="alert"></p></section>
 <section class="ru-card" data-panel="mount" data-role="config"><div class="ru-row ru-spread">
 <h3>Base frame</h3><span class="ru-pill">Nominal</span></div>
 <p id="pose"></p><p class="ru-muted">Scout R9 · fixed mast and first-light floor fit. Distances in metres, with X forward, Y left and Z up from the floor.</p>
 <p><a href="extrinsics">Sensor transform</a></p></section>
 <section class="ru-card" data-panel="record" data-role="control"><h3>Raw data</h3>
-<p>Original UDP payloads and workstation receive times. Includes partial groups.</p>
+<p>Original UDP payloads, sensor ticks and workstation receive times. Includes partial groups.</p>
 <p class="ru-row"><a href="stream?streams=packets&amp;every=true&amp;duration_s=10" download>Download 10 s</a>
 <a href="frame/packets" download="sweep.ru">Latest packet group</a></p></section>
 <section class="ru-card wide" data-panel="events" data-role="log"><h3>Events</h3><div id="events"></div></section>
 </div></main><script src="common/ui.js"></script>
 <script>
 const $=id=>document.getElementById(id),band=RU.stateBand($('band')),samples=[];
+let initialized=false, busy=false, rows=[];
+function showFilters(f){
+  $('near').value=f.min_range_m;
+  $('far').value=f.max_range_m??'';
+  $('strength').value=f.min_strength;
+  initialized=true;
+}
+async function apply(body){
+  $('filterError').textContent='';
+  try{showFilters(await RU.api('settings',{body}))}catch(e){$('filterError').textContent=e.message}
+}
+$('filters').onsubmit=e=>{
+  e.preventDefault();
+  apply({min_range_m:+$('near').value,max_range_m:$('far').value===''?null:+$('far').value,min_strength:+$('strength').value});
+};
+$('clear').onclick=()=>apply({min_range_m:0,max_range_m:null,min_strength:0});
+async function control(body){
+  if(busy)return;
+  busy=true;
+  $('read').disabled=true;
+  $('controlError').textContent='';
+  $('props').replaceChildren('Reading…');
+  try{
+    const result=await RU.api('properties',body?{body}:{});
+    rows=body?rows.map(r=>r.name===result.name?result:r):result;
+    $('props').replaceChildren(...rows.map(r=>{
+      const div=document.createElement('div'),label=document.createElement('span'),v=document.createElement('small');
+      div.className='property';
+      label.textContent=r.name.replaceAll('_',' ');
+      v.textContent=r.error||[(r.choices?.[r.value]??r.value),r.unit,r.reason].filter(x=>x!=null).join(' ');
+      div.append(label,v);
+      if(r.writable){
+        const select=document.createElement('select'),button=document.createElement('button'),group=document.createElement('div');
+        group.className='ru-row';
+        select.setAttribute('aria-label',label.textContent);
+        r.choices.forEach((c,i)=>select.add(new Option(c,i,false,i===r.value)));
+        button.textContent='Apply';
+        button.onclick=()=>control({id:r.name,value:+select.value});
+        group.append(select,button);div.append(group);
+      }
+      return div;
+    }));
+  }catch(e){$('props').replaceChildren();$('controlError').textContent=e.message}
+  finally{busy=false;$('read').disabled=false}
+}
+$('read').onclick=()=>control();
 function display(s){
+  if(!initialized)showFilters(s.settings);
+  const f=s.settings,t=s.timing,ms=v=>v==null?'—':v.toFixed(2)+' ms';
+  $('current').textContent='Active · '+f.min_range_m+' to '+(f.max_range_m??'∞')+' m · strength ≥ '+f.min_strength;
+  $('mapping').textContent=t.status??'—';
+  $('tick').textContent=t.t_device_us==null?'—':t.t_device_us+' µs';
+  $('span').textContent=ms(t.span_us==null?null:t.span_us/1000);
+  $('excess').textContent=ms(t.excess_ms);
+  $('resets').textContent=t.resets??'—';
+  $('read').disabled=busy||s.mode==='replay'||s.state!=='streaming';
+  $('controlNote').textContent=s.mode==='replay'?'Unavailable during replay.':s.mode==='fake'?'Simulated controls.':'Read on demand. Applying a change affects all subscribers. Read again to refresh.';
+
   band.update(s);
   $('state').textContent=s.state;
   $('state').className='ru-pill '+(s.state==='streaming'?'ru-ok':'ru-warn');

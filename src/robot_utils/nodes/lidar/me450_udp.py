@@ -31,16 +31,26 @@ def read_exact(sock, size):
     return bytes(buf)
 
 
+class DeviceRejected(ValueError):
+    """A valid, completely consumed negative acknowledgment."""
+
+    def __init__(self, opcode, code):
+        self.opcode, self.code = opcode, code
+        super().__init__(f"ME450 rejected {opcode:#06x} (error {code:#04x})")
+
+
 def command(sock, opcode, data=b""):
     req = struct.pack("!HBHHH", 0x1FE, 1, len(data), opcode, 0) + data
     sock.sendall(req + crc(req))
     header = read_exact(sock, 9)
     magic, version, size, op, direction, error = struct.unpack("!HBHHBB", header)
-    if (magic, version, op, direction, error) != (0x1FE, 1, opcode, 1, 0) or size > 1024:
+    if (magic, version, op, direction) != (0x1FE, 1, opcode, 1) or size > 1024:
         raise ValueError(f"Unexpected reply to {opcode:#06x}: {header.hex()}")
     result = read_exact(sock, size)
     if read_exact(sock, 1) != crc(header + result):
         raise ValueError("ME450 control CRC mismatch")
+    if error:
+        raise DeviceRejected(opcode, error)
     return result
 
 
@@ -100,7 +110,7 @@ def direct(closed):
         try:
             # Leave the existing scan profile untouched.
             command(tcp, 0x10F, struct.pack("!I", 1))
-            yield packets(udp, closed)
+            yield packets(udp, closed), tcp
         finally:
             try:
                 command(tcp, 0x10F, bytes(4))

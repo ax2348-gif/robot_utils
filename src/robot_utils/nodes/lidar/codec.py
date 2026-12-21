@@ -68,17 +68,21 @@ def valid(data):
     )
 
 
-def cloud(raw):
+def cloud(raw, *, min_range_m=0, max_range_m=None, min_strength=0):
     """Compact little-endian x,y,z,return strength float32 rows in base coordinates."""
     data = np.frombuffer(raw, "u1").reshape(-1, SIZE)
     pts = data[:, 40:-4].copy().view(">u2").reshape(-1, 4)
     r, az, el, echo = pts.T
     el = el.view(">i2")
     keep = (r > 0) & (az >= 4500) & (az <= 31500) & (el >= -700) & (el <= 5300)
+    if min_range_m:
+        keep &= r >= min_range_m * 500
+    if max_range_m is not None:
+        keep &= r <= max_range_m * 500
     a, b = np.deg2rad(az[keep] * 0.01), np.deg2rad(el[keep] * 0.01)
     d = r[keep] * 0.002
     xyz = np.column_stack((np.cos(a) * np.cos(b) * d, np.sin(a) * np.cos(b) * d, np.sin(b) * d))
     out = np.empty((len(d), 4), "<f4")
     out[:, :3] = np.einsum("ij,kj->ki", R, xyz) + ORIGIN
     out[:, 3] = reflectivity(r[keep], echo[keep])[0]
-    return out
+    return out[out[:, 3] >= min_strength] if min_strength else out

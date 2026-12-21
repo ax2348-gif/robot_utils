@@ -8,18 +8,34 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..common.protocol import pack_record
 from ..common.server import Event, add_base_routes, add_page_routes, node_meta, setup_app, sse
 from . import __version__, codec
+from .me450_udp import DeviceRejected
 from .node import Lidar
+from .properties import InvalidSetting, ReadbackMismatch
 
 BINARY = "application/octet-stream"
 CACHE = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 
+class Filters(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
+    min_range_m: float = Field(0, ge=0, le=131.07)
+    max_range_m: float | None = Field(None, gt=0, le=131.07)
+    min_strength: int = Field(0, ge=0, le=255)
+
+
+class PropertySet(BaseModel, extra="forbid", strict=True):
+    id: str
+    value: int
+
+
 class State(BaseModel):
+    timing: dict
+    settings: Filters
+    device_settings: dict
     clients: int
     state: str
     mode: str
@@ -86,6 +102,49 @@ def create_app(node: Lidar):
     async def events():
         """SSE status and recent events, at least once per second."""
         return StreamingResponse(sse(node.hub, node.state), media_type="text/event-stream", headers=CACHE)
+
+    @app.get("/catalog", tags=["state"])
+    async def catalog():
+        return dict(
+            model="ME450",
+            scan_hz=20,
+            blocks=codec.BLOCKS,
+            streams=["packets", "cloud"],
+            filters=Filters.model_json_schema(),
+            hardware=node.mode == "hardware",
+        )
+
+    @app.get("/settings", tags=["control"])
+    async def settings() -> Filters:
+        return node.settings
+
+    @app.post("/settings", tags=["control"])
+    async def configure(patch: Filters) -> Filters:
+        """Partial update for derived clouds. Set max_range_m to null for no upper cutoff."""
+        try:
+            return node.configure(patch.model_dump(exclude_unset=True))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    async def command(change=None):
+        try:
+            return await node.control(change)
+        except InvalidSetting as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except (DeviceRejected, ReadbackMismatch) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (RuntimeError, OSError, ValueError, EOFError) as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/properties", tags=["control"])
+    async def properties():
+        """Read the device on demand, including per-property write capability."""
+        return await command()
+
+    @app.post("/properties", tags=["control"])
+    async def write(body: PropertySet):
+        """Change one property and return its confirmed readback."""
+        return await command((body.id, body.value))
 
     @app.get("/extrinsics", tags=["state"])
     async def extrinsics():

@@ -84,6 +84,10 @@ class StreamSpec:
         """A node's own ``<node>/stream`` of tick rows (arm, swerve, estimator, qp_wbc): it takes ``batch_ms``."""
         return not self.params and self.path.count("/") == 1 and self.path.endswith("/stream")
 
+    def prepare(self, raw: bytes, header: dict) -> bytes:
+        """Allow a local source to add a robot clock timestamp before indexing and saving."""
+        return raw
+
     def url(self, robot: str) -> str:
         return f"{robot.rstrip('/')}/nodes/{self.path}"
 
@@ -109,6 +113,7 @@ class StreamStats:
         self.rows = 0
         self.bytes = 0
         self.dropped = 0
+        self.partial = 0
         self.gaps = 0
         self.connected = False
         self.last_pi_t: Optional[float] = None
@@ -222,7 +227,10 @@ class StreamRecorder:
     # -- records -------------------------------------------------------------------------------
 
     def _handle(self, raw: bytes, h: dict):
+        raw = self.spec.prepare(raw, h)
         kind = h.get("type")
+        if kind == "frame" and h.get("complete") is False:
+            self.stats.partial += 1
         payload = raw[len(raw) - int(h.get("len", 0)):]
         t = None
         items = 1

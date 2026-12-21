@@ -21,3 +21,12 @@ class LidarClient(NodeClient):
                 for chunk in r.iter_bytes():
                     out.write(chunk)
                 return out.tell()
+
+    def configure(self, **patch):
+        return self.post("/settings", json=patch)
+
+    def properties(self):
+        return self.get("/properties", request_timeout=30)
+
+    def set_property(self, name, value):
+        return self.post("/properties", json=dict(id=name, value=value), request_timeout=15)

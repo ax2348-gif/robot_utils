@@ -26,7 +26,7 @@ the [direct status page](http://127.0.0.1:8192/) still works.
   The near cutoff is a display filter. Pausing or hiding the tab releases its subscription.
 - Ctrl-C in the receiver requests stream-off. Abrupt termination can leave transmission active.
   Only run one receiver against this sensor, including across computers. A new handshake
-  can redirect the stream. No persistent configuration is written.
+  can redirect the stream. Startup leaves the scan profile unchanged.
 - Run with --fake to synthesize packets or --replay FILE to loop a raw recording.
   Replay preserves payloads but generates new arrival times at nominal 1200 packets/s.
   Use the original file for mapping. The node labels all frames with the source mode.
@@ -70,9 +70,30 @@ outputs and dropped counts missed published frames on that subscription.
 
 Parse raw recordings with robot_utils.nodes.common.protocol.iter_records.
 Each frame's packet_t holds one host monotonic time per datagram. t_first and
-t_capture bracket the first and last receives. t_sensor and t_device_us are null.
-The SDK's LiDARStreamer.cpp uses host time for this mode. Preserve device header
-bytes for later timing analysis. Neither the node nor browser deskews moving scans.
+t_capture bracket the first and last receives. t_device_us is the last valid block
+tick and t_sensor estimates its workstation time after warmup. Both are nullable.
+See [clock evidence and limits](lidar_timing.md). Neither the node nor browser
+deskews moving scans.
+
+For coordinated capture use **Include raw LiDAR** on the [recorder](http://127.0.0.1:8189/nodes/recorder/).
+The [recording guide](lidar_recording.md) covers alignment to the robot and packet replay.
+
+## Configuring acquisition
+
+GET /catalog describes the supported profile. GET /settings and POST /settings
+read and patch the global derived cloud filters. Defaults retain all valid returns.
+For example, use `lidar.configure(min_range_m=1.0, min_strength=5)` or
+`lidar.configure(min_range_m=0, max_range_m=None, min_strength=0)` to reset.
+Filters reset on node restart. They never alter the packets stream.
+
+GET /properties explicitly reads the [hardware registers](lidar_properties.md).
+POST /properties accepts one change such as `{"id":"tail_filter_level","value":2}`
+and returns the confirmed row. Reads and writes share one TCP worker while UDP
+acquisition continues. Only issue changes between experiments. A timeout may leave
+the result unknown. Check readback before trying again. Protocol errors disable
+controls until reconnect. Each frame includes settings and the latest confirmed
+device_settings snapshot, which is empty before a successful query. This snapshot
+cannot establish the precise block where a change took effect.
 
 ## Geometry and transport
 

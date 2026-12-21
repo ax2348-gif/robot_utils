@@ -267,7 +267,8 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
         if isinstance(n, Service) and n.port in (port, local_port):
             raise ValueError("a loopback service cannot point to the client or upstream")
     page = load_page()
-    recorder = Recorder(config.recording, str(robot).rstrip("/")) if config.recording else None
+    lidar_port = nodes["lidar"].port if isinstance(nodes.get("lidar"), Service) else None
+    recorder = Recorder(config.recording, str(robot).rstrip("/"), lidar_port=lidar_port) if config.recording else None
     recorder_app = create_recorder(recorder) if recorder else None
     agent = create_agent_tools(recorder_app, children[config.agent_overlay]) if config.agent_overlay else None
     agent_schema = agent.openapi() if agent else None
@@ -296,7 +297,7 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
             if recorder:
                 source = await stack.enter_async_context(httpx.AsyncClient(
                     base_url=robot, transport=transport, trust_env=False, timeout=10.))
-                recorder.streams = Streams(source, recorder.settings.specs(), app.state.via)
+                recorder.streams = Streams(source, recorder.specs(), app.state.via)
                 stack.push_async_callback(recorder.streams.close)
                 stack.push_async_callback(recorder.stop, "proxy shutdown")
             for child in children.values():

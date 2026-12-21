@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import math
 import shutil
 import time
 from datetime import datetime
@@ -20,10 +21,73 @@ from ..collect.browse.export import Exporter, find_ffmpeg
 from ..collect.browse.server import build_app
 from ..collect.session import Session
 from ..collect.streams import StreamSpec
+from ..nodes.common.protocol import pack_record
 from ..nodes.common.server import add_page_routes, node_meta
+from ..nodes.common.timesync import SyncSample, estimate_offset
 
 TELEMETRY = ("arm_left/stream", "arm_right/stream", "estimator/stream", "swerve/stream", "camera/imu/stream")
 COLOR = "camera/color"
+
+
+class LidarSpec(StreamSpec):
+    """Subscribe only to the configured workstation node. Keep native times for offline work."""
+
+    def __init__(self, port):
+        super().__init__("lidar/packets", "lidar.packets", "stream", {"streams": "packets", "every": "true"})
+        self.port = port
+        self.clock = None
+        self.last = -math.inf
+        self.latest = None
+        self.frames = self.clamped = 0
+
+    def state(self, now):
+        return dict(frames=self.frames, clamped=self.clamped,
+                    age_s=None if self.latest is None else round(now-self.latest, 2),
+                    sync_age_s=round(now-self.clock.t_client, 2),
+                    sync_uncertainty_ms=round(1000*self.clock.uncertainty, 2))
+
+    def url(self, robot):
+        return f"http://127.0.0.1:{self.port}/stream"
+
+    async def sync(self, streams):
+        samples = []
+        for attempt in range(5):
+            t0 = time.monotonic()
+            try:
+                r = await streams.client.get("/nodes/estimator/time", headers={"via": streams.via}, timeout=2.0 if attempt == 0 else .6)
+                t1 = time.monotonic()
+                ts = float(r.raise_for_status().json()["mono"])
+                if math.isfinite(ts):
+                    samples.append(SyncSample(t0, ts, t1))
+            except httpx.TimeoutException:
+                # Cold local hostname resolution can exceed a normal sync round trip.
+                continue
+            except (httpx.HTTPError, ValueError, TypeError, KeyError):
+                break
+        if samples:
+            self.clock = estimate_offset(samples)
+
+    async def refresh(self, streams):
+        while True:
+            await asyncio.sleep(30)
+            await self.sync(streams)
+
+    def prepare(self, raw, header):
+        if header.get("type") == "ping":
+            source = "t_send"
+        elif header.get("type") == "frame":
+            source = "t_sensor" if header.get("t_sensor") is not None else "t_capture"
+            self.frames += 1
+            self.latest = time.monotonic()
+        else:
+            return raw
+        stamp = self.clock.to_server(header[source])
+        # A newly valid sensor estimate or a new sync burst can move the estimate back.
+        header.update(t_recording=max(self.last, stamp), recording_source=source,
+                      recording_clamped=stamp < self.last, recording_sync=self.clock.as_dict())
+        self.clamped += int(header["recording_clamped"])
+        self.last = header["t_recording"]
+        return pack_record(header, raw[len(raw) - header["len"]:])
 
 
 class Settings(BaseModel):
@@ -53,6 +117,7 @@ class Settings(BaseModel):
 class RecordingStart(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     task: str = Field(min_length=1, max_length=140, pattern=r"^[^<>\x00-\x1f]+$")
+    lidar: bool = Field(False, strict=True, description="Save raw sweeps from the local LiDAR node.")
     color: bool = Field(False, strict=True, description="Explicitly save the head camera MJPEG stream.")
     duration_s: float | None = Field(None, gt=0, le=86400, allow_inf_nan=False)
 
@@ -84,7 +149,9 @@ class Completed(Library):
 
 
 class Recorder:
-    def __init__(self, settings, origin):
+    def __init__(self, settings, origin, *, lidar_port=None):
+        self.lidar_port = lidar_port
+        self.lidar = None
         self.settings, self.origin = settings, origin
         self.path = settings.directory / "recordings"
         self.streams = None
@@ -92,6 +159,12 @@ class Recorder:
         self.failure = None
         self.options = None
         self.ending = False
+
+    def specs(self):
+        specs = self.settings.specs()
+        if self.lidar_port is not None:
+            specs.append(LidarSpec(self.lidar_port))
+        return specs
 
     def space(self):
         p = self.path.resolve()
@@ -119,7 +192,9 @@ class Recorder:
         elapsed = 0
         if s and "started_mono" in s.meta:
             elapsed = (s.meta.get("stopped_mono") or self.finished or time.monotonic()) - s.meta["started_mono"]
-        return dict(upstream=self.origin, state=phase, active=running, error=self.failure, id=s.dir.name if s else None,
+        return dict(lidar_available=self.lidar_port is not None,
+                    lidar=self.lidar.state(self.finished or time.monotonic()) if self.lidar else None,
+                    upstream=self.origin, state=phase, active=running, error=self.failure, id=s.dir.name if s else None,
                     elapsed_s=round(elapsed, 1), options=self.options, reason=s.meta.get("stop_reason") if s else None,
                     streams=stats.get("streams", {}), bytes=stats.get("bytes", 0), free_mb=self.space(),
                     directory=str(self.path), feeds=self.streams.stats(), telemetry=self.settings.telemetry)
@@ -127,6 +202,16 @@ class Recorder:
     async def start(self, body: RecordingStart):
         if self.active:
             raise HTTPException(409, "A recording is already active on this proxy.")
+        lidar = None
+        if body.lidar:
+            if self.lidar_port is None:
+                raise HTTPException(409, "Configure a local LiDAR node before recording packets.")
+            lidar = LidarSpec(self.lidar_port)
+            await lidar.sync(self.streams)
+            if lidar.clock is None:
+                raise HTTPException(503, "Could not align LiDAR with the robot clock at /nodes/estimator/time.")
+            if self.active:
+                raise HTTPException(409, "A recording is already active on this proxy.")
         if self.space() <= self.settings.reserve_mb:
             raise HTTPException(507, "Recording would cross the disk reserve.")
         name = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:8]
@@ -139,6 +224,9 @@ class Recorder:
         except OSError as e:
             raise HTTPException(507, "Cannot create the local recording directory.") from e
         self.ending = False
+        self.lidar = lidar
+        if lidar:
+            self.session.specs.append(lidar)
         self.options = body
         self.reason = "interrupted"
         self.failure = self.finished = None
@@ -147,6 +235,7 @@ class Recorder:
 
     async def run(self):
         s = self.session
+        refresh = asyncio.create_task(self.lidar.refresh(self.streams)) if self.lidar else None
         task = asyncio.create_task(s.run(install_signals=False))
         start = time.monotonic()
         try:
@@ -183,6 +272,9 @@ class Recorder:
                 s.request_stop()
                 await asyncio.gather(task, return_exceptions=True)
         finally:
+            if refresh:
+                refresh.cancel()
+                await asyncio.gather(refresh, return_exceptions=True)
             self.finished = time.monotonic()
             if not s.meta.get("stopped_wall"):
                 s.meta.update(stop_reason=self.failure or self.reason,

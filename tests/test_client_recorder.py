@@ -246,3 +246,67 @@ def test_agent_api_collisions_preserve_original_handler(tmp_path, existing):
         assert result["overlay_errors"]["agent_interface"] == "upstream owns " + existing
         assert c.post("/nodes/agent_interface/recording/start", json={"task": "check"}).json()["original"]
         assert c.get("/local/state").json()["state"] == "idle"
+
+
+def test_lidar_requires_loopback(tmp_path):
+    with recorder(tmp_path, []) as c:
+        assert not c.get("/local/state").json()["lidar_available"]
+        assert c.post("/local/start", json={"task": "lidar", "lidar": True}).status_code == 409
+
+
+def test_raw_lidar_recording(tmp_path):
+    from robot_utils.collect.records import header_time, time_field_name
+    from robot_utils.nodes.lidar.node import replay, simulate
+
+    packet = next(simulate())
+    calls = []
+
+    class Sweeps(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for seq, sensor in enumerate([None, 98., 101.]):
+                yield pack_record(dict(type="frame", stream="packets", encoding="raw", seq=seq,
+                                       blocks=1, packet_t=[100.+seq], t_sensor=sensor, t_capture=100.+seq,
+                                       width=len(packet), height=1, dropped=2 if seq == 0 else 0, complete=False),
+                                  packet)
+            yield pack_record(dict(type="ping", t_send=102.))
+            await asyncio.sleep(10)
+
+    def serve(req):
+        calls.append(req)
+        if req.url.host == "127.0.0.1":
+            assert str(req.url) == "http://127.0.0.1:8192/stream?streams=packets&every=true"
+            return httpx.Response(200, stream=Sweeps())
+        assert req.url.host == "robot.invalid"
+        if req.url.path == "/nodes/estimator/time":
+            if sum(r.url.path == req.url.path for r in calls) == 1:
+                raise httpx.ReadTimeout("cold clock connection")
+            return httpx.Response(200, json={"mono": time.monotonic()+200})
+        if req.url.path.endswith("/stream"):
+            return httpx.Response(200, stream=Frames())
+        return httpx.Response(200, json={})
+
+    config = Registry(recording=Settings(directory=tmp_path, telemetry=("arm_left/stream",)),
+                      client_nodes=[dict(name="lidar", kind="loopback", port=8192)])
+    with TestClient(create_client(ORIGIN, config, transport=httpx.MockTransport(serve)), base_url=LOCAL) as c:
+        assert c.get("/local/state").json()["lidar_available"]
+        key = c.post("/local/start", json={"task": "scan", "lidar": True}).json()["id"]
+        wait(c, "recording")
+        assert c.get("/local/window/lidar.packets").status_code == 200
+        done = c.post("/local/stop", json={"id": key}).json()
+        assert done["streams"]["lidar.packets"]["partial"] == 3
+        assert done["streams"]["lidar.packets"]["dropped"] == 2
+        assert c.get("/local/browse/api/library").json()["items"][0]["key"] == key
+        assert sum(req.url.host == "127.0.0.1" for req in calls) == 1
+    session = tmp_path / "recordings" / key
+    meta = json.loads((session / "session.json").read_text())
+    assert meta["stats"]["lidar.packets"]["partial"] == 3
+    path = next(session.glob("lidar.packets.*.bin"))
+    assert next(replay(path)) == packet
+    data = RecordReader().feed(path.read_bytes())
+    ping, _ = data.pop()
+    assert ping["type"] == "ping" and header_time(ping) == pytest.approx(302, abs=.05)
+    assert [header_time(h) for h, _ in data] == pytest.approx([300, 300, 301], abs=.05)
+    assert [h["recording_clamped"] for h, _ in data] == [False, True, False]
+    for i, (h, payload) in enumerate(data):
+        assert h["packet_t"] == [100+i] and h["t_capture"] == 100+i and payload == packet
+        assert time_field_name(h) == "t_recording"

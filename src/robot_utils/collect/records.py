@@ -14,7 +14,7 @@ record          time field
                 ``t_sensor`` / ``t_end`` / ``t_capture`` (camera IMU); NaN falls back to
                 the next present column
 ``imu``         the same, from the fields carried inline
-``frame``       ``t_sensor`` (≈ the capture instant, camera clock mapped by the SDK),
+``frame``       ``t_recording`` for clock-aligned workstation frames, else ``t_sensor`` (≈ the capture instant, camera clock mapped by the SDK),
                 else ``t_capture`` (SDK receipt on the Pi) when ``t_sensor`` is null
 ``headset``     ``t_rx`` (the Pi's arrival stamp of the Quest frame)
 ``sent``        ``t_send`` (when the datagram went to the WBC)
@@ -41,8 +41,8 @@ from robot_utils.scene3d.format import _HEADER, FRAME_MAGIC, frame_bytes
 _LEN = struct.Struct(">I")
 
 ROW_TIME_FIELDS = ("t_tick", "t", "t_sensor", "t_end", "t_capture")
-HEADER_TIME_FIELDS = {"headset": ("t_rx",), "sent": ("t_send",), "event": ("t",), "ping": ("t_send",),
-                      "frame": ("t_sensor", "t_capture"), "scene3d": ("t_rx",),
+HEADER_TIME_FIELDS = {"headset": ("t_rx",), "sent": ("t_send",), "event": ("t",), "ping": ("t_recording", "t_send"),
+                      "frame": ("t_recording", "t_sensor", "t_capture"), "scene3d": ("t_rx",),
                       "hint": ("t_rx",)}
 
 
@@ -187,6 +187,8 @@ def time_field_name(header: dict, fields=None) -> Optional[str]:
         cols = [k for k in ROW_TIME_FIELDS if k in fields]
         return cols[0] if cols else None
     names = HEADER_TIME_FIELDS.get(header.get("type"))
+    if names and names[0] == "t_recording" and "t_recording" not in header:
+        return names[1]
     return names[0] if names else None
 
 

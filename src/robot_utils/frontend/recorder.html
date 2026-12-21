@@ -32,7 +32,7 @@ th:first-child,td:first-child{text-align:left}tr:last-child td{border:none}
 <div id="options" class="ru-row">
 <input id="label" type="text" required maxlength="140" placeholder="What are you recording?" aria-label="Recording name">
 <select id="duration" aria-label="Stop after"><option value="">Manual stop</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="300">5 minutes</option><option value="900">15 minutes</option><option value="3600">1 hour</option></select></div>
-<div class="ru-row" id="save"><label><input id="camera" type="checkbox"> Include head camera</label><button type="submit" id="go" class="ru primary" disabled>Start recording</button></div>
+<div class="ru-row" id="save"><label><input id="camera" type="checkbox"> Include head camera</label><label id="lidar-option" hidden><input id="lidar" type="checkbox"> Include raw LiDAR</label><button type="submit" id="go" class="ru primary" disabled>Start recording</button></div>
 </form>
 <p id="details" class="ru-muted">Recording continues if you close this tab. Anyone using this proxy can stop it.</p>
 <p id="problem" class="ru-err" role="alert" hidden></p>
@@ -41,7 +41,8 @@ th:first-child,td:first-child{text-align:left}tr:last-child td{border:none}
 <img id="frame" alt="Latest recorded frame" style="display:block;width:100%;margin-top:10px;border-radius:6px"></details>
 <section class="ru-card" data-panel="inputs" data-role="telemetry">
 <div class="ru-row ru-spread"><h2>Streams</h2><a id="play" hidden>Review this session →</a></div>
-<table><thead><tr><th>Source</th><th>Rate / s</th><th>Records</th><th>Gaps</th><th>Drops</th><th>Readers</th></tr></thead><tbody id="rows"></tbody></table>
+<table><thead><tr><th>Source</th><th>Rate / s</th><th>Records</th><th>Gaps</th><th>Drops</th><th>Partial</th><th>Readers</th></tr></thead><tbody id="rows"></tbody></table>
+<p id="sync" hidden></p>
 </section>
 <p class="ru-muted">Saved on this computer</p><div id="location" class="ru-mono"></div>
 </div></main>
@@ -50,7 +51,7 @@ const $=id=>document.getElementById(id);
 let state=null, busy=false, generation=0;
 function warn(message){$('problem').hidden=!message;$('problem').textContent=message||''}
 function show(s){
-  if(state?.active&&!s.active)$('camera').checked=false;
+  if(state?.active&&!s.active){$('camera').checked=false;$('lidar').checked=false;}
   state=s;
   $('origin').textContent='Upstream · '+s.upstream;
   $('preview').hidden=!(s.active&&s.options.color);
@@ -63,7 +64,8 @@ function show(s){
   $('size').textContent=(s.bytes/1e6).toFixed(1)+' MB';
   $('free').textContent=(s.free_mb/1000).toFixed(1)+' GB';
   $('options').hidden=s.active;$('label').disabled=s.active;$('camera').disabled=s.active;
-  if(s.active) $('camera').checked=s.options.color;
+  $('lidar-option').hidden=!s.lidar_available;$('lidar').disabled=s.active;
+  if(s.active){$('camera').checked=s.options.color;$('lidar').checked=s.options.lidar;}
   $('go').disabled=busy||s.state==='stopping';$('go').textContent=s.active?'Stop & save':'Start recording';
   $('go').classList.toggle('active',s.active);
   $('details').textContent=s.active?'Recording continues if you close this tab. Anyone using this proxy can stop it.':
@@ -74,13 +76,21 @@ function show(s){
   $('rows').replaceChildren();
   const names=Object.keys(s.streams);
   if(!names.length)names.push(...s.telemetry.map(x=>x.replace('/stream','').replace('/','.')));
+  if($('lidar').checked&&!names.includes('lidar.packets'))names.push('lidar.packets');
   if($('camera').checked&&!names.includes('camera.color'))names.push('camera.color');
   for(const name of names){
     const d=s.streams[name], row=$('rows').insertRow();
-    for(const value of [name,d&&s.active?d.rate:'–',d?.records,d?.gaps,d?.dropped,s.feeds[name]?.subscribers||0]){
+    for(const value of [name,d&&s.active?d.rate:'–',d?.records,d?.gaps,d?.dropped,name==='lidar.packets'?d?.partial:'–',s.feeds[name]?.subscribers||0]){
       row.insertCell().textContent=value??'–';
     }
     if(s.active&&d&&!d.connected)row.className='ru-warn';
+  }
+  $('sync').hidden=!s.lidar;
+  if(s.lidar){
+    const l=s.lidar,stale=l.age_s===null||l.age_s>2;
+    $('sync').className=stale||l.sync_age_s>65?'ru-warn':'ru-muted';
+    $('sync').textContent='LiDAR · '+l.frames+' batches · '+(l.age_s===null?'No data':l.age_s+' s since last batch')+
+      ' · Clock bound at sync ±'+l.sync_uncertainty_ms+' ms ('+l.sync_age_s+' s ago) · '+l.clamped+' timestamps clamped';
   }
   if(s.error)warn(s.error);
 }
@@ -101,11 +111,11 @@ $('form').onsubmit=async event=>{
   event.preventDefault();if(!state||busy)return;
   busy=true;generation++;$('go').disabled=true;warn('');
   try{
-    const s=state.active?await call('stop',{id:state.id}):await call('start',{task:$('label').value,color:$('camera').checked,duration_s:Number($('duration').value)||null});
+    const s=state.active?await call('stop',{id:state.id}):await call('start',{task:$('label').value,color:$('camera').checked,lidar:$('lidar').checked,duration_s:Number($('duration').value)||null});
     busy=false;show(s);
   }catch(e){busy=false;warn(e.message)}
 };
-$('camera').onchange=()=>{if(state)show(state)};
+$('lidar').onchange=$('camera').onchange=()=>{if(state)show(state)};
 async function poll(){
   const token=generation;
   try{if(!busy){const s=await call('state');if(token===generation)show(s)}}

@@ -258,7 +258,7 @@ class Session:
         return {"dir": str(self.dir), "streams": {r.spec.name: {"connected": r.stats.connected,
                                                                 "rate": round(r.stats.rate(), 1),
                                                                 "records": r.stats.records, "gaps": r.stats.gaps,
-                                                                "dropped": r.stats.dropped}
+                                                                "dropped": r.stats.dropped, "partial": r.stats.partial}
                                                   for r in self.recorders},
                 "bytes": sum(r.stats.bytes for r in self.recorders),
                 "episodes": None if idx is None else {
@@ -409,7 +409,7 @@ class Session:
                           "scenes": [s.info() for s in self.scenes],
                           "stats": {r.spec.name: {"records": r.stats.records, "rows": r.stats.rows,
                                                   "bytes": r.stats.bytes, "dropped": r.stats.dropped,
-                                                  "gaps": r.stats.gaps} for r in self.recorders}})
+                                                  "gaps": r.stats.gaps, "partial": r.stats.partial} for r in self.recorders}})
         self._write_meta()
         self._print_status()
         print(f"collect: stopped ({self.meta['stop_reason']}); {len(self.index.finished)} episodes in "

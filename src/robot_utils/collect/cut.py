@@ -160,7 +160,7 @@ def _cut_stream(files, outs: list[_EpisodeOut], name: str):
                 o.records += 1
                 o.dropped += int(h.get("dropped") or 0)
                 o.types[kind] = o.types.get(kind, 0) + 1
-                if kind == "frame" and h.get("t_sensor") is None:
+                if kind == "frame" and h.get("t_sensor") is None and "t_recording" not in h:
                     o.time_fields.setdefault("frame (no t_sensor)", "t_capture")
                 else:
                     o.time_fields.setdefault(kind, time_field_name(h))
