@@ -58,7 +58,7 @@ class Slam(BaseModel):
 
 
 class Service(BaseModel):
-    """Local service with optional proxy ownership for the two built-in LiDAR nodes."""
+    """Local service with optional proxy ownership for the built-in LiDAR nodes."""
     model_config = ConfigDict(extra="forbid")
     name: Name
     kind: Literal["loopback"]
@@ -67,8 +67,8 @@ class Service(BaseModel):
 
     @model_validator(mode="after")
     def managed_name(self):
-        if self.managed and self.name not in ("lidar", "lidar_slam"):
-            raise ValueError("Only lidar and lidar_slam have workstation launchers")
+        if self.managed and self.name not in ("lidar", "lidar_slam", "lidar_obstacles"):
+            raise ValueError("Only lidar, lidar_slam and lidar_obstacles have workstation launchers")
         return self
     needs: tuple[Name, ...] = ()
 
@@ -302,7 +302,7 @@ def create_client(upstream: str, config: Registry, *, transport=None, port=None)
     async def lifespan(app):
         async with AsyncExitStack() as stack:
             from .workstation import managed_service
-            for name in ("lidar", "lidar_slam"):
+            for name in ("lidar", "lidar_slam", "lidar_obstacles"):
                 service = nodes.get(name)
                 if isinstance(service, Service) and service.managed:
                     root = config.recording.directory if config.recording else Path(".client").resolve()

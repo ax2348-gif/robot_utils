@@ -7,7 +7,11 @@ from contextlib import asynccontextmanager
 
 import httpx
 
-MODULES = {"lidar": "robot_utils.nodes.lidar", "lidar_slam": "robot_utils.nodes.lidar_slam"}
+MODULES = {
+    "lidar_obstacles": "robot_utils.nodes.lidar_obstacles",
+    "lidar": "robot_utils.nodes.lidar",
+    "lidar_slam": "robot_utils.nodes.lidar_slam",
+}
 
 
 @asynccontextmanager
@@ -19,6 +23,8 @@ async def managed_service(name, port, proxy_port, root):
         deps = root / "slam-deps"
         if deps.is_dir():
             env["PYTHONPATH"] = os.pathsep.join(filter(None, [env.get("PYTHONPATH"), str(deps)]))
+    elif name == "lidar_obstacles":
+        args.extend(["--proxy", f"http://127.0.0.1:{proxy_port}"])
     elif name != "lidar":
         raise ValueError("Unknown workstation service")
     # Do not adopt an independently running listener or send it a shutdown signal.

@@ -1,0 +1,62 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local obstacles</title><link rel="stylesheet" href="common/ui.css"><script src="../../themes/theme.js"></script>
+<style>
+*{box-sizing:border-box}h2,h3,dd,dl{margin:0}.ru-body{display:grid;grid-template-columns:minmax(0,1fr) 306px;gap:14px;align-items:start}.ru-card{min-width:0;margin:0}
+.ru-head{margin-bottom:14px}a{color:var(--signal)}canvas{width:100%;height:min(68vh,770px);background:#0c1824;display:block;margin:12px 0;border-radius:8px;cursor:crosshair}
+dl{display:grid;grid-template-columns:1fr auto;gap:10px;margin:14px 0}dd{font:14px var(--mono);text-align:right}
+select{background:transparent;border:1px solid var(--rule);padding:7px;color:inherit;border-radius:6px;font:inherit}
+small,p,dt{color:var(--muted)}p{overflow-wrap:anywhere}aside{display:grid;gap:14px}
+@media(max-width:820px){.ru-body{grid-template-columns:1fr}canvas{height:52vh}}
+</style></head>
+<body data-page="lidar_obstacles"><div id="band"></div>
+<main class="ru-wrap"><header class="ru-head ru-row ru-spread"><div class="ru-row"><h2>Local obstacles</h2><span class="ru-pill" id="state">Connecting</span></div><nav class="ru-row"><a href="state">State</a><a href="docs">API docs</a></nav></header>
+<div class="ru-body"><section class="ru-card" data-panel="map" data-role="view">
+<div class="ru-row ru-spread"><h3>Elevation · forward up</h3><select id="view" aria-label="Visible region"><option value="4">4 m radius</option><option value="2" selected>Front 2 m</option><option value="1">Front 1 m</option></select></div>
+<canvas id="map"></canvas><div class="ru-row"><span>● Unknown</span><span style="color:#699bc2">● Floor</span><span style="color:#13aa91">● Raised</span><span style="color:#db6526">● Hazard</span></div>
+<p id="pick">Point at a cell to inspect its height and age.</p></section>
+<aside><section class="ru-card" data-panel="evidence" data-role="telemetry">
+<h3>Forward corridor</h3><p id="front"></p><small>Nearest flagged cell within ±27 cm of center. Distance from base center.</small>
+<dl id="stats"></dl><small id="note"></small></section>
+<section class="ru-card" data-panel="limits" data-role="telemetry"><h3>Coverage</h3>
+<p>Head IMU · LiDAR · odometry</p><p>1 cm cells · 4 m radius · 20 cm height limit. Missing cells are unknown. Low steps, thin objects and drop-offs can be missed.</p><small>Observation only. No braking or motion control.</small></section></aside></div></main>
+<script>
+const el=id=>document.getElementById(id),cv=el('map'),ctx=cv.getContext('2d');
+let cells=new Map(),cx,cy,k,last=0;
+function inspect(e){
+ const b=cv.getBoundingClientRect(),x=Math.round((cy-(e.clientY-b.top)*cv.height/b.height)/k),y=Math.round((cx-(e.clientX-b.left)*cv.width/b.width)/k);
+ const v=cells.get(x*1000+y);
+ el('pick').textContent=x+' cm forward · '+y+' cm left · '+(v?v[0]+' mm · '+v[1]+' ms at sweep · '+v[2]+' hits · '+Math.round(v[3]/2.55)+'% patch evidence':'unknown')
+}
+cv.onpointermove=inspect;
+function clear(msg){
+ cells.clear();ctx.clearRect(0,0,cv.width,cv.height);el('state').textContent='Unavailable';el('front').textContent=msg;el('stats').replaceChildren();el('pick').textContent='No current grid';el('note').textContent=''
+}
+function draw(a){
+ const d=new DataView(a),n=d.getUint32(0,true),m=JSON.parse(new TextDecoder().decode(new Uint8Array(a,4,n)));
+ const scale=devicePixelRatio,w=cv.width=cv.clientWidth*scale,h=cv.height=cv.clientHeight*scale,r=Number(el('view').value);
+ cx=w/2;cy=r===4?h/2:h*.88;k=r===4?Math.min(w,h)/820:Math.min(w/1.6,h*.82)/(r*100);
+ cells.clear();
+ for(let j=4+n;j<a.byteLength;j+=12){
+  const x=d.getInt16(j,true),y=d.getInt16(j+2,true),z=d.getInt16(j+4,true),age=d.getUint16(j+6,true),haz=d.getUint8(j+11);
+  cells.set(x*1000+y,[z,age,d.getUint16(j+8,true),d.getUint8(j+10)]);
+  ctx.fillStyle=haz?'#ff8645':z>=10?'#36c6ad':'#75a8d4';ctx.globalAlpha=1-age/850;
+  ctx.fillRect(cx-(y+.5)*k,cy-(x+.5)*k,Math.max(1,k),Math.max(1,k))
+ }
+ ctx.globalAlpha=1;ctx.strokeStyle='#a4c1d355';ctx.fillStyle='#e1ebf2';ctx.font=12*scale+'px sans-serif';
+ for(let j=50;j<=400;j+=50){ctx.beginPath();ctx.arc(cx,cy,k*j,0,2*Math.PI);ctx.stroke();ctx.fillText(j/100+' m',cx+5,cy-k*j-4)}
+ ctx.strokeStyle='#eef6ff';ctx.strokeRect(cx-21.59*k,cy-21.59*k,43.18*k,43.18*k);ctx.setLineDash([4,5]);
+ for(let sign of [-1,1]){ctx.beginPath();ctx.moveTo(cx+sign*27*k,cy);ctx.lineTo(cx+sign*27*k,0);ctx.stroke()}
+ el('state').textContent=m.state;el('front').textContent=m.slip_risk?'Tilt risk · history suspended':m.front_m===null?'No supported detection':m.front_m.toFixed(2)+' m ahead';
+ el('stats').replaceChildren();
+ for(let [key,value] of Object.entries({'Observed cells':m.cells,'Hazard cells':m.hazards,'Sweeps':m.sweeps,'History':m.span_ms+' ms','Sweep age':m.age_ms+' ms','Compute':m.compute_ms+' ms','Roll / pitch':m.tilt_rad.map(v=>(v*180/Math.PI).toFixed(2)+'°').join(' / '),'Sequence':m.seq})){
+ for(let [tag,v] of [['dt',key],['dd',value]]){let t=document.createElement(tag);t.textContent=v;el('stats').append(t)}}
+ el('note').textContent='Age at node response. Cell ages are relative to this sweep.';last=performance.now()
+}
+async function poll(){
+ try{const r=await fetch('grid',{cache:'no-store',signal:AbortSignal.timeout(500)});
+ if(!r.ok){const m=(await r.json()).detail;clear(m.reason||m.state||'Waiting for input')}else draw(await r.arrayBuffer())
+ }catch{clear('Waiting for current data')}
+ setTimeout(poll,130)
+}
+setInterval(()=>{if(last&&performance.now()-last>600)clear('Stale grid')},200);poll()
+</script></body></html>
