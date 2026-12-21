@@ -12,7 +12,11 @@ strong{font-variant-numeric:tabular-nums}a{color:var(--signal)}button{margin:4px
 <header class="ru-row ru-head"><h2>SLAM navigation</h2><nav class="ru-row"><a href="../../">Dashboard</a><a href="../lidar_slam/">SLAM</a><a href="../lidar_obstacles/">Obstacles</a><a href="../pose_servo/">Pose servo</a><a href="docs">API</a></nav><span id="estop"></span></header>
 <main><div><canvas id="map"></canvas></div><aside class="ru-card">
 <strong id="health">Checking live localization…</strong>
-<p id="owner"></p>
+<p id="owner"></p><div id="rates"></div>
+<details><summary>Pose servo limits</summary>
+<p>Enable uses servo defaults. Edit while idle for this session.</p>
+<form id="caps"></form><button id="apply" class="ru" disabled>Apply limits</button>
+<a href="../pose_servo/">All servo settings</a></details>
 <div class="ru-row"><button class="ru" id="enable" disabled>Enable base</button><button class="ru" id="disable" disabled>Disable</button></div><p id="info" role="status">Loading map…</p>
 <div class="ru-row"><button class="ru" id="refresh">Refresh map</button><button class="ru" id="stop">Cancel & brake</button></div>
 <button class="ru live" id="go" disabled>Confirm route</button>
@@ -28,7 +32,7 @@ strong{font-variant-numeric:tabular-nums}a{color:var(--signal)}button{margin:4px
 <p id="notice" role="status"></p>
 <hr><p>Click mapped floor to preview. Check the turning clearance and the entire corridor before confirming. The robot faces along the route.</p>
 <p><b style="color:#16bfa4">●</b> Robot and forward direction<br><b style="color:#faab35">━</b> Reviewed route and clearance<br><b style="color:#ef6852">●</b> Low obstacles · 10 s near-field memory<br>White walls · blue floor · dark unknown</p>
-<p>Supervised test · 8 cm/s aligned · 5 cm/s while aligning or with partial coverage. Keep the stop control in reach. Blind spots and low objects can be missed.</p>
+<p>Supervised test · Pose servo speed when aligned · 5 cm/s while aligning or with partial coverage. Keep the stop control in reach. Blind spots and low objects can be missed.</p>
 <p>Assumes a 40 cm map radius with arms tucked. The live grid covers the lowest 20 cm only. Watch for overhangs and people.</p>
 </aside></main></div><script src="common/ui.js"></script><script>
 const $=id=>document.getElementById(id),c=$("map"),ctx=c.getContext("2d");
@@ -96,7 +100,7 @@ async function poll(){
  $("detection").disabled=$("budget").disabled=busy;
  if(busy&&r.detection){$("detection").value=r.detection;$("budget").value=r.odom_limit_m;settings()}
  if(!busy&&active){$("detection").value="full";settings()}
- if(busy||active){$("info").textContent=[r.status,r.detail].filter(Boolean).join(" · ");active=busy}
+ if(busy||active){$("info").textContent=[r.status,r.detail,busy&&r.speed_m_s?r.speed_m_s+" m/s · "+r.speed_reason:""].filter(Boolean).join(" · ");active=busy}
  if(tag&&performance.now()>expires){clear();$("info").textContent="Preview expired. Select a destination."}
  let [s]=await api("live?detection="+$("detection").value);live=s;if(view&&view.run!==s.run){clear();view=null;ctx.clearRect(0,0,c.width,c.height);throw Error("Map changed · refresh")}
  $("health").textContent=(s.predicted?"Odometry · "+Math.max(0,r.odom_limit_m-s.odom_since_fix_m).toFixed(2)+" m remaining · ":"Live · ")+s.pose.slice(0,2).map(x=>x.toFixed(2)).join(", ")+" m";draw()
@@ -104,6 +108,22 @@ async function poll(){
  setTimeout(poll,220)
 }
 for(let btn of ["enable","disable"])$(btn).onclick=async()=>{clear();try{await api(btn,{});$("info").textContent=btn==="enable"?"Base enabled. Select a destination.":"Base disabled."}catch(e){$("info").textContent=e.message}};
-async function robot(){try{let [s]=await api("../pose_servo/state");s.estop={latched:!!s.swerve?.estop};estop.update(s);band.update(s,{live:s.enabled});$("owner").textContent=s.holder||"Base disabled";$("enable").disabled=!!s.enabled||!live;$("disable").disabled=s.holder!=="slam_navigation"||s.status!=="idle"||busy}catch{$("owner").textContent="Pose servo unavailable";$("enable").disabled=true}setTimeout(robot,1200)}
+const limits={max_speed:"Speed (m/s)",max_omega:"Yaw (rad/s)",max_accel:"Accel (m/s²)",max_alpha:"Yaw accel (rad/s²)",max_jerk:"Jerk (m/s³)",max_ang_jerk:"Yaw jerk (rad/s³)"};
+for(const [k,name] of Object.entries(limits))$("caps").insertAdjacentHTML("beforeend",`<label style="display:flex;justify-content:space-between;margin:6px 0">${name}<input id="${k}" style="width:70px" type="number" required min="0" step="any" disabled></label>`);
+let dirty=false;
+$("caps").oninput=()=>dirty=true;
+$("caps").onsubmit=e=>e.preventDefault();
+$("apply").onclick=async()=>{
+ if(!$("caps").reportValidity()||busy)return;
+ try{await api("../pose_servo/config",Object.fromEntries(Object.keys(limits).map(k=>[k,$(k).valueAsNumber])));dirty=false;clear();draw();$("info").textContent="Limits updated. Select a destination."}catch(e){$("info").textContent=e.message}
+};
+function rates(s){
+ const canEdit=s.enabled&&s.holder==="slam_navigation"&&s.status==="idle"&&!busy;
+ if(!s.enabled)dirty=false;
+ for(const k of Object.keys(limits)){if(!dirty)$(k).value=s.config[k];$(k).disabled=!canEdit}
+ $("apply").disabled=!canEdit;
+ $("rates").textContent=(s.enabled?"Limits ":"Servo defaults ")+s.config.max_speed+" m/s · "+s.config.max_omega+" rad/s";
+}
+async function robot(){try{let [s]=await api("../pose_servo/state");rates(s);s.estop={latched:!!s.swerve?.estop};estop.update(s);band.update(s,{live:s.enabled});$("owner").textContent=s.holder||"Base disabled";$("enable").disabled=!!s.enabled||!live;$("disable").disabled=s.holder!=="slam_navigation"||s.status!=="idle"||busy}catch{$("owner").textContent="Pose servo unavailable";$("enable").disabled=true}setTimeout(robot,1200)}
 poll();robot();refresh()
 </script></body></html>

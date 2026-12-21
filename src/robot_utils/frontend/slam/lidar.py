@@ -6,7 +6,7 @@ import json
 import math
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
 
 import cv2
@@ -16,6 +16,7 @@ from scipy.spatial import cKDTree
 
 from ...nodes.lidar_obstacles.grid import DTYPE
 from ...nodes.swerve.constants import FRAME
+from ...nodes.pose_servo.planner import stop_distance
 from .mapping import Grid, Refused, require
 from .registration import rot, wrap
 from .server import TTL, Controller, near
@@ -81,19 +82,7 @@ class DirectServo:
 
     async def enable(self):
         await self.get("pose_servo/curve_stream")
-        return await self.post(
-            "enable",
-            client=HOLDER,
-            config=dict(
-                max_speed=0.08,
-                max_omega=0.45,
-                max_accel=0.2,
-                max_alpha=0.8,
-                max_jerk=0.8,
-                max_ang_jerk=3.0,
-                require_imu=True,
-            ),
-        )
+        return await self.post("enable", client=HOLDER)
 
     async def disable(self):
         s = await self.state()
@@ -161,7 +150,7 @@ class Scene:
     def local(self, path):
         return (path - self.pose[:2]) @ rot(-self.pose[2])
 
-    def check(self, path, turn=False):
+    def check(self, path, turn=False, speed=.30):
         q = self.local(path)
         check_sweep(self.hazards, q, turn)
         if turn:
@@ -174,7 +163,7 @@ class Scene:
         strip = np.c_[x.ravel(), y.ravel()]
         strip[:, 1] += np.interp(strip[:, 0] - 0.29, q[:, 0], q[:, 1])
         supported = cKDTree(self.floor).query(strip)[0].reshape(x.shape) < 0.055
-        return 0.08 if supported.mean() >= 0.90 and supported.mean(axis=0).min() >= 0.7 else 0.05
+        return speed if supported.mean() >= 0.90 and supported.mean(axis=0).min() >= 0.7 else 0.05
 
 
 def plan_route(grid, scene, target):
@@ -209,13 +198,13 @@ def headings(path, initial):
     return yaw, turns.tolist()
 
 
-def local_window(path, pose, index):
+def local_window(path, pose, index, horizon=HORIZON):
     # Project locally to prevent jumps across nearby branches.
     i = index + int(np.argmin(np.linalg.norm(path[index : index + 9] - pose[:2], axis=1)))
     i = min(i, len(path) - 2)
-    a = path[i : i + 16]
+    a = path[i : i + math.ceil(horizon / .015) + 2]
     d = arc(a)
-    j = max(2, int(np.searchsorted(d, HORIZON, side="right")))
+    j = max(2, int(np.searchsorted(d, horizon, side="right")))
     a = a[:j]
     offset = pose[:2] - a[0]
     if np.any(offset):
@@ -227,7 +216,7 @@ def local_window(path, pose, index):
         distance = arc(joined)
         if distance[-1] < 1e-5:
             return i, pose[None, :2], pose[2]
-        length = min(HORIZON, distance[-1])
+        length = min(horizon, distance[-1])
         samples = np.linspace(0, length, max(3, math.ceil(length / .02) + 1))
         a = np.column_stack([np.interp(samples, distance, axis) for axis in joined.T])
     directions = np.unwrap(np.arctan2(*np.diff(a, axis=0).T[::-1]))
@@ -271,31 +260,34 @@ class Plan:
 def estimate(state, m, hazards, floor, previous=None, limit=0.0):
     """Use the last accepted map transform across temporary scan-match losses."""
     key = (state.get("run_id"), m["epoch"])
-    require(
-        key[0] and state.get("session") == "live"
-        and state["state"] in ("running", "degraded", "confirming", "searching")
-        and state.get("epoch") == m["epoch"] and not state.get("slip_risk", True)
-        and state.get("tilt_rad") is not None
-        and (previous is None or previous.key == key),
-        "SLAM session, odometry epoch or slip status changed",
-    )
+    require(key[0] and state.get("session") == "live", "No live SLAM session")
+    require(state["state"] in ("running", "degraded", "confirming", "searching"),
+            f"SLAM {state['state']} · {state.get('error', '')}")
+    require(state.get("epoch") == m["epoch"], f"Epoch mismatch · SLAM {state.get('epoch')} / grid {m['epoch']}")
+    require(state.get("tilt_rad") is not None, "SLAM head tilt unavailable")
+    if previous is not None:
+        require(previous.key[0] == key[0], "SLAM run changed")
+        require(previous.key[1] == key[1], "Odometry reset")
     o = np.asarray(m["odom"])
     if (state["state"] == "running" and state.get("localized") and state["overlap"] >= .55
             and abs(state["t"] - m["t"]) < .23 and state.get("map_from_odom") is not None):
         t = np.asarray(state["map_from_odom"])
         pose = np.r_[t[:2, :2] @ o[:2] + t[:2, 3], wrap(o[2] + math.atan2(t[1, 0], t[0, 0]))]
         return Scene(m["t"], key, pose, o, hazards, floor, state["revision"])
+    # ICP disagreement raises odometry uncertainty. An accepted fused map
+    # fix remains usable. Only prediction needs trustworthy uncorrected wheels.
+    require(not state.get("slip_risk", True), "No accepted LiDAR fix during suspected wheel slip")
     require(previous is not None, "Need a current map fix to plan")
     delta = o[:2] - previous.odom[:2]
     travelled = previous.uncorrected + float(np.linalg.norm(delta))
-    # Reserve braking distance at 8 cm/s including observation and control delay.
+    # Minimum reserve. The monitor also checks the configured servo braking distance.
     require(travelled + .06 < limit, f"No map fix · braking before {limit:g} m odometry limit")
     angle = previous.pose[2] - previous.odom[2]
     pose = np.r_[previous.pose[:2] + delta @ rot(angle), wrap(o[2] + angle)]
     return Scene(m["t"], key, pose, o, hazards, floor, previous.revision, travelled, True)
 
 
-def continuity(last, current):
+def continuity(last, current, caps=None):
     """Validate physical motion in odometry. Map corrections are not motion."""
     dt = current.stamp - last.stamp
     require(current.key == last.key, "SLAM run or estimator epoch changed")
@@ -304,14 +296,40 @@ def continuity(last, current):
     delta = current.odom[:2] - last.odom[:2]
     distance = float(np.linalg.norm(delta))
     turn = float(wrap(current.odom[2] - last.odom[2]))
-    require(distance <= .03 + .14 * dt, f"Odometry moved {distance:.3f} m in {dt:.3f} s")
-    require(abs(turn) <= .06 + .85 * dt, f"Odometry rotated {math.degrees(turn):.1f}° in {dt:.3f} s")
+    caps = caps or {}
+    require(distance <= .03 + caps.get("max_speed", .3) * dt, f"Odometry moved {distance:.3f} m in {dt:.3f} s")
+    require(abs(turn) <= .06 + caps.get("max_omega", .8) * dt, f"Odometry rotated {math.degrees(turn):.1f}° in {dt:.3f} s")
     predicted = last.pose[:2] + delta @ rot(last.pose[2] - last.odom[2])
     return dict(
         sample_interval_s=dt,
         map_correction_m=float(np.linalg.norm(current.pose[:2] - predicted)),
         map_correction_rad=float(wrap(current.pose[2] - last.pose[2] - turn)),
     )
+
+
+def motion_window(caps):
+    v = caps["max_speed"]
+    reserve = stop_distance(v, caps["max_accel"], caps["max_jerk"]) + .35 * v
+    # Cover one refresh cycle and the braking tail, including sensor delay.
+    horizon = max(HORIZON, .85 * v + reserve + .04)
+    require(horizon + .04 < caps["max_distance"] and horizon < 10,
+            f"Servo curve needs {horizon + .04:.2f} m · adjust speed, braking or max distance")
+    return horizon, reserve
+
+
+def at_servo(scene, state):
+    """Reproject the same observation to the newer estimator sample at dispatch."""
+    row = state.get("latest") or {}
+    if not row or row["t"] <= scene.stamp:
+        return scene
+    require(state["estimator"]["reset_id"] == scene.key[1], "Estimator reset before dispatch")
+    o = np.array([row["x"], row["y"], row["theta"]])
+    angle = scene.pose[2] - scene.odom[2]
+    xy = scene.pose[:2] + (o[:2] - scene.odom[:2]) @ rot(angle)
+    def move(points):
+        return (points @ rot(scene.odom[2]) + scene.odom[:2] - o[:2]) @ rot(-o[2])
+    return replace(scene, pose=np.r_[xy, wrap(o[2] + angle)], odom=o,
+                   hazards=move(scene.hazards), floor=move(scene.floor))
 
 
 class Navigator(Controller):
@@ -398,6 +416,7 @@ class Navigator(Controller):
             radius = RADIUS
             try:
                 session, caps = await self.ready(s)
+                motion_window(caps)
                 require(caps and caps["max_distance"] >= 0.32 and caps["max_speed"] > 0, "Check motion limits")
             except httpx.HTTPError:
                 reason = "Preview only · Check pose servo availability"
@@ -479,7 +498,10 @@ class Navigator(Controller):
             last = self.last
             s = await self.scene(p.detection, last, p.odom_limit_m)
             self.progress.update(predicted=s.predicted, odom_since_fix_m=s.uncorrected)
-            self.progress.update(continuity(last, s))
+            self.progress.update(continuity(last, s, p.caps))
+            horizon, reserve = motion_window(p.caps)
+            if s.predicted:
+                require(s.uncorrected + reserve < p.odom_limit_m, "Braking before odometry limit")
             if self.sent is not None:
                 # Check the actual outstanding reference, even between replans.
                 odom_path = self.sent
@@ -493,8 +515,8 @@ class Navigator(Controller):
                 require(p.grid.check(s.pose[:2], s.pose[:2], p.radius), "Turn lacks mapped clearance")
                 s.check(s.pose[None, :2], True)
             else:
-                i, window, _ = local_window(p.points, s.pose, self.index)
-                if s.check(window) < self.progress.get("speed_m_s", 0.05):
+                i, window, _ = local_window(p.points, s.pose, self.index, horizon)
+                if s.check(window, speed=p.caps["max_speed"]) < self.progress.get("speed_m_s", 0.05):
                     self.reduce.set()
                 self.index = i
             self.last = s
@@ -503,7 +525,8 @@ class Navigator(Controller):
     async def stream(self, p, generation):
         gid = None
         due = 0.0
-        speed = min(0.05 if p.detection == "off" else 0.08, p.caps["max_speed"])
+        speed = p.caps["max_speed"]
+        horizon, _ = motion_window(p.caps)
         best = 0
         moved = time.monotonic()
         turning = False
@@ -548,8 +571,8 @@ class Navigator(Controller):
                     and state["status"] == "idle",
                     "Base no longer available",
                 )
-            s = self.last
-            i, path, yaw = local_window(p.points, s.pose, self.index)
+            s = at_servo(self.last, state)
+            i, path, yaw = local_window(p.points, s.pose, self.index, horizon)
             if len(path) == 1:
                 if gid is None:
                     return
@@ -572,7 +595,7 @@ class Navigator(Controller):
                 goal = reference(s, s.pose[None, :2], yaw, gid)
             else:
                 require(p.grid.clear_path(path, p.radius, 0), "Rejoining route lacks mapped clearance")
-                limit = min(speed, s.check(path))
+                limit = min(speed, s.check(path, speed=speed))
                 goal = reference(s, path, yaw, gid)
                 self.sent_yaw = goal["theta"]
                 self.sent = np.asarray(goal["curve"]["xy"])
@@ -585,6 +608,7 @@ class Navigator(Controller):
             self.progress.update(
                 goal_id=gid,
                 speed_m_s=limit,
+                speed_reason="pivot" if turning else "alignment or floor coverage" if limit < speed else "servo cap",
                 turning=turning,
                 index=i,
                 window_m=path.tolist() if not turning else [],

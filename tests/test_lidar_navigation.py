@@ -102,8 +102,9 @@ def test_interrupt(failure):
             n.issued = True
             await asyncio.sleep(5)
 
+        caps = dict(max_speed=.3, max_accel=.5, max_jerk=2., max_distance=3.)
         async def ready(_):
-            return (), {}
+            return (), caps
 
         async def radius():
             return 0.37
@@ -114,7 +115,7 @@ def test_interrupt(failure):
         n.ready, n.scene, n.stream, n.raster, n.robot.radius = ready, sense, stream, raster, radius
         p = SimpleNamespace(
             session=(),
-            caps={},
+            caps=caps,
             start=s, detection="full", odom_limit_m=3.,
             headings=np.zeros(51),
             deadline=s.stamp + 10,
@@ -273,3 +274,45 @@ def test_map_reacquisition_is_not_base_motion():
     b.stamp += .5
     with pytest.raises(Refused, match="monitor missed"):
         continuity(a, b)
+
+
+def test_enable_inherits_servo_defaults():
+    from robot_utils.frontend.slam.lidar import DirectServo
+    import httpx
+    import json
+
+    async def exercise():
+        def handle(request):
+            if request.method == "POST":
+                assert json.loads(request.content) == {"client": "slam_navigation"}
+                return httpx.Response(200, json={"enabled": True})
+            return httpx.Response(200, json={"version": 1})
+        async with httpx.AsyncClient(base_url="http://test/", transport=httpx.MockTransport(handle)) as c:
+            assert (await DirectServo(c).enable())["enabled"]
+    asyncio.run(exercise())
+
+
+def test_fused_fix_during_odometry_disagreement():
+    from robot_utils.frontend.slam.lidar import estimate
+    a = scene()
+    state = dict(run_id="live", session="live", epoch=1, state="running", slip_risk=True, tilt_rad=[0,0],
+                 localized=True, overlap=.95, t=1., map_from_odom=np.eye(4).tolist(), revision=1)
+    m = dict(epoch=1, t=1., odom=[0.,0.,0.])
+    assert not estimate(state, m, a.hazards, a.floor, a, 3.).predicted
+    state.update(localized=False)
+    with pytest.raises(Refused, match="slip"):
+        estimate(state, m, a.hazards, a.floor, a, 3.)
+
+
+def test_servo_speed_and_dispatch_reprojection():
+    from robot_utils.frontend.slam.lidar import motion_window, at_servo
+    horizon, reserve = motion_window(dict(max_speed=.30, max_accel=.5, max_jerk=2., max_distance=3.))
+    assert horizon > .30 * .85 + reserve
+    s = scene()
+    s.hazards = np.array([[1.,0.]])
+    a = at_servo(s, dict(estimator=dict(reset_id=1), latest=dict(t=s.stamp+.15, x=.045, y=0., theta=0.)))
+    assert a.hazards[0,0] == pytest.approx(.955)
+    _, path, yaw = local_window(np.linspace([0.,0.],[3.,0.],151), a.pose, 0, horizon)
+    assert a.check(path, speed=.30) == .30
+    g = reference(a, path, yaw, 2)
+    Curve(**g["curve"]).reference(a.odom, path[-1], 1, 3)

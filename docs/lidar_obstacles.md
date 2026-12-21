@@ -69,17 +69,24 @@ is experimental.
 
 At /nodes/slam/ the preview selects full obstacle detection by default.
 Reduced filters out fresh and remembered hazard cells with mean height below
-20 mm. Off skips live hazard braking and detours for that route and limits
-translation to 5 cm/s. Neither mode changes the underlying obstacle node.
+20 mm. Off skips live hazard braking and detours for that route. Neither mode changes the underlying obstacle node.
 Off cannot stop for new obstacles. Grid freshness, tilt, mapped clearance
 and manual braking still apply. Changing detection requests a new preview
 at the same destination.
 
 The run request can specify odom_limit_m (default 3, zero stops on fix loss).
 After dispatch, a temporary map matching loss holds the last map transform
-while accumulating odometry translation. Braking begins with a 6 cm reserve.
-A fresh accepted fix resets the distance. An estimator reset, slip, loss of
+while accumulating odometry translation. The braking reserve uses servo speed, acceleration and jerk plus 350 ms of travel, with a 6 cm minimum.
+A fresh accepted fix resets the distance. An estimator reset, suspected slip without a usable fix, loss of
 current obstacle data or changed SLAM session interrupts the run. The live
 pose reports predicted and odom_since_fix_m. The monitor records map pose
 corrections separately from physical odometry discontinuities and checks
 the outstanding servo window and new connecting curve against the map.
+
+Navigation inherits pose servo limits on enable. The navigation page displays
+the active limits and edits them via the pose servo config endpoint while
+enabled and idle. Aligned travel uses the configured speed cap in all detection
+modes. Alignment or incomplete floor support limits translation to 5 cm/s.
+A fresh fused map fix can correct wheel disagreement. Tilt-degraded obstacle
+data still prevents dispatch. Each dispatch reprojects the grid into the
+latest available servo pose without renewing its sensor timestamp.
