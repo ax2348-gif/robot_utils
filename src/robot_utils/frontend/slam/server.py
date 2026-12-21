@@ -37,7 +37,12 @@ class Observe(Input):
     seed: tuple[float, float, float] | None = Field(None, description="Approximate map pose x,y,yaw (m,m,rad)")
 
 
+Detection = Literal["full", "reduced", "off"]
+
+
 class Click(Input):
+    detection: Detection = "full"
+    odom_limit_m: float = Field(3.0, ge=0)
     view: Literal["bev", "rgb"]
     pixel: tuple[float, float]
     heading_rad: float | None = Field(None, description="Final yaw from map +X, CCW. Default holds current heading.")
@@ -46,6 +51,7 @@ class Click(Input):
 
 
 class Confirm(Input):
+    odom_limit_m: float | None = Field(None, ge=0)
     confirm: bool = Field(strict=True)
 
 
@@ -229,7 +235,7 @@ class Controller:
             out["expires_in_s"] = TTL
             return out, receipt
 
-    def run(self, receipt):
+    def run(self, receipt, odom_limit_m=None):
         require(not self.busy and not self.lock.locked(), "Busy")
         p = self.pending
         require(
@@ -238,6 +244,8 @@ class Controller:
         )
         self.discard()
         require(time.monotonic() < p.deadline, "Preview expired")
+        if odom_limit_m is not None:
+            p.odom_limit_m = odom_limit_m
         self.progress = {"status": "running", "distance_m": float(arc(p.points)[-1])}
         self.task = asyncio.create_task(self.execute(p, self.generation))
         return dict(self.progress)
@@ -417,8 +425,8 @@ def create_app(url, directory, transport=None, ports=None):
             return await ctrl.robot.post("estop", reason="SLAM navigation emergency stop")
 
         @app.get("/live")
-        async def live():
-            return await app.state.controller.live()
+        async def live(detection: Detection = "full"):
+            return await app.state.controller.live(detection)
 
     @app.post("/observe")
     async def observe(body: Observe, response: Response):
@@ -454,7 +462,7 @@ def create_app(url, directory, transport=None, ports=None):
             if header and header.startswith('"') and header.endswith('"')
             else (request.cookies.get(COOKIE) if header is None else None)
         )
-        return app.state.controller.run(receipt)
+        return app.state.controller.run(receipt, body.odom_limit_m) if ports else app.state.controller.run(receipt)
 
     @app.post("/stop")
     async def stop():

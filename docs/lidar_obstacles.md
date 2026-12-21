@@ -64,3 +64,22 @@ Points under the current frame are excluded from the reported history.
 Negative steps, intermittent wires, glass, slopes and objects above the cutoff
 can be missed. Detection time depends on visibility and sampling. The detector
 is experimental.
+
+## SLAM navigation
+
+At /nodes/slam/ the preview selects full obstacle detection by default.
+Reduced filters out fresh and remembered hazard cells with mean height below
+20 mm. Off skips live hazard braking and detours for that route and limits
+translation to 5 cm/s. Neither mode changes the underlying obstacle node.
+Off cannot stop for new obstacles. Grid freshness, tilt, mapped clearance
+and manual braking still apply. Changing detection requests a new preview
+at the same destination.
+
+The run request can specify odom_limit_m (default 3, zero stops on fix loss).
+After dispatch, a temporary map matching loss holds the last map transform
+while accumulating odometry translation. Braking begins with a 6 cm reserve.
+A fresh accepted fix resets the distance. An estimator reset, slip, loss of
+current obstacle data or changed SLAM session interrupts the run. The live
+pose reports predicted and odom_since_fix_m. The monitor records map pose
+corrections separately from physical odometry discontinuities and checks
+the outstanding servo window and new connecting curve against the map.

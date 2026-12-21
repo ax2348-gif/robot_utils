@@ -165,15 +165,17 @@ class Grid:
         # Bin only for deduplication. Retain the measured position rather
         # than snapping a cable up to 14 mm closer to the turning corners.
         world = local @ r.T + tr
-        for key, point in zip(np.rint(world * 50).astype(int), world):
-            self.recent[tuple(key)] = (s.t, point)
-        held = np.array([point for _, point in self.recent.values()]).reshape(-1, 2)
+        for key, point, height in zip(np.rint(world * 50).astype(int), world, out['height_mm'][near]):
+            self.recent[tuple(key)] = (s.t, point, int(height))
+        heights = np.array([item[2] for item in self.recent.values()])
+        held = np.array([item[1] for item in self.recent.values()]).reshape(-1, 2)
         remembered = (held - tr) @ r
         # Occluded under the current frame. History cannot observe what
         # supports the robot. Keep the record in odometry until it expires.
-        remembered = remembered[np.abs(remembered).max(axis=1) > FRAME / 2]
+        visible = np.abs(remembered).max(axis=1) > FRAME / 2
         return dict(
-            remembered_xy_m=np.round(remembered, 3).tolist(),
+            remembered_xy_m=np.round(remembered[visible], 3).tolist(),
+            remembered_height_mm=heights[visible].tolist(),
             slip_risk=bool(slip_risk(s.tilt_rad)),
             seq=s.seq,
             epoch=s.epoch,

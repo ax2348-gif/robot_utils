@@ -88,7 +88,7 @@ def test_interrupt(failure):
         n = Navigator(SimpleNamespace(stop=stop), (1, 2))
         s = scene()
 
-        async def sense():
+        async def sense(*args):
             a = scene()
             if n.issued:
                 if failure == "track":
@@ -115,7 +115,7 @@ def test_interrupt(failure):
         p = SimpleNamespace(
             session=(),
             caps={},
-            start=s,
+            start=s, detection="full", odom_limit_m=3.,
             headings=np.zeros(51),
             deadline=s.stamp + 10,
             radius=0.37,
@@ -200,3 +200,76 @@ def test_near_cable_only_blocks_swept_moves():
     assert preview([.6, 0])[1] is None
     with pytest.raises(Refused):
         s.check(np.zeros((1,2)), True)
+
+def test_rejoin_from_pivot_offset():
+    p = np.linspace([0., 0.], [1., 0.], 51)
+    s = scene(0., .09, math.pi/2)
+    _, path, yaw = local_window(p, s.pose, 0)
+    np.testing.assert_allclose(path[0], s.pose[:2])
+    assert abs(path[-1,1]) < .005
+    s.check(path)
+    g = reference(s, path, yaw, 1)
+    Curve(**g["curve"]).reference(s.odom, path[-1], 1, 2)
+    s.hazards = np.array([[-.09, -.42]])
+    with pytest.raises(Refused, match="swept"):
+        s.check(path)
+
+
+def test_loss_reacquire_and_distance_budget():
+    from robot_utils.frontend.slam.lidar import estimate
+    a = scene()
+    a.pose = np.array([1., 2., math.pi/2])
+    state = dict(run_id="live", session="live", epoch=1, state="degraded", slip_risk=False, tilt_rad=[0,0])
+    m = dict(epoch=1, t=1., odom=[.4,0.,0.])
+    def step(prev, limit=3.):
+        return estimate(state, m, a.hazards, a.floor, prev, limit)
+    with pytest.raises(Refused):
+        step(None)
+    b = step(a)
+    np.testing.assert_allclose(b.pose, [1., 2.4, math.pi/2])
+    m["odom"] = [0.,0.,0.]
+    c = step(b)
+    assert c.predicted and c.uncorrected == pytest.approx(.8)
+    with pytest.raises(Refused, match="limit"):
+        step(b, .75)
+    with pytest.raises(Refused):
+        step(b, 0.)
+    state.update(epoch=2)
+    with pytest.raises(Refused):
+        step(b)
+    state.update(epoch=1, slip_risk=True)
+    with pytest.raises(Refused):
+        step(b)
+    state.update(slip_risk=False, localized=True, state="running", overlap=.8, revision=1,
+                 map_from_odom=np.eye(4).tolist(), t=1.)
+    fresh = step(c)
+    assert not fresh.predicted and fresh.uncorrected == 0.
+
+
+def test_detection_modes_filter_history_and_fresh_points():
+    import json
+    from robot_utils.frontend.slam.lidar import decode, DTYPE
+    p = np.zeros(2, DTYPE)
+    p["hazard"] = 1
+    p["x_cm"] = [33, 44]
+    p["height_mm"] = [12, 36]
+    meta = json.dumps(dict(state="live", cells=2, span_ms=800, age_ms=20, slip_risk=False,
+                           remembered_xy_m=[[.5,0],[.6,0]], remembered_height_mm=[15,40])).encode()
+    raw = len(meta).to_bytes(4, "little") + meta + p.tobytes()
+    assert len(decode(raw)[1]) == 4
+    assert decode(raw, "reduced")[1][:,0].tolist() == [.44,.6]
+    assert not len(decode(raw, "off")[1])
+
+
+def test_map_reacquisition_is_not_base_motion():
+    from robot_utils.frontend.slam.lidar import continuity
+    a, b = scene(), scene(.005, 0., .045)
+    b.stamp = a.stamp + .1
+    b.pose = np.array([.005, -.075, .045])
+    assert continuity(a, b)["map_correction_m"] == pytest.approx(.075)
+    b.odom[0] = .4
+    with pytest.raises(Refused, match="Odometry moved"):
+        continuity(a, b)
+    b.stamp += .5
+    with pytest.raises(Refused, match="monitor missed"):
+        continuity(a, b)

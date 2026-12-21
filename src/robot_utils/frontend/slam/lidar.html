@@ -16,6 +16,16 @@ strong{font-variant-numeric:tabular-nums}a{color:var(--signal)}button{margin:4px
 <div class="ru-row"><button class="ru" id="enable" disabled>Enable base</button><button class="ru" id="disable" disabled>Disable</button></div><p id="info" role="status">Loading map…</p>
 <div class="ru-row"><button class="ru" id="refresh">Refresh map</button><button class="ru" id="stop">Cancel & brake</button></div>
 <button class="ru live" id="go" disabled>Confirm route</button>
+<hr>
+<label for="detection">Live obstacle braking</label>
+<select id="detection" style="width:100%;padding:6px;margin:6px 0">
+<option value="full">Full · includes low steps</option>
+<option value="reduced">Reduced · 20 mm mean height</option>
+<option value="off">Off · mapped clearance only</option>
+</select>
+<label for="budget">Travel without a map fix (m)</label>
+<input id="budget" type="number" required min="0" step="any" value="3" style="width:75px;padding:5px">
+<p id="notice" role="status"></p>
 <hr><p>Click mapped floor to preview. Check the turning clearance and the entire corridor before confirming. The robot faces along the route.</p>
 <p><b style="color:#16bfa4">●</b> Robot and forward direction<br><b style="color:#faab35">━</b> Reviewed route and clearance<br><b style="color:#ef6852">●</b> Low obstacles · 10 s near-field memory<br>White walls · blue floor · dark unknown</p>
 <p>Supervised test · 8 cm/s aligned · 5 cm/s while aligning or with partial coverage. Keep the stop control in reach. Blind spots and low objects can be missed.</p>
@@ -30,7 +40,13 @@ async function api(url,data,headers={}){
  const b=await r.json();if(!r.ok)throw Error(typeof b.detail==="string"?b.detail:JSON.stringify(b.detail));
  return [b,r.headers.get("etag")];
 }
-function clear(){serial++;tag=null;plan=null;$("go").disabled=true}
+function clear(){targetPixel=null;serial++;tag=null;plan=null;$("go").disabled=true}
+function settings(){
+ const mode=$("detection").value;
+ $("notice").textContent=mode==="off"?"Live obstacle braking OFF · 5 cm/s. New objects will not stop the base.":mode==="reduced"?"Reduced · mats and cables may be missed.":"";
+}
+let targetPixel;
+$("detection").onchange=()=>{settings();if(targetPixel&&view&&!busy)preview(targetPixel)};
 function draw(){
  if(!img||!live||view.run!==live.run)return;
  const k=4/view.res,P=([x,y])=>[(x-view.origin[0])*k,c.height-(y-view.origin[1])*k];
@@ -58,25 +74,32 @@ async function refresh(){
  if(serial!==id)return;view=v;img=im;c.width=4*img.width;c.height=4*img.height;
  $("info").textContent="Select a destination.";draw()}catch(e){$("info").textContent=e.message}
 }
-c.onclick=async e=>{
- if(!view||busy||!live)return;clear();draw();let id=serial;
- let b=c.getBoundingClientRect(),s=Math.min(b.width/img.width,b.height/img.height);
+c.onclick=e=>{
+ if(!view||busy||!live)return;
+ const b=c.getBoundingClientRect(),s=Math.min(b.width/img.width,b.height/img.height);
+ clear();draw();preview([e.offsetX/s,e.offsetY/s])
+};
+async function preview(pixel){
+ targetPixel=pixel;const id=++serial;tag=null;$("go").disabled=true;
  $("info").textContent="Checking route…";
- try{let [p,t]=await api("preview",{view:"bev",pixel:[e.offsetX/s,e.offsetY/s],stamp:view.stamp});
+ try{let [p,t]=await api("preview",{view:"bev",pixel,stamp:view.stamp,detection:$("detection").value});
  if(serial!==id)return;plan=p;tag=t;expires=performance.now()+p.expires_in_s*1000;
  $("info").textContent=p.distance_m.toFixed(2)+" m · "+Math.round(p.radius_m*100)+" cm map radius · "+p.turn_indices.length+" heading changes · "+(p.reason||"Review and confirm within 20 s");
  $("go").disabled=!tag;draw()}catch(e){if(serial===id)$("info").textContent=e.message}
 };
 $("refresh").onclick=refresh;
-$("go").onclick=async()=>{if(!tag||busy)return;let t=tag;tag=null;$("go").disabled=true;
- try{await api("run",{confirm:true},{"If-Match":t});active=true}catch(e){$("info").textContent=e.message}};
+$("go").onclick=async()=>{if(!tag||busy||!$("budget").reportValidity())return;let t=tag;tag=null;$("go").disabled=true;
+ try{await api("run",{confirm:true,odom_limit_m:$("budget").valueAsNumber},{"If-Match":t});targetPixel=null;active=true}catch(e){$("info").textContent=e.message}};
 $("stop").onclick=async()=>{clear();try{await api("stop",{});$("info").textContent="Cancellation requested"}catch(e){$("info").textContent="Check robot · "+e.message}};
 async function poll(){
  try{let [r]=await api("state");busy=r.busy;$("refresh").disabled=busy;
+ $("detection").disabled=$("budget").disabled=busy;
+ if(busy&&r.detection){$("detection").value=r.detection;$("budget").value=r.odom_limit_m;settings()}
+ if(!busy&&active){$("detection").value="full";settings()}
  if(busy||active){$("info").textContent=[r.status,r.detail].filter(Boolean).join(" · ");active=busy}
  if(tag&&performance.now()>expires){clear();$("info").textContent="Preview expired. Select a destination."}
- let [s]=await api("live");live=s;if(view&&view.run!==s.run){clear();view=null;ctx.clearRect(0,0,c.width,c.height);throw Error("Map changed · refresh")}
- $("health").textContent="Live · "+s.pose.slice(0,2).map(x=>x.toFixed(2)).join(", ")+" m";draw()
+ let [s]=await api("live?detection="+$("detection").value);live=s;if(view&&view.run!==s.run){clear();view=null;ctx.clearRect(0,0,c.width,c.height);throw Error("Map changed · refresh")}
+ $("health").textContent=(s.predicted?"Odometry · "+Math.max(0,r.odom_limit_m-s.odom_since_fix_m).toFixed(2)+" m remaining · ":"Live · ")+s.pose.slice(0,2).map(x=>x.toFixed(2)).join(", ")+" m";draw()
  }catch(e){live=null;clear();$("health").textContent=e.message}
  setTimeout(poll,220)
 }

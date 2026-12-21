@@ -124,7 +124,7 @@ class WindowGrid(Grid):
         return NOISE.spread(np.minimum(d, HORIZON), math.pi)
 
 
-def decode(data):
+def decode(data, detection="full"):
     start = 4 + int.from_bytes(data[:4], "little")
     m = json.loads(data[4:start])
     cells = np.frombuffer(data, DTYPE, offset=start)
@@ -138,7 +138,12 @@ def decode(data):
     )
     xy = np.column_stack((cells["x_cm"], cells["y_cm"])) / 100
     held = np.asarray(m.get("remembered_xy_m", [])).reshape(-1, 2)
-    return m, np.vstack((xy[cells["hazard"] != 0], held)), xy[(cells["age_ms"] < 300) & (abs(cells["height_mm"]) < 12)]
+    mask = cells["hazard"] != 0
+    if detection == "reduced":
+        mask &= cells["height_mm"] >= 20
+        held = held[np.asarray(m["remembered_height_mm"]) >= 20]
+    hazards = np.empty((0, 2)) if detection == "off" else np.vstack((xy[mask], held))
+    return m, hazards, xy[(cells["age_ms"] < 300) & (abs(cells["height_mm"]) < 12)]
 
 
 @dataclass
@@ -150,6 +155,8 @@ class Scene:
     hazards: np.ndarray
     floor: np.ndarray
     revision: int
+    uncorrected: float = 0.0
+    predicted: bool = False
 
     def local(self, path):
         return (path - self.pose[:2]) @ rot(-self.pose[2])
@@ -205,12 +212,24 @@ def headings(path, initial):
 def local_window(path, pose, index):
     # Project locally to prevent jumps across nearby branches.
     i = index + int(np.argmin(np.linalg.norm(path[index : index + 9] - pose[:2], axis=1)))
-    require(np.linalg.norm(path[i] - pose[:2]) < 0.045, "Left reviewed corridor")
     i = min(i, len(path) - 2)
-    a = path[i:]
+    a = path[i : i + 16]
     d = arc(a)
     j = max(2, int(np.searchsorted(d, HORIZON, side="right")))
     a = a[:j]
+    offset = pose[:2] - a[0]
+    if np.any(offset):
+        # Start the servo curve at the measured centre. Blend onto the
+        # approved route with zero correction slope at the far end.
+        u = d[:j] / d[:j][-1]
+        joined = a + (1 - u[:, None]) ** 2 * offset
+        joined[0] = pose[:2]
+        distance = arc(joined)
+        if distance[-1] < 1e-5:
+            return i, pose[None, :2], pose[2]
+        length = min(HORIZON, distance[-1])
+        samples = np.linspace(0, length, max(3, math.ceil(length / .02) + 1))
+        a = np.column_stack([np.interp(samples, distance, axis) for axis in joined.T])
     directions = np.unwrap(np.arctan2(*np.diff(a, axis=0).T[::-1]))
     # End a window before a tight turn. Ordinary bends use a moving yaw target.
     for k in range(1, len(directions)):
@@ -245,6 +264,54 @@ class Plan:
     caps: dict
     grid: Grid
     headings: np.ndarray
+    detection: str = 'full'
+    odom_limit_m: float = 3.0
+
+
+def estimate(state, m, hazards, floor, previous=None, limit=0.0):
+    """Use the last accepted map transform across temporary scan-match losses."""
+    key = (state.get("run_id"), m["epoch"])
+    require(
+        key[0] and state.get("session") == "live"
+        and state["state"] in ("running", "degraded", "confirming", "searching")
+        and state.get("epoch") == m["epoch"] and not state.get("slip_risk", True)
+        and state.get("tilt_rad") is not None
+        and (previous is None or previous.key == key),
+        "SLAM session, odometry epoch or slip status changed",
+    )
+    o = np.asarray(m["odom"])
+    if (state["state"] == "running" and state.get("localized") and state["overlap"] >= .55
+            and abs(state["t"] - m["t"]) < .23 and state.get("map_from_odom") is not None):
+        t = np.asarray(state["map_from_odom"])
+        pose = np.r_[t[:2, :2] @ o[:2] + t[:2, 3], wrap(o[2] + math.atan2(t[1, 0], t[0, 0]))]
+        return Scene(m["t"], key, pose, o, hazards, floor, state["revision"])
+    require(previous is not None, "Need a current map fix to plan")
+    delta = o[:2] - previous.odom[:2]
+    travelled = previous.uncorrected + float(np.linalg.norm(delta))
+    # Reserve braking distance at 8 cm/s including observation and control delay.
+    require(travelled + .06 < limit, f"No map fix · braking before {limit:g} m odometry limit")
+    angle = previous.pose[2] - previous.odom[2]
+    pose = np.r_[previous.pose[:2] + delta @ rot(angle), wrap(o[2] + angle)]
+    return Scene(m["t"], key, pose, o, hazards, floor, previous.revision, travelled, True)
+
+
+def continuity(last, current):
+    """Validate physical motion in odometry. Map corrections are not motion."""
+    dt = current.stamp - last.stamp
+    require(current.key == last.key, "SLAM run or estimator epoch changed")
+    require(dt >= 0, f"Obstacle timestamp moved backwards by {-dt:.3f} s")
+    require(dt < .35, f"Obstacle monitor missed {dt:.3f} s of updates")
+    delta = current.odom[:2] - last.odom[:2]
+    distance = float(np.linalg.norm(delta))
+    turn = float(wrap(current.odom[2] - last.odom[2]))
+    require(distance <= .03 + .14 * dt, f"Odometry moved {distance:.3f} m in {dt:.3f} s")
+    require(abs(turn) <= .06 + .85 * dt, f"Odometry rotated {math.degrees(turn):.1f}° in {dt:.3f} s")
+    predicted = last.pose[:2] + delta @ rot(last.pose[2] - last.odom[2])
+    return dict(
+        sample_interval_s=dt,
+        map_correction_m=float(np.linalg.norm(current.pose[:2] - predicted)),
+        map_correction_rad=float(wrap(current.pose[2] - last.pose[2] - turn)),
+    )
 
 
 class Navigator(Controller):
@@ -254,28 +321,13 @@ class Navigator(Controller):
         self.view = None
         self.cache = None
 
-    async def scene(self):
+    async def scene(self, detection="full", previous=None, limit=0.0):
         async with asyncio.timeout(0.30):
             state, raw = await asyncio.gather(
                 self.robot.get(self.slam + "state"), self.robot.client.get(self.obs + "grid")
             )
-        m, h, f = decode(raw.raise_for_status().content)
-        require(
-            state["state"] == "running"
-            and state.get("session") == "live"
-            and state.get("localized")
-            and state.get("tilt_rad") is not None
-            and not state["slip_risk"]
-            and state["overlap"] >= 0.55
-            and state["epoch"] == m["epoch"]
-            and abs(state["t"] - m["t"]) < 0.23
-            and state["run_id"],
-            "Lost or stale SLAM tracking",
-        )
-        t = np.asarray(state["map_from_odom"])
-        o = np.asarray(m["odom"])
-        pose = np.r_[t[:2, :2] @ o[:2] + t[:2, 3], wrap(o[2] + math.atan2(t[1, 0], t[0, 0]))]
-        return Scene(m["t"], (state["run_id"], m["epoch"]), pose, o, h, f, state["revision"])
+        m, h, f = decode(raw.raise_for_status().content, detection)
+        return estimate(state, m, h, f, previous, limit)
 
     async def raster(self, s):
         if self.cache is None or self.cache[0] != (s.key, s.revision):
@@ -286,11 +338,14 @@ class Navigator(Controller):
         _, base, origin, res = self.cache
         return WindowGrid(base, origin, res)
 
-    async def live(self):
-        s = await self.scene()
+    async def live(self, detection="full"):
+        if self.busy and hasattr(self, "last"):
+            s = self.last
+        else:
+            s = await self.scene(detection)
         h = s.hazards @ rot(s.pose[2]) + s.pose[:2]
         return dict(
-            frame_m=FRAME, pose=s.pose.tolist(), stamp=s.stamp, run=s.key[0], hazards=np.unique(np.round(h, 2), axis=0).tolist()
+            predicted=s.predicted, odom_since_fix_m=s.uncorrected, frame_m=FRAME, pose=s.pose.tolist(), stamp=s.stamp, run=s.key[0], hazards=np.unique(np.round(h, 2), axis=0).tolist()
         )
 
     async def observe(self, body):
@@ -336,7 +391,7 @@ class Navigator(Controller):
             self.discard()
             generation = self.generation
             view, _ = self.view
-            s = await self.scene()
+            s = await self.scene(click.detection)
             require(view.stamp == click.stamp and view.key == s.key, "Refresh the map")
             g = await self.raster(s)
             reason = None
@@ -356,9 +411,10 @@ class Navigator(Controller):
             receipt = None
             if not reason:
                 receipt = secrets.token_urlsafe(24)
-                self.pending = Plan(receipt, time.monotonic() + TTL, path, s, radius, session, caps, g, yaw)
+                self.pending = Plan(receipt, time.monotonic() + TTL, path, s, radius, session, caps, g, yaw, click.detection, click.odom_limit_m)
                 self.expiry = asyncio.get_running_loop().call_later(TTL, self.discard)
             return dict(
+                detection=click.detection, odom_limit_m=click.odom_limit_m,
                 path_m=path.tolist(),
                 heading_rad=yaw.tolist(),
                 turn_indices=turns,
@@ -370,6 +426,7 @@ class Navigator(Controller):
             ), receipt
 
     async def execute(self, p, generation):
+        self.progress.update(detection=p.detection, odom_limit_m=p.odom_limit_m)
         self.index = 0
         self.turning = True
         self.issued = False
@@ -383,7 +440,7 @@ class Navigator(Controller):
                 session == p.session and caps == p.caps,
                 "Robot or envelope changed",
             )
-            s = await self.scene()
+            s = await self.scene(p.detection)
             require(
                 s.key == p.start.key
                 and s.stamp > p.start.stamp
@@ -395,10 +452,10 @@ class Navigator(Controller):
             grid = await self.raster(s)
             require(grid.clear_path(p.points, p.radius, 0), "Map changed along path")
             self.current(generation)
-            self.last = await self.scene()
+            p.grid = grid
+            self.last = await self.scene(p.detection)
             require(self.last.key == s.key and near(self.last.pose, s.pose, 0.015, 0.02), "Moved before dispatch")
             self.current(generation)
-            check_sweep(self.last.hazards, self.last.local(p.points))
             self.turning = abs(wrap(p.headings[0] - self.last.pose[2])) > math.radians(95)
             jobs = [asyncio.create_task(fn(p, generation)) for fn in (self.monitor, self.stream)]
             done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
@@ -419,20 +476,21 @@ class Navigator(Controller):
     async def monitor(self, p, generation):
         while True:
             self.current(generation)
-            s = await self.scene()
             last = self.last
-            dt = s.stamp - last.stamp
-            require(
-                s.key == p.start.key and 0 <= dt < 0.35 and near(s.pose, last.pose, 0.03 + 0.14 * dt, 0.06 + 0.85 * dt),
-                "Map jump or sensor gap",
-            )
+            s = await self.scene(p.detection, last, p.odom_limit_m)
+            self.progress.update(predicted=s.predicted, odom_since_fix_m=s.uncorrected)
+            self.progress.update(continuity(last, s))
             if self.sent is not None:
                 # Check the actual outstanding reference, even between replans.
                 odom_path = self.sent
                 local = (odom_path - s.odom[:2]) @ rot(-s.odom[2])
                 nearest = int(np.argmin(np.linalg.norm(local, axis=1)))
-                check_sweep(s.hazards, local[nearest:], abs(wrap(self.sent_yaw - s.odom[2])) > STRAIGHT)
+                remaining = np.vstack(([0., 0.], local[nearest:]))
+                check_sweep(s.hazards, remaining, abs(wrap(self.sent_yaw - s.odom[2])) > STRAIGHT)
+                mapped = remaining @ rot(s.pose[2]) + s.pose[:2]
+                require(p.grid.clear_path(mapped, p.radius, 0), "Active window lacks mapped clearance")
             if self.turning:
+                require(p.grid.check(s.pose[:2], s.pose[:2], p.radius), "Turn lacks mapped clearance")
                 s.check(s.pose[None, :2], True)
             else:
                 i, window, _ = local_window(p.points, s.pose, self.index)
@@ -445,7 +503,7 @@ class Navigator(Controller):
     async def stream(self, p, generation):
         gid = None
         due = 0.0
-        speed = min(0.08, p.caps["max_speed"])
+        speed = min(0.05 if p.detection == "off" else 0.08, p.caps["max_speed"])
         best = 0
         moved = time.monotonic()
         turning = False
@@ -492,7 +550,11 @@ class Navigator(Controller):
                 )
             s = self.last
             i, path, yaw = local_window(p.points, s.pose, self.index)
-            yaw = p.headings[i]
+            if len(path) == 1:
+                if gid is None:
+                    return
+                await asyncio.sleep(.06)
+                continue
             turn = float(wrap(yaw - s.pose[2]))
             self.reduce.clear()
             limit = min(speed, 0.05)
@@ -503,11 +565,13 @@ class Navigator(Controller):
             turning = abs(turn) > math.radians(95)
             self.turning = turning
             if turning:
+                require(p.grid.check(s.pose[:2], s.pose[:2], p.radius), "Turn lacks mapped clearance")
                 s.check(s.pose[None, :2], True)
                 require(abs(turn) <= p.caps["max_rotation"], "Turn exceeds rotation limit")
                 self.sent = None
                 goal = reference(s, s.pose[None, :2], yaw, gid)
             else:
+                require(p.grid.clear_path(path, p.radius, 0), "Rejoining route lacks mapped clearance")
                 limit = min(speed, s.check(path))
                 goal = reference(s, path, yaw, gid)
                 self.sent_yaw = goal["theta"]
