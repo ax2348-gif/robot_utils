@@ -16,7 +16,7 @@ from ..common.server import (Event, LockOut, add_base_routes, add_page_routes, n
 from ..common.realtime import RealtimeOut
 from ..estimator.server import UpstreamStatus
 from . import __version__
-from .node import FIELD_DOC, FIELDS, PERIOD, UNITS, PoseServoNode
+from .node import CURVE_STREAM_TIMEOUT_S, FIELD_DOC, FIELDS, PERIOD, UNITS, PoseServoNode
 
 TAGS = [
     {"name": "state", "description": "Status, goal, config, inputs, events."},
@@ -120,6 +120,11 @@ class HardLimits(BaseModel):
     swerve_max_speed: float = Field(description="m/s, the swerve node's hard translation limit.")
     swerve_max_omega: float = Field(description="rad/s, the swerve node's hard yaw-rate limit.")
     period: float = Field(description="s, control period.")
+
+
+class CurveStreamOut(BaseModel):
+    version: int
+    expires_s: float
 
 
 class ConfigOut(BaseModel):
@@ -392,9 +397,10 @@ def create_app(node: PoseServoNode, start: bool = True) -> FastAPI:
     async def set_config(body: ConfigIn):
         return await asyncio.to_thread(node.set_config, body.changes())
 
-    @app.get("/curve_stream")
+    @app.get("/curve_stream", response_model=CurveStreamOut, tags=["state"],
+             summary="Curve streaming protocol version and refresh timeout")
     async def curve_stream():
-        return {"version": 1, "expires_s": 1.6}
+        return {"version": 1, "expires_s": CURVE_STREAM_TIMEOUT_S}
 
     @app.post("/goal", response_model=GoalOut, tags=["control"], summary="Go to a pose (local by default); replaces any motion in progress")
     async def goal(body: GoalIn):

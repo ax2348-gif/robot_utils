@@ -1,6 +1,13 @@
 # Workstation proxy and local recorder
 
-Use the same robot_utils revision on both hosts. The robot keeps its normal service commands. A workstation needs Python 3.12 with the frontend dependencies and the fiducials extra. From the checkout run
+Use the same robot_utils revision on both hosts. The robot keeps its normal service commands. A workstation needs Python 3.12 with the frontend dependencies and the fiducials and lidar-slam extras. From a recursive checkout on the workstation, set up the environment once and launch from the repository root.
+
+```sh
+./install.sh --no-service
+.venv/bin/python -m pip install -c constraints.txt -e ".[fiducials,lidar-slam]"
+```
+
+For daily use
 
 ```sh
 ./client
@@ -8,7 +15,7 @@ Use the same robot_utils revision on both hosts. The robot keeps its normal serv
 ./client http://127.0.0.1:8186 --port 8194
 ```
 
-The first command serves [the dashboard](http://127.0.0.1:8189/) on loopback. All humans and agents on this trusted machine can use that origin. Anyone with loopback access can operate the robot and see local data. Keep the direct robot stop controls available. Run one process per upstream. The second command is for a local sim. Keep simulation and hardware on different ports.
+The first command serves [the dashboard](http://127.0.0.1:8189/) on loopback. All humans and agents on this trusted machine can use that origin. Anyone with loopback access can operate the robot and see local data. Keep the direct robot stop controls available. Run one process per upstream. The URL selects the upstream only. Even a simulator URL starts the physical LiDAR receiver with the shipped registry. For a simulator-only setup use the camera registry described below. Changing the proxy port does not change the child ports.
 
 The launcher loads source from this checkout and uses .venv/bin/python, .client/python (a local symlink is fine), or python3 in that order. It reads deploy/client.yaml unless .client/client.yaml exists. The ignored .client directory holds machine-specific files. Directory settings in YAML resolve relative to the YAML file. The supplied paths work unchanged in either directory.
 
@@ -16,11 +23,42 @@ The default upstream is http://botcore-desktop.local on the robot LAN. An explic
 
 ## LiDAR
 
-The independent [ME450 node](lidar_node.md) runs on localhost port 8192. Start it separately. The Local tile opens acquisition status and raw downloads. Tools → Point cloud opens the browser viewer.
+Connect the workstation to the sensor LAN and grant the terminal Local Network access on macOS. Stop standalone receivers first. Run **one** `./client`. The [shipped registry](../deploy/client.yaml) starts three child processes. The browser can close without stopping them.
+
+| Proxy page | Local port | What to verify |
+| --- | --- | --- |
+| [ME450](http://127.0.0.1:8189/nodes/lidar/) | 8192 | [Receiver](lidar_node.md) reports live sweeps and IMU samples. [Point cloud](http://127.0.0.1:8189/tools/point_cloud.html) is a browser viewer. |
+| [LiDAR SLAM](http://127.0.0.1:8189/nodes/lidar_slam/) | 8196 | For live tracking, check the estimator, map selection, localization and pose age. |
+| [Local obstacles](http://127.0.0.1:8189/nodes/lidar_obstacles/) | 8197 | Check [grid freshness and coverage](lidar_obstacles.md). This runs independently of map tracking. |
+| [SLAM navigation](http://127.0.0.1:8189/nodes/slam/) | in proxy | Check the live pose and upstream Pose servo state. |
+
+Check HTTP reachability without requesting motion. A health response alone cannot establish that samples are arriving.
+
+```sh
+base=http://127.0.0.1:8189
+for node in lidar estimator lidar_slam lidar_obstacles pose_servo; do
+    curl -fsS --max-time 3 "$base/nodes/$node/health"
+    echo
+done
+curl -fsS --max-time 3 "$base/nodes/pose_servo/curve_stream"
+```
+
+- **Navigation cannot enable** — the last command should report protocol version 1. A 404 on that endpoint with a healthy Pose servo usually means the robot still runs an older build. Restarting only the workstation cannot upgrade the upstream servo.
+- **Missing tiles or old navigation page** — compare `.client/client.yaml` with `deploy/client.yaml`. A local file replaces the entire registry. Check upstream names and dependencies on the dashboard. With the robot offline, inspect the [receiver directly](http://127.0.0.1:8192/).
+- **Startup exits** — read the launching terminal. Check occupied ports with `lsof -nP -iTCP -sTCP:LISTEN`. The proxy refuses to adopt existing listeners. If you intentionally run a child separately, set its `managed` field to `false` and match its port and proxy URL.
+- **Restart** — finish motion, disable the base, stop recording and save any temporary map first. Press Ctrl-C in the launcher, wait for shutdown, then rerun `./client`. Reload open tabs. A page refresh alone leaves the running Python code unchanged.
+
+## LiDAR navigation
+
+1. On [LiDAR SLAM](lidar_slam.md), select live input. Use New for a first survey or load a protected core for Automatic tracking. Check the pose against recognizable geometry. Save copy preserves a temporary extension separately from the core.
+2. Open **SLAM navigation**. It uses Pose servo directly, independently of Agent MoMa and the camera atlas. Enable base when ready. Click mapped floor and inspect the route, turn space and minimum gap. Planning uses the base footprint. Check arm and overhead clearance separately.
+3. **Preferred gap** defaults to 10 cm. In tight passages the planner seeks the largest gap it can find up to that preference. **Proximity cost weight** defaults to zero and increases the cost of passing close to obstacles. The preview reports the gap found and the route cost.
+4. **Full** includes low steps. **Reduced** can miss mats and cables. **Off** disables live obstacle braking and limits speed to 5 cm/s. The grid itself never commands a stop. **Travel without a map fix** defaults to 3 m of odometry after losing a fix. This setting does not limit total route length.
+5. Confirm the displayed route within 20 seconds. Monitor tracking and keep the stop controls accessible. **Cancel & brake** requests cancellation. Verify the base stopped before disabling or restarting the proxy.
 
 ## Record and review
 
-Open **Nodes → Local → Recorder & playback**, give the task a label and choose a duration or manual stop. The default captures both arms, swerve, estimator and camera IMU. **Include head camera** explicitly adds the full MJPEG color stream. Check the shared space first. The preview uses the current shared feed. No recording starts on launch or on opening any page. Closing a tab leaves a session running. One session at a time belongs to the proxy and any local user can stop it. Check the stream rates and gap counters. Stopping flushes the standard collect files and saves timestamps, model and description. Review a saved run in [/nodes/recorder/browse/](http://127.0.0.1:8189/nodes/recorder/browse/) with the [episode browser](browse.md). Video export requires FFmpeg.
+Open **Nodes → Local → Recorder & playback**, give the task a label and choose a duration or manual stop. The default captures both arms, swerve, estimator and camera IMU. For [SLAM replay](lidar_recording.md), select both **Include raw LiDAR** and **LiDAR IMU**. **Include head camera** explicitly adds the full MJPEG color stream. Check the shared space first. The preview uses the current shared feed. No recording starts on launch or on opening any page. Closing a tab leaves a session running. One session at a time belongs to the proxy and any local user can stop it. Check the stream rates and gap counters. Stopping flushes the standard collect files and saves timestamps, model and description. Review a saved run in [/nodes/recorder/browse/](http://127.0.0.1:8189/nodes/recorder/browse/) with the [episode browser](browse.md). Video export requires FFmpeg.
 
 The proxy uses [collect](collect.md) in passive mode. It sends no task, teleop or motion commands, and does not index operator episodes. Files stay under .client/recordings/<id>, with sibling index and exports directories. Session directories use mode 0700. The supplied free-space reserve is 2048 decimal MB, checked at startup and during recording. A disk or upstream failure can leave partial files. No automatic pruning. The viewer skips unfinished manifests. Do not store credentials in task names.
 
@@ -68,7 +106,15 @@ POST start returns 202 while the recorder loads the description. A second start 
 - Open the **3D perception** card for the local marker view. **Robot depth & settings** opens the original view. Use the /nodes/3d_perception/overlays/hand_view prefix with its /fiducials, /frame?observe=true, /stream?observe=true and /shared endpoints. Color-only preview clients and tag viewers share a single capped feed. Matching snapshots use a fresh frame from the active feed. Concurrent identical cold snapshots and overlay state streams are shared. The original robot operations are still forwarded. Legacy /nodes/hand_view/ API links work and its page links back to 3D perception.
 - Full-rate camera recording and the 6 Hz marker feed are distinct. The marker feed carries the robot's synchronized pose, intrinsics and calibration input. For a simple preview during capture use the recorder's own preview to avoid that second feed. An overlay may skip frames. The full-rate recorder uses the ordered camera endpoint.
 
-## Point and click navigation
+## Camera-only point and click navigation
+
+This section covers the older RGB-D workflow. For this mode copy the shipped YAML to `.client/client.yaml` if you have no local file yet. Remove the three LiDAR loopback entries and replace the slam entry under `client_nodes` with the following, keeping the other entries and pages intact.
+
+```yaml
+  - {name: slam, kind: slam, atlas: ../.client/atlas}
+```
+
+Omit `atlas` to use recent observations only. Restart the proxy after editing.
 
 Start the workstation with `./client` and open [Map navigation](http://127.0.0.1:8189/nodes/slam/).
 The laptop runs registration, planning, rendering and preview confirmation. It talks to
@@ -78,7 +124,7 @@ controller has no dependency on the workstation.
 
 ### Map and observations
 
-The sample registry looks for `.client/atlas/grid.npz` (arrays `state`, `mat`, `origin`,
+The atlas configuration above looks for `.client/atlas/grid.npz` (arrays `state`, `mat`, `origin`,
 `resolution`) and `.client/atlas/full-atlas.npy` (XYZ points with normals). These are
 untracked. With no atlas directory the node builds a local grid from recent observations.
 Survey samples RGB-D while the page is visible. End survey to take a stationary view.

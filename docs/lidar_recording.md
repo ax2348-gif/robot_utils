@@ -1,8 +1,8 @@
 # Record raw LiDAR with robot telemetry
 
-Configure recording and a loopback service named `lidar` in the [client](client.md). Start the
-[LiDAR node](lidar_node.md) separately. In `/nodes/recorder/` check **Include raw LiDAR**,
-or POST `{"task":"Desk scan","lidar":true,"duration_s":30}` to `/nodes/recorder/start`.
+The default [client](client.md) starts the [LiDAR node](lidar_node.md). For SLAM replay,
+check **Include raw LiDAR** and **LiDAR IMU** in `/nodes/recorder/`,
+or POST `{"task":"Desk scan","lidar":true,"lidar_imu":true,"duration_s":30}` to `/nodes/recorder/start`.
 The default is off. The recorder requests `/stream?streams=packets&every=true` on the configured
 loopback port. It never opens the device or downloads a duplicate point cloud.
 

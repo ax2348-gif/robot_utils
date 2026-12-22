@@ -86,6 +86,7 @@ def test_every_json_endpoint_is_typed_and_lossless(raw, upstreams, tmp_locks_dir
         assert st["status"] == "disabled" and st["goal"] is None and st["holder"] is None   # disabled, no goal
         assert set(st["latest"]) == set(FIELDS) == set(ServoTick.model_fields)
         call("GET", "/time")
+        assert call("GET", "/curve_stream") == {"version": 1, "expires_s": 1.6}
         assert call("GET", "/health")["node"] == "pose_servo"
         assert call("GET", "/meta")["rate_hz"] == 50                             # an extra key survives
         assert call("GET", "/fields")["fields"] == FIELDS

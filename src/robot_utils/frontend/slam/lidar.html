@@ -57,6 +57,12 @@ function settings(){
  $("notice").textContent=mode==="off"?"Live obstacle braking OFF · 5 cm/s. New objects will not stop the base.":mode==="reduced"?"Reduced · mats and cables may be missed.":"";
 }
 let targetPixel;
+// Invalidate an old or in-flight preview while editing, before blur commits the new value.
+for(const id of ["gap","weight"])$(id).oninput=()=>{
+ if(!targetPixel||busy)return;
+ serial++;tag=null;plan=null;$("go").disabled=true;draw();
+ $("info").textContent="Finish editing to recalculate the route.";
+};
 for(const id of ["detection","gap","weight"])$(id).onchange=()=>{settings();if(targetPixel&&view&&!busy)preview(targetPixel)};
 function draw(){
  if(!img||!live||view.run!==live.run)return;

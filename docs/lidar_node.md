@@ -1,6 +1,6 @@
 # Pulsar ME450 on the workstation
 
-Run the workstation proxy from a Mac terminal with Local Network access. Stop any standalone receiver first. The default configuration starts the receiver and LiDAR SLAM as child processes. Closing the page leaves acquisition active. Stopping the proxy shuts down both nodes. Save any temporary map extension first.
+Run the workstation proxy from a Mac terminal with Local Network access. Stop any standalone receiver first. The default configuration starts the receiver, LiDAR SLAM and local obstacles as child processes. Closing the page leaves acquisition active. Stopping the [proxy](client.md) shuts down all three nodes. Save any temporary map extension first.
 
 ```sh
 ./client

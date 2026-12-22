@@ -11,6 +11,8 @@ cd robot_utils
 source .venv/bin/activate
 ```
 
+For the [workstation proxy, LiDAR mapping, navigation and recording](docs/client.md), use `./client` on the workstation. Use `./install.sh --no-service` when setting up that host.
+
 | Submodule | Tracks | Python package | What it is |
 |---|---|---|---|
 | `rev_ctl` | `main` | `sparkcan` (+ `sparkcan_py`) | REV SPARK Flex/MAX over CAN; swerve base |

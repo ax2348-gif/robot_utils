@@ -53,6 +53,8 @@ RENEW_S = 0.30           # lease renew interval while idle
 ALIGN_TOL = math.radians(3)   # every wheel within this of its steer-only setpoint = aligned
 SWERVE_GRACE_S = 0.25    # after enable, swerve telemetry this old may still show the old state
 
+CURVE_STREAM_TIMEOUT_S = 1.6
+
 FIELDS = ["t", "status", "goal_id", "x", "y", "theta", "goal_x", "goal_y", "goal_theta",
           "err_pos", "err_theta", "vx", "vy", "omega", "ax", "ay", "alpha",
           "vdes_x", "vdes_y", "wdes", "scale_lin", "scale_rot", "ttg_lin", "ttg_rot",
@@ -349,7 +351,7 @@ class PoseServoNode:
             servo = self.servo
             health = self.estimator_health(now)
             if servo.goal is not None:
-                if self.stream_t is not None and now-self.stream_t >= 1.6:
+                if self.stream_t is not None and now - self.stream_t >= CURVE_STREAM_TIMEOUT_S:
                     health = "navigation stream expired"
                 if health is None and self.est.reset_id != self.goal_reset_id:
                     health = "estimator reset (world frame changed)"
@@ -661,7 +663,7 @@ class PoseServoNode:
                     refresh = curve.previous_goal is not None
                     if refresh and (old is None or old.goal_id != curve.previous_goal
                                     or self.stream_t is None or not self.stream_t < stamp
-                                    or now-self.stream_t >= 1.6 or replace(old.motion, speed=motion.speed) != motion
+                                    or now - self.stream_t >= CURVE_STREAM_TIMEOUT_S or replace(old.motion, speed=motion.speed) != motion
                                     or self._goal_jumps != self.est.jumps or self.est.reset_id != self.goal_reset_id):
                         raise ValueError("invalid navigation continuation")
                 if frame != "global" or (self.servo.active and not refresh) or motion.on_reach != "terminate":
